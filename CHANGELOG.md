@@ -26,6 +26,26 @@ may change without a major version bump.
 
 ### Changed
 
+- **Non-EUR orders pay out at Stripe's realized settlement rate
+  (THI-2467/THI-2474).** Previously an order whose listing currency differed
+  from the platform's Stripe settlement currency could never pay out: the
+  payout guard required the charge's balance transaction to equal the order
+  total in the order currency, so e.g. a GBP charge on an EUR-settling
+  platform failed closed forever (`payout_charge_mismatch`), wedging the
+  order in `payout_pending` and blocking seller reviews. The guard now
+  verifies the charge at the presentment level (order currency, exact order
+  total) plus the structural balance-transaction-to-charge binding, and pays
+  the full gross base when settlement is same-currency (byte-identical
+  transfer params, snapshot-asserted against the previous release); under
+  cross-currency (FX) settlement it pays a deterministic derived share
+  `round(payout base × settled amount / charge total)` in the settlement
+  currency — probe-verified for GBP→EUR, sub-cent outcomes still failing
+  closed for sweep retry. Self-hosters: two additive nullable `orders`
+  columns (`payout_amount_cents`, `payout_currency`) record settlement
+  actuals; the standard schema step applies them on upgrade, no new env
+  keys or flags, and settle/refund/reversal behavior is unchanged. Design
+  record: `docs/specs/non-eur-payout-settlement.md`.
+
 - **The /apps page follows the site locale cookie (THI-1953).** The legacy
   connected-apps page — the documented revoke URL linked from privacy and
   security pages — now renders in Italian when the browser carries the

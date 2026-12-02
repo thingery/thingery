@@ -312,6 +312,21 @@ watch list below).
 live quote, cheapest EUR rate (or carrier preference), operator-funded, all guards. Legacy
 in-flight orders therefore keep their exact current behavior across the deploy.
 
+**THI-2459 amendment — TEST-mode non-EUR selection (flat path only).**
+`LABEL_ALLOW_NON_EUR_CURRENCY` (default off) lets the operator-funded flat path select rates
+in any currency while Stripe payments run in TEST mode (`stripeMode === "test"` — both
+conditions enforced at the selection site: a live or unconfigured deployment always keeps
+the EUR-only filter, and flag-off behavior is byte-identical, errors included). Rationale:
+the only carrier TEST-mode-purchasable services quote GBP, so the EUR-only filter made every
+on-platform TEST-mode purchase impossible. Under the allowance, cheapest-wins compares
+face-value integer cents across currencies and the A1 cap / A2 budget bind per rate in the
+rate's own currency — TEST-mode play money with bounded spend, never a live-money path; the
+`label_no_rate` error gains one variant sentence naming the TEST-mode condition when the
+flag is set but Stripe is not in TEST mode. The buyer-paid §5.3 re-quote stays EUR-locked:
+its paid line is EUR by invariant (quotes are EUR-only), and an integer comparison against
+that line would be unsound across currencies. Rollback = unset the env (behavior reverts
+without a redeploy) or revert the PR.
+
 ### §6 Refunds and disputes — who bears the label line
 
 All refund sites funnel through one settle-aware helper — the label line can be settled two

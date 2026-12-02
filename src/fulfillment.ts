@@ -533,6 +533,11 @@ async function buyQuoteModeLabel(
         "Record your own carrier label with record_tracking instead — the buyer's shipping line is refunded when you do.",
       );
     }
+    // THI-2459: this re-quote stays EUR-locked even when the flat path's
+    // TEST-mode non-EUR allowance is on — the buyer paid a EUR line and the
+    // rate-up / carrier-preference checks below compare integer cents
+    // against that paid amount, so a non-EUR rate here would be an unsound
+    // cross-currency comparison (quotes are EUR-only by invariant).
     const selectable = shipment.rates.filter((r: ShipmentRate) => r.currency.toUpperCase() === LABEL_BASE_CURRENCY);
     let rate = pickRate(selectable); // cheapest EUR
     if (!rate) {
@@ -712,14 +717,33 @@ export async function buyShippingLabel(
   // Selection (spec §3): non-base-currency rates are skipped here so every
   // stored cost_cents is comparable by plain integer; then cheapest (or the
   // cheapest carrier-preference match) wins.
-  const selectable = shipment.rates.filter((r: ShipmentRate) => r.currency.toUpperCase() === LABEL_BASE_CURRENCY);
+  // THI-2459 gap closure: an operator may allow non-EUR rates on this
+  // operator-funded flat path — in TEST mode the only purchasable carriers
+  // quote GBP, so the EUR-only filter makes every on-platform purchase fail.
+  // Effective allowance = flag && stripeMode === "test" (both conditions; a
+  // live or unconfigured deployment always keeps the EUR-only filter, and a
+  // default-off flag keeps byte-identical behavior). With the allowance on,
+  // cheapest-wins compares face-value integer cents across currencies and the
+  // A1 cap / A2 budget bind per rate in the rate's own currency — TEST-mode
+  // play money with bounded spend, never a live-money path.
+  const allowNonEur = cfg.labelAllowNonEurCurrency && cfg.stripeMode === "test";
+  const selectable = allowNonEur
+    ? [...shipment.rates]
+    : shipment.rates.filter((r: ShipmentRate) => r.currency.toUpperCase() === LABEL_BASE_CURRENCY);
   const rate = pickRate(selectable, input.carrierPreference);
   if (!rate) {
+    // THI-2459 variant sentence: the flag alone is set but Stripe is not in
+    // TEST mode and non-EUR rates were actually quoted — explain why they
+    // were still refused. Flag off keeps today's byte-for-byte error.
+    const nonEurHint =
+      !allowNonEur && cfg.labelAllowNonEurCurrency && shipment.rates.some((r: ShipmentRate) => r.currency.toUpperCase() !== LABEL_BASE_CURRENCY)
+        ? " LABEL_ALLOW_NON_EUR_CURRENCY is set, but non-EUR label rates are only selectable while Stripe payments run in TEST mode."
+        : "";
     throw new OrderFlowError(
       "label_no_rate",
       input.carrierPreference
-        ? `No rate matched carrier preference "${input.carrierPreference}" in the account currency (${LABEL_BASE_CURRENCY}) — drop the preference or try another carrier.`
-        : `No rates were quoted for this shipment in the account currency (${LABEL_BASE_CURRENCY}).`,
+        ? `No rate matched carrier preference "${input.carrierPreference}" in the account currency (${LABEL_BASE_CURRENCY}) — drop the preference or try another carrier.${nonEurHint}`
+        : `No rates were quoted for this shipment in the account currency (${LABEL_BASE_CURRENCY}).${nonEurHint}`,
     );
   }
 

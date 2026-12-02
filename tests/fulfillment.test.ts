@@ -136,6 +136,7 @@ describe.skipIf(!available)("fulfillment tools (DB)", () => {
     delete process.env.STRIPE_SECRET_KEY;
     delete process.env.LABEL_MAX_COST_CENTS;
     delete process.env.LABEL_DAILY_BUDGET_CENTS;
+    delete process.env.LABEL_ALLOW_NON_EUR_CURRENCY;
     delete process.env.SHIPPING_SENDER_EMAIL;
     delete process.env.SHIPPING_SENDER_PHONE;
     delete process.env.SHIPPING_PROVIDER;
@@ -729,6 +730,113 @@ describe.skipIf(!available)("fulfillment tools (DB)", () => {
       expect((err as OrderFlowError).code).toBe("label_no_rate");
     } finally {
       second.restore();
+    }
+  });
+
+  it("THI-2459: flag off (default) — GBP-only quote fails with today's exact error, byte-identical", async () => {
+    const gbpOnly = [{ id: "rate_hermes_gbp", carrier: "Hermes", service: "NextDay", rate: "2.85", currency: "GBP" }];
+    const { order, restore } = await seedSoldOrderWithLabels(gbpOnly);
+    try {
+      const err = await buyShippingLabel(order.id, sellerId, BUY_INPUT).catch((e: unknown) => e as OrderFlowError);
+      expect((err as OrderFlowError).code).toBe("label_no_rate");
+      expect((err as OrderFlowError).message).toBe("No rates were quoted for this shipment in the account currency (EUR).");
+    } finally {
+      restore();
+    }
+  });
+
+  it("THI-2459: allowance on + Stripe TEST — GBP cheapest wins, snapshot carries GBP", async () => {
+    process.env.LABEL_ALLOW_NON_EUR_CURRENCY = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    const gbpCheap = { id: "rate_hermes_gbp", carrier: "Hermes", service: "NextDay", rate: "2.85", currency: "GBP" };
+    const { order, restore } = await seedSoldOrderWithLabels([gbpCheap, RATE_DHL_EUR]);
+    try {
+      const result = await buyShippingLabel(order.id, sellerId, BUY_INPUT);
+      expect(result.label.cost).toBe("GBP 2.85");
+      const snap = result.order.label_purchase as Record<string, unknown>;
+      expect(snap.rate_id).toBe("rate_hermes_gbp");
+      expect(snap.currency).toBe("GBP");
+      expect(result.order.status).toBe("label_issued");
+    } finally {
+      restore();
+    }
+  });
+
+  it("THI-2459: allowance on + Stripe TEST — cheapest-wins order preserved (face-value integer cents decide)", async () => {
+    process.env.LABEL_ALLOW_NON_EUR_CURRENCY = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    // GBP 60.03 (6003 integer cents) loses the face-value sort to EUR 9.90
+    // (990) — under the allowance the cheapest-wins order is unchanged, and
+    // the cap check never sees the unselected GBP rate.
+    const gbpPricy = { id: "rate_dpd_gbp", carrier: "DPD", service: "NextDay", rate: "60.03", currency: "GBP" };
+    const { order, restore } = await seedSoldOrderWithLabels([gbpPricy, RATE_DHL_EUR]);
+    try {
+      const result = await buyShippingLabel(order.id, sellerId, BUY_INPUT);
+      expect(result.label.cost).toBe("EUR 9.90");
+    } finally {
+      restore();
+    }
+  });
+
+  it("THI-2459: allowance on + Stripe TEST — per-label cap enforced in the rate's own currency (GBP)", async () => {
+    process.env.LABEL_ALLOW_NON_EUR_CURRENCY = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    process.env.LABEL_MAX_COST_CENTS = "3000";
+    const gbpOnly = [{ id: "rate_dpd_gbp", carrier: "DPD", service: "NextDay", rate: "40.00", currency: "GBP" }];
+    const { order, restore } = await seedSoldOrderWithLabels(gbpOnly);
+    try {
+      const err = await buyShippingLabel(order.id, sellerId, BUY_INPUT).catch((e: unknown) => e as OrderFlowError);
+      expect((err as OrderFlowError).code).toBe("label_cost_exceeds_cap");
+      expect((err as OrderFlowError).message).toContain("GBP 40.00");
+    } finally {
+      restore();
+    }
+  });
+
+  it("THI-2459: allowance on + Stripe LIVE (or unset) — still refused; error names the TEST-mode condition", async () => {
+    process.env.LABEL_ALLOW_NON_EUR_CURRENCY = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_live_k1";
+    const gbpOnly = [{ id: "rate_hermes_gbp", carrier: "Hermes", service: "NextDay", rate: "2.85", currency: "GBP" }];
+    const { order, restore } = await seedSoldOrderWithLabels(gbpOnly);
+    try {
+      const err = await buyShippingLabel(order.id, sellerId, BUY_INPUT).catch((e: unknown) => e as OrderFlowError);
+      expect((err as OrderFlowError).code).toBe("label_no_rate");
+      expect((err as OrderFlowError).message).toContain(
+        "LABEL_ALLOW_NON_EUR_CURRENCY is set, but non-EUR label rates are only selectable while Stripe payments run in TEST mode.",
+      );
+    } finally {
+      restore();
+    }
+    // stripeMode null (no Stripe key at all) refuses for the same reason.
+    const second = await seedSoldOrderWithLabels(gbpOnly);
+    delete process.env.STRIPE_SECRET_KEY;
+    try {
+      const err = await buyShippingLabel(second.order.id, sellerId, BUY_INPUT).catch((e: unknown) => e as OrderFlowError);
+      expect((err as OrderFlowError).code).toBe("label_no_rate");
+      expect((err as OrderFlowError).message).toContain("only selectable while Stripe payments run in TEST mode");
+    } finally {
+      second.restore();
+    }
+  });
+
+  it("THI-2459: quote-mode §5.3 re-quote stays EUR-locked even under the allowance (paid line is EUR)", async () => {
+    process.env.LABEL_ALLOW_NON_EUR_CURRENCY = "true";
+    const order = await seedQuoteModeSoldOrder();
+    process.env.EASYPOST_API_KEY = "EZTK_TEST_KEY";
+    const requotedRates = [
+      { id: "rate_new_gbp", carrier: "Hermes", service: "NextDay", rate: "2.85", currency: "GBP" },
+      { id: "rate_new", carrier: "USPS", service: "Priority", rate: "7.00", currency: "EUR" },
+    ];
+    const ep = easypostFetch(requotedRates, { failBuyFor: "shp_paid" });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = ep.fetch;
+    try {
+      const result = await buyShippingLabel(order.id, sellerId, { fromAddress: FROM_ADDR });
+      expect(result.label.cost).toBe("EUR 7.00"); // the GBP rate was NOT selectable against the EUR paid line
+      const snap = result.order.label_purchase as Record<string, unknown>;
+      expect(snap.currency).toBe("EUR");
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 

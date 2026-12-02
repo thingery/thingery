@@ -150,6 +150,12 @@ export interface OrderFlowConfig {
   // Off by default: a label is bought only against shipping the buyer paid. "true"
   // lets sellers also buy labels the deployment pays for (flat and off-platform orders).
   labelAllowOperatorFunded: boolean;
+  // THI-2459: "true" lets the operator-funded flat label path select rates in
+  // ANY currency — in TEST mode the only purchasable carriers quote GBP.
+  // Never effective on its own: fulfillment.ts also requires
+  // stripeMode === "test" (a live or unconfigured deployment always keeps the
+  // EUR-only filter; default-off stays byte-identical for self-hosters).
+  labelAllowNonEurCurrency: boolean;
   // Buyer-paid shipping (spec docs/specs/buyer-paid-shipping.md §2, data
   // model). SHIPPING_QUOTE_TIMEOUT_MS bounds the order-time EasyPost quote
   // call with an AbortSignal — a hanging provider must never hold the
@@ -500,6 +506,11 @@ export function orderFlowConfig(): OrderFlowConfig {
     labelMaxCostCents: envInt("LABEL_MAX_COST_CENTS", 3000),
     labelDailyBudgetCents: envNonNegativeInt("LABEL_DAILY_BUDGET_CENTS", 20000),
     labelAllowOperatorFunded: envValue("LABEL_ALLOW_OPERATOR_FUNDED") === "true",
+    // THI-2459: 1/true case-insensitive (CARD_ONLY_MODE pattern); anything
+    // else — including unset and empty (F1) — stays OFF. The code default
+    // never flips; activation is deployment env only, and only during the
+    // armed Stripe TEST window (enforced at the selection site).
+    labelAllowNonEurCurrency: ["1", "true"].includes((envValue("LABEL_ALLOW_NON_EUR_CURRENCY") ?? "").toLowerCase()),
     shippingQuoteTimeoutMs: envInt("SHIPPING_QUOTE_TIMEOUT_MS", 5000),
     shippingQuoteEstimateTtlMinutes: envInt("SHIPPING_QUOTE_ESTIMATE_TTL_MINUTES", 15),
     shippingSenderEmail: envValue("SHIPPING_SENDER_EMAIL"),

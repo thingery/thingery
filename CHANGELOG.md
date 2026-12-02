@@ -10,6 +10,17 @@ may change without a major version bump.
 
 ## [Unreleased]
 
+### Added
+
+- **TEST-mode non-EUR label purchase, opt-in (THI-2459).** New
+  `LABEL_ALLOW_NON_EUR_CURRENCY` deployment env (default off, byte-identical
+  behavior when unset) lets the operator-funded flat label path select rates
+  in any currency — but only while Stripe payments run in TEST mode. Rationale:
+  in carrier TEST mode the only purchasable carriers quote GBP, so without the
+  allowance no on-platform label purchase can succeed. The buyer-paid quote
+  path stays EUR-only; spend stays bounded by the existing per-label cap and
+  daily budget in the rate's own currency.
+
 ### Fixed
 
 - **IPv6 clients no longer share one rate-limit bucket (THI-1706).** The

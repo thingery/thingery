@@ -10,6 +10,13 @@ may change without a major version bump.
 
 ## [Unreleased]
 
+### Added
+
+- **Order messages have a private read position.** `list_order_messages`
+  returns `last_read` and takes `mark_read` (default `true`): reading the
+  first page marks the thread read for the caller's account. The other party
+  never sees it. The tool is no longer annotated read-only.
+
 ### Fixed
 
 - **Orders with recorded tracking no longer stall when carrier tracker

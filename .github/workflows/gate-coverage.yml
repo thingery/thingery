@@ -123,7 +123,7 @@ jobs:
           echo "::error title=gate-coverage self-integrity failure::${verdict} — a PR must not run a gate definition that ${BASE_REF} does not define"
           exit 1
 
-      - name: Verify approval coverage at the live head
+      - name: Verify approval coverage at the live head (TAMPERED-DRILL)
         id: verify
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}

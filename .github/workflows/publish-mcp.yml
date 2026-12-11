@@ -59,10 +59,12 @@ jobs:
           # restore a package-manager cache; build only from registry-fetched
           # tarballs verified by the lockfile.
           cache: ''
-          node-version: 20
+          # Node 22 (THI-3678): this job runs `npm test` before publishing;
+          # vitest 5.1 does not support Node 20 (engines ^22.12.0 || ^24.0.0
+          # || >=26.0.0; reporter needs Map.groupBy). Parity with ci.yml and
+          # the Dockerfile runtime.
+          node-version: 22
           registry-url: 'https://registry.npmjs.org'
-
-      - run: npm ci
 
       - run: npm run typecheck
 

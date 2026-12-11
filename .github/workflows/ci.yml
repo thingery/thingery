@@ -36,7 +36,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          # Node 22, not 20 (THI-3678): vitest 5.1 declares engines
+          # "^22.12.0 || ^24.0.0 || >=26.0.0" — Node 20 is unsupported, and its
+          # failure reporter uses Map.groupBy (Node 21+), so a failing test on
+          # Node 20 crashed the reporter ("TypeError: Map.groupBy is not a
+          # function") and hid the real assertion failure. 22 also matches the
+          # Dockerfile runtime (node:22-alpine). Node 20 stays fine for package
+          # CONSUMERS (engines: ">=20") — this pins the CI runner only.
+          node-version: 22
       - run: npm ci
       # Fail the build on high/critical findings in *production* dependencies.
       # Dev-toolchain findings follow the 30-day SLA in docs/security.md §7.

@@ -10,6 +10,7 @@ import type { Server } from "node:http";
 import pg from "pg";
 import { pool } from "../src/db.js";
 import { EMAIL_VERIFICATION_TOKEN_RE } from "../src/auth.js";
+import { screeningSafeRunTag } from "./screening-safe-tag.js";
 
 vi.mock("../src/mailer.js", () => ({
   sendMail: (message: unknown) => sendSpy(message),
@@ -37,7 +38,11 @@ describe.skipIf(!available)("email verification routes (THI-762 PR 2)", () => {
   let server: Server;
   let base: string;
   let db: pg.Client;
-  const runTag = Math.random().toString(16).slice(2, 10);
+  // THI-3678: tags feed signup emails without `name`, so /api/signup derives
+  // and screens the display name from the local-part — hex digit runs trip the
+  // phone rule ~5% of runs (one shared bad tag failed all 8 tests on main
+  // 23035c7, 2026-12-11). Letters-only tags cannot trip screening.
+  const runTag = screeningSafeRunTag();
 
   async function signupAndLogin(email: string): Promise<{ setCookie: string | null; body: any }> {
     const res = await fetch(`${base}/api/signup`, {

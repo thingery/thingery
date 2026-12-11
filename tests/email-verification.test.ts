@@ -7,7 +7,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import express from "express";
 import type { Server } from "node:http";
-import crypto from "node:crypto";
 import pg from "pg";
 import { mountApiRoutes } from "../src/routes.js";
 import { pool } from "../src/db.js";
@@ -23,6 +22,7 @@ import {
 import { buildMailer, DryRunMailer, type MailMessage } from "../src/mailer.js";
 import { screenDisplayName } from "../src/contact-scrub.js";
 import { EMAIL_TEMPLATE_KEYS, renderEmailVerification } from "../src/notify/templates.js";
+import { screeningSafeRunTag } from "./screening-safe-tag.js";
 
 // THI-3678: run tags feed signup emails, and /api/signup derives the screened
 // display_name from the email local-part when no `name` is sent. A hex tag
@@ -35,10 +35,10 @@ import { EMAIL_TEMPLATE_KEYS, renderEmailVerification } from "../src/notify/temp
 // fingerprint is diagnostic: the test emits NO signup security event and no
 // `api error` line, because the 400 happens before either. Letters-only tags
 // cannot trip any screening rule (no digit runs, no url/email/handle shape),
-// so tags are letters-only from here on; guard test below pins it.
-function screeningSafeRunTag(): string {
-  return Array.from(crypto.randomBytes(8), (b) => String.fromCharCode(97 + (b % 16))).join("");
-}
+// so tags are letters-only from here on; the generator lives in
+// screening-safe-tag.ts (shared with email-verification-routes.test.ts after
+// a second instance flaked 8/8 on main 23035c7) and the guard test below
+// pins it.
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -238,11 +238,14 @@ describe("mailer seam + templates (THI-762, no DB required)", () => {
     // The signup tests derive the screened display name from the email
     // local-part; this pins the generator invariant that flow depends on.
     // Against the old hex tag generator this fails within 200 draws with
-    // probability ≈ 1 − 0.949^200 (expected ~10 trips per run).
+    // probability ≈ 1 − 0.949^200 (expected ~10 trips per run). Both consumer
+    // name shapes are covered: the dev/prod local-parts here and the routes
+    // file's `thi762-r-signup-` pattern (23035c7 flake).
     for (let i = 0; i < 200; i++) {
       const tag = screeningSafeRunTag();
       expect(screenDisplayName(`thi762-pr1-dev-${tag}`)).toBeNull();
       expect(screenDisplayName(`thi762-pr1-prod-${tag}`)).toBeNull();
+      expect(screenDisplayName(`thi762-r-signup-${tag}`)).toBeNull();
     }
   });
 

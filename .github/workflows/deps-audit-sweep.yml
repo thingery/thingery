@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20 # same major as ci.yml → same bundled npm audit behavior
+          node-version: 22 # same major as ci.yml → same bundled npm audit behavior (THI-3678: ci.yml moved to 22)
       - name: Gate-parity audit (npm ci + npm audit --omit=dev --audit-level=high)
         id: audit
         run: |

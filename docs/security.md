@@ -459,7 +459,15 @@ phishing concerns — threat-model them before building, not after.
   moved-head rule already handles; amended 2026-12-11, THI-3673, after THI-3662's
   completed platform#302 verdict was re-opened as duplicate THI-3671), opens one Security
   review task per uncovered PR (bounded at 3 per pass), and never merges — discovery only;
-  verdicts stay task-gated. The "never push to
+  verdicts stay task-gated. **Stale gate-run gotcha** (2026-12-11, THI-3678, observed
+  landing PR #610): when a review lands AFTER a PR's initial CI run, the gate-coverage run
+  triggered by the pre-approval push stays FAILURE at the exact head (exit 3: no approval
+  covered the head at run time) and keeps counting against branch protection until that
+  same old job itself is re-run — green then, because the approval now exists. A red
+  gate-coverage run at an otherwise-green head is therefore not a failed gate: check for a
+  newer green run of the same job at the same SHA, and if only the stale run is red, re-run
+  that job — the merge unblocks only when the gate-coverage runs at the head are green
+  (the #608 pattern: both runs green at the exact head). The "never push to
   main" convention is enforced by GitHub, not just discipline. R1 in §9 is struck (gate live).
   `deploy` is intentionally not a required check (it runs push-to-main only and never on
   PRs).

@@ -453,8 +453,12 @@ phishing concerns — threat-model them before building, not after.
   task exists, so a PR can sit pending invisibly (observed on PRs #584/#585, 2026-12-08).
   A standing sweep (every 4h UTC) lists open PRs with
   `thingery-review-machine` in requested reviewers and zero submitted machine reviews,
-  dedupes on PR + head SHA (a moved head re-opens coverage), opens one Security review
-  task per uncovered PR (bounded at 3 per pass), and never merges — discovery only;
+  dedupes on PR + head SHA — coverage is a LIVE Security review task OR a DONE task
+  pinning the same repo + PR + full head with a final verdict (a completed verdict at
+  the current head IS coverage: fresh work opens only at a NEW head, which the
+  moved-head rule already handles; amended 2026-12-11, THI-3673, after THI-3662's
+  completed platform#302 verdict was re-opened as duplicate THI-3671), opens one Security
+  review task per uncovered PR (bounded at 3 per pass), and never merges — discovery only;
   verdicts stay task-gated. The "never push to
   main" convention is enforced by GitHub, not just discipline. R1 in §9 is struck (gate live).
   `deploy` is intentionally not a required check (it runs push-to-main only and never on

@@ -21,7 +21,24 @@ import {
   verifyEmailToken,
 } from "../src/auth.js";
 import { buildMailer, DryRunMailer, type MailMessage } from "../src/mailer.js";
+import { screenDisplayName } from "../src/contact-scrub.js";
 import { EMAIL_TEMPLATE_KEYS, renderEmailVerification } from "../src/notify/templates.js";
+
+// THI-3678: run tags feed signup emails, and /api/signup derives the screened
+// display_name from the email local-part when no `name` is sent. A hex tag
+// (randomBytes → [0-9a-f]) contains a run of ≥7 consecutive digits ~5.1% of
+// the time (verified exhaustively over the 16^8 tag space) — the phone rule in
+// screenDisplayName then rejects the derived name with a generic 400 and the
+// "signup response surfaces the token only outside production" test fails on
+// `expect(res.status).toBe(200)`. Observed once on CI while landing PR #610
+// (2026-12-11) and first misread as a NODE_ENV-stub race; the failure log's
+// fingerprint is diagnostic: the test emits NO signup security event and no
+// `api error` line, because the 400 happens before either. Letters-only tags
+// cannot trip any screening rule (no digit runs, no url/email/handle shape),
+// so tags are letters-only from here on; guard test below pins it.
+function screeningSafeRunTag(): string {
+  return Array.from(crypto.randomBytes(8), (b) => String.fromCharCode(97 + (b % 16))).join("");
+}
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -42,7 +59,7 @@ const available = await dbAvailable();
 
 describe.skipIf(!available)("email verification groundwork (THI-762 PR 1)", () => {
   let db: pg.Client;
-  const runTag = crypto.randomBytes(4).toString("hex");
+  const runTag = screeningSafeRunTag();
 
   beforeAll(async () => {
     db = new pg.Client({ connectionString });
@@ -215,6 +232,18 @@ describe("mailer seam + templates (THI-762, no DB required)", () => {
     await expect(mailer.send(msg)).resolves.toEqual({ ok: true });
     expect(mailer.sent).toHaveLength(1);
     expect(mailer.sent[0]).toMatchObject({ to: msg.to, idempotencyKey: "k-1" });
+  });
+
+  it("run tags can never trip display-name contact screening (THI-3678 flake guard)", () => {
+    // The signup tests derive the screened display name from the email
+    // local-part; this pins the generator invariant that flow depends on.
+    // Against the old hex tag generator this fails within 200 draws with
+    // probability ≈ 1 − 0.949^200 (expected ~10 trips per run).
+    for (let i = 0; i < 200; i++) {
+      const tag = screeningSafeRunTag();
+      expect(screenDisplayName(`thi762-pr1-dev-${tag}`)).toBeNull();
+      expect(screenDisplayName(`thi762-pr1-prod-${tag}`)).toBeNull();
+    }
   });
 
   it("renderEmailVerification: keyed template, PII-free, link + TTL present, escaped HTML", () => {

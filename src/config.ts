@@ -114,6 +114,20 @@ export interface OrderFlowConfig {
    *  null = no country restriction (env unset/empty). Parsed fail-closed:
    *  invalid entries are dropped with a boot error, never widened. */
   sellerCountryAllowlist: ReadonlySet<string> | null;
+  // THI-3706 P2 spec §5.4 (P3-a): PayPal direct payments behind the same
+  // deployment-flag posture as sellerManualPayouts — OFF in code, the default
+  // NEVER flips (O5); activation is deployment env only. Flag off ⇒ the
+  // paypalDirectOrderability predicate (src/paypal-direct.ts) is false for
+  // every input, so every surface stays byte-identical.
+  paypalDirectEnabled: boolean;
+  /** PAYPAL_SELLER_COUNTRIES (§5.4): uppercased ISO 3166-1 alpha-2 ENABLEMENT
+   *  set — an EMPTY set means INERT (nothing enabled), NOT unrestricted. This
+   *  is the deliberate semantic opposite of the sibling
+   *  sellerCountryAllowlist above, which is a RESTRICTION list (null = no
+   *  restriction): two independent fail-closed switches, so flag on + empty
+   *  list enables nothing. Parsed fail-closed: invalid tokens are dropped
+   *  with a boot error naming the token, duplicates deduped. */
+  paypalSellerCountries: ReadonlySet<string>;
   // THI-1681: Accounts v2 events (capability_status_updated — the payout-ready
   // flip for v2 recipient accounts) do NOT arrive on the v1 webhook endpoints
   // at all; Stripe delivers them only through an event destination
@@ -413,6 +427,37 @@ export function orderFlowConfig(): OrderFlowConfig {
       );
     }
   }
+  // THI-3706 P2 spec §5.4 (P3-a): PAYPAL_DIRECT_ENABLED follows the exact
+  // SELLER_MANUAL_PAYOUTS parse (sellerManualPayoutsEnabled() pattern):
+  // 1/true case-insensitive; unset, empty (F1) and everything else — including
+  // "0" and junk — is OFF. The code default never flips (O5).
+  const paypalDirectEnabled = ["1", "true"].includes((envValue("PAYPAL_DIRECT_ENABLED") ?? "").toLowerCase());
+  // PAYPAL_SELLER_COUNTRIES (§5.4): comma-separated ISO 3166-1 alpha-2 codes
+  // of the seller countries allowed to OFFER PayPal direct payments. Same
+  // fail-closed parse as the SELLER_COUNTRY_ALLOWLIST sibling (trim +
+  // uppercase, isIsoCountryCode, invalid token DROPPED with a boot error
+  // naming the token, duplicates deduped by the Set) — with one deliberate
+  // semantic flip, documented here and in .env.example/configuration.mdx:
+  // that sibling is a RESTRICTION list (unset ⇒ null ⇒ no restriction), this
+  // one is an ENABLEMENT list (unset/empty ⇒ empty set ⇒ INERT, nothing
+  // enabled). A self-hoster who sets the flag and forgets the list gets
+  // nothing enabled, never unrestricted enablement — two independent
+  // fail-closed switches (Security verdict THI-3709 Q7).
+  const paypalCountriesRaw = envValue("PAYPAL_SELLER_COUNTRIES");
+  const paypalSellerCountries = new Set<string>();
+  if (paypalCountriesRaw !== undefined) {
+    const paypalEntries = paypalCountriesRaw
+      .split(",")
+      .map((c) => c.trim().toUpperCase())
+      .filter((c) => c.length > 0);
+    for (const c of paypalEntries.filter((c) => !isIsoCountryCode(c))) {
+      console.error(
+        `[config] PAYPAL_SELLER_COUNTRIES entry ${JSON.stringify(c)} is not an ISO 3166-1 alpha-2 code — ` +
+          "DROPPED (fail-closed): sellers from that country stay PayPal-disabled until the list is fixed.",
+      );
+    }
+    for (const c of paypalEntries.filter((c) => isIsoCountryCode(c))) paypalSellerCountries.add(c);
+  }
   // THI-2294 SB-1: holding-limit payout config is read + boot-validated only
   // under the flag — inert (never throws) when off, so flag-off deployments
   // keep byte-identical behavior even with stray PAYOUT_* values in env.
@@ -506,6 +551,8 @@ export function orderFlowConfig(): OrderFlowConfig {
     sellerManualPayouts,
     payout,
     sellerCountryAllowlist,
+    paypalDirectEnabled,
+    paypalSellerCountries,
     shippingProvider,
     shippingEnabled: shippingSelectionValid && shippingApiKey !== undefined,
     carrierWebhookReady: shippingSelectionValid && carrierWebhookSecret !== undefined,
@@ -704,6 +751,21 @@ export function logConfigBootReport(cfg: OrderFlowConfig = orderFlowConfig()): O
           "for an exact per-country bound (Thailand is documented at 10 days).",
       );
     }
+  }
+  // THI-3706 P2 spec §5.4 boot lines (P3-a): exactly the three specced
+  // shapes — disabled default, enabled with the country list, or the
+  // enabled-but-inert warning. The warn (not error) is deliberate: flag on +
+  // empty list is a valid, safe (inert) deployment state, just a no-op one.
+  if (!cfg.paypalDirectEnabled) {
+    console.log("[config] paypal_direct: disabled (default)");
+  } else if (cfg.paypalSellerCountries.size > 0) {
+    console.log(
+      `[config] paypal_direct: enabled, seller countries: ${[...cfg.paypalSellerCountries].sort().join(",")}`,
+    );
+  } else {
+    console.warn(
+      "[config] paypal_direct: enabled but PAYPAL_SELLER_COUNTRIES empty — inert; add countries to enable",
+    );
   }
   if (cfg.shippingEnabled && !cfg.carrierWebhookReady) {
     console.error(

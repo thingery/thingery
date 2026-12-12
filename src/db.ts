@@ -55,6 +55,13 @@ export interface ItemRow {
   shop_badge_raw?: boolean | null;
   availability_status?: "live" | "verify" | "delisted" | null;
   availability_checked_at?: Date | null;
+  /** THI-3706 P3-d: seller PayPal settings (getPublicItem's get_item join
+   *  only). Read for the paypal_direct_available predicate in itemToPublic
+   *  and destructured OUT — never projected to any payload (spec §5.1
+   *  exposure invariant; username/link ride minted URLs, never text). */
+  paypal_me_username?: string | null;
+  paypal_me_country?: string | null;
+  paypal_commercial_attested_at?: Date | null;
 }
 
 export interface SellerRow {

@@ -681,6 +681,17 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS last_credential_auth_at TIMESTAMPTZ
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_hold_until TIMESTAMPTZ;
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS prev_email TEXT;
 
+-- PayPal direct payments (THI-3706 P2 spec §5.1): seller-declared PayPal.me
+-- handle for direct buyer payments. Never projected to any public/buyer
+-- surface outside an order's own pay step (F16 discipline; see §5.2 render
+-- states). paypal_me_country is the seller's ATTESTED PayPal account country
+-- (ISO 3166-1 alpha-2) — the allowlist gate input (PAYPAL_SELLER_COUNTRIES).
+-- paypal_commercial_attested_at is set on every save of a username; a row
+-- with username but no attestation timestamp is impossible by construction.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS paypal_me_username TEXT;
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS paypal_me_country CHAR(2);
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS paypal_commercial_attested_at TIMESTAMPTZ;
+
 -- Seller upload quota (THI-110 / docs/security.md §6 H3): per-seller daily
 -- count + byte caps for item-image uploads. The upload path upsert-increments
 -- atomically on accepted uploads; quota resets naturally per day (no sweep).

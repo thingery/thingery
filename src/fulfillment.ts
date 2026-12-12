@@ -821,8 +821,18 @@ function describeProviderError(err: unknown): string {
   return (err as Error).message;
 }
 
-/** Seller confirms an off-platform payment (#24, rev 3 §11.2) — pending → sold. */
-export async function confirmPayment(orderId: string, sellerId: string, note?: string): Promise<OrderRow> {
+/** Seller confirms an off-platform payment (#24, rev 3 §11.2) — pending → sold.
+ *  THI-3706 P3-f: `receivedAmountCents` (optional) rides the #24 order_events
+ *  row as `payload.received_amount_cents` — the seller's own statement of what
+ *  actually arrived. It is recorded, never validated against the asked total:
+ *  a mismatch is data for the parties, not a block (spec §5.3 — the seller's
+ *  confirmation is the only payment control). */
+export async function confirmPayment(
+  orderId: string,
+  sellerId: string,
+  note?: string,
+  receivedAmountCents?: number,
+): Promise<OrderRow> {
   await partyOrder(orderId, sellerId, "seller");
   try {
     return await applyTransition({
@@ -830,6 +840,9 @@ export async function confirmPayment(orderId: string, sellerId: string, note?: s
       trigger: "confirm_payment",
       actor: { type: "seller", id: sellerId },
       reason: note?.slice(0, 500),
+      ...(receivedAmountCents !== undefined
+        ? { payload: { received_amount_cents: receivedAmountCents } }
+        : {}),
     });
   } catch (err) {
     return rethrow(err);

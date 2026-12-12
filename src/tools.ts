@@ -2698,17 +2698,23 @@ export function registerTools(
         "Seller confirms receiving an OFF-PLATFORM payment for a sold item (cash, bank transfer, …): " +
         "the order moves pending → sold. Only exists for off_platform orders — " +
         "Stripe-mode orders flip to sold automatically when payment succeeds. On a shipped order " +
-        "the address stays hidden until the buyer agrees to share it (see get_order).",
+        "the address stays hidden until the buyer agrees to share it (see get_order). " +
+        "Confirm the exact amount you received — `get_order`'s `total_price_cents` is what the buyer was asked to pay. " +
+        "Thingery cannot verify PayPal (or any off-platform) payments; your confirmation is the control.",
       inputSchema: {
         order_id: z.string().uuid(),
         note: z.string().max(500).optional().describe("e.g. 'cash received at pickup'"),
+        // THI-3706 P3-f (spec §5.3): the seller's own statement of the amount
+        // that actually arrived; recorded on the #24 order_events row, never
+        // checked against total_price_cents.
+        received_amount_cents: z.number().int().min(0).max(100_000_000).optional(),
       },
     },
     async (args) => {
       const seller = requireSeller();
       if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
       try {
-        const order = await confirmPayment(args.order_id, seller.id, args.note);
+        const order = await confirmPayment(args.order_id, seller.id, args.note, args.received_amount_cents);
         return ok({ order: orderToPublic(order) });
       } catch (e) {
         if (e instanceof OrderFlowError) return err(e.message, e.code);

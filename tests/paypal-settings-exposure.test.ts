@@ -4,10 +4,10 @@
 // seller's own settings screen (src/routes.ts).
 //
 // Two layers, because neither alone is sufficient:
-// 1. STATIC grep over all of src/: the column names may only appear in
-//    src/routes.ts (the owner-only settings route). Any future public
-//    projection that selects these columns fails here at CI time — the
-//    invariant is enforced at the source, not per-surface.
+// 1. STATIC grep over all of src/: the column names may only appear in the
+//    spec-sanctioned render/reader files (the allowlist below). Any future
+//    public projection that selects these columns fails here at CI time —
+//    the invariant is enforced at the source, not per-surface.
 // 2. HTTP payload snapshots against real surfaces (get_item / search_items /
 //    get_seller_summary over anonymous /mcp, plus the public item page incl.
 //    its JSON-LD block) with a seeded seller whose handle is set: every
@@ -48,11 +48,29 @@ function srcFiles(dir: string): string[] {
 describe("PayPal settings exposure invariant (THI-3706 §5.1) — static grep", () => {
   it("the three columns appear ONLY where no projection can leak them", () => {
     const srcDir = join(__dirname, "..", "src");
-    // routes.ts: the owner-only settings route (the seller's own settings
-    // screen is a spec-sanctioned render site). paypal-direct.ts: the column
-    // name appears only in a DOC COMMENT (the attestedAt predicate input) —
-    // the module is pure and performs no I/O at all.
-    const allowlist = [join(srcDir, "routes.ts"), join(srcDir, "paypal-direct.ts")];
+    // The spec-sanctioned render/reader sites (THI-3706 §5.1 + §5.2):
+    // routes.ts — the owner-only settings route (P3-b; the seller's own
+    //   settings screen is a sanctioned render site).
+    // paypal-direct.ts — column names only in DOC COMMENTS (the predicate's
+    //   attestedAt input); the module is pure and performs no I/O at all.
+    // P3-d pay-surface readers (§5.2): each SELECTs the columns only to feed
+    //   the ONE predicate or the minted URL; every one destructures them OUT
+    //   of whatever it returns, so no projection can leak:
+    // order-flow.ts — create_order offer row + the getOrderView pay arm
+    //   (get_order/create_order payloads); web-pages.ts — the capability
+    //   page's widened query (username is URL-interpolated, never text);
+    //   items.ts — getPublicItem's get_item join; tools.ts — itemToPublic
+    //   destructures them out before emitting paypal_direct_available;
+    //   db.ts — ItemRow type declarations only (no queries).
+    const allowlist = [
+      join(srcDir, "routes.ts"),
+      join(srcDir, "paypal-direct.ts"),
+      join(srcDir, "order-flow.ts"),
+      join(srcDir, "web-pages.ts"),
+      join(srcDir, "items.ts"),
+      join(srcDir, "tools.ts"),
+      join(srcDir, "db.ts"),
+    ];
     for (const column of COLUMNS) {
       const offenders = srcFiles(srcDir).filter((f) => readFileSync(f, "utf8").includes(column));
       expect(offenders.filter((f) => !allowlist.includes(f)), `${column} must never be referenced outside the allowlist`).toEqual([]);

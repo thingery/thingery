@@ -31,6 +31,9 @@ import {
   getCheckoutPaymentStatus,
   getStripe,
 } from "./stripe.js";
+// THI-3706 P3-d (spec §5.2): the PayPal-direct pay arm — the ONE predicate
+// (§5.4 single source of truth) and the deep-link minter. Pure module, no I/O.
+import { paypalDirectOrderability, paypalMeLink } from "./paypal-direct.js";
 
 export class OrderFlowError extends Error {
   constructor(readonly code: string, message: string) {
@@ -57,6 +60,10 @@ export type {
 export type OrderView = OrderRow & {
   item_title: string;
   payment_url: string | null;
+  /** THI-3706 P3-d: names the payment arm behind payment_url — present only
+   *  for an offered PayPal-direct pay step, absent otherwise (payload stays
+   *  byte-identical when the flag is off; JSON.stringify drops undefined). */
+  payment_channel?: "paypal_direct";
   /** Party names as the counterparty may see them; only single-order reads carry them. */
   buyer_display_name?: string;
   seller_display_name?: string;
@@ -352,6 +359,8 @@ export async function createOrder(
 
     const deadline = new Date(Date.now() + cfg.paymentDeadlineHours * 3600_000);
     let paymentUrl: string | null = null;
+    // THI-3706 P3-d: set only when the PayPal-direct arm is offered (§5.2).
+    let paymentChannel: "paypal_direct" | undefined = undefined;
     let order: OrderRow | undefined;
     try {
       const inserted = await db.query<OrderRow>(
@@ -380,6 +389,52 @@ export async function createOrder(
        VALUES ($1, 'transition', NULL, 'pending', 'buyer', $2, 'create_order')`,
       [order.id, input.buyerId],
     );
+
+    // PayPal-direct pay arm (THI-3706 P3-d, spec §5.2 + §3 answer 2): the
+    // channel is server-derived at creation and durably recorded — never a
+    // buyer decision, the input schema gains nothing. After the mode resolved
+    // to off_platform and before commit: if the ONE predicate passes for the
+    // seller, insert one offer row in THIS transaction (dedupe_key UNIQUE,
+    // ON CONFLICT DO NOTHING — per-order idempotent, Security verdict Q5) and
+    // mint the deep link render-time-only from the stored row (no link is
+    // ever persisted). No refusal path: an ineligible seller's off_platform
+    // order behaves byte-for-byte as today, and with the flag off this whole
+    // block is skipped before any query is spent (O5).
+    if (mode === "off_platform" && cfg.paypalDirectEnabled) {
+      const paypal = await db.query<{
+        paypal_me_username: string | null;
+        paypal_me_country: string | null;
+        paypal_commercial_attested_at: Date | null;
+      }>(
+        "SELECT paypal_me_username, paypal_me_country, paypal_commercial_attested_at FROM sellers WHERE id = $1",
+        [row.seller_id],
+      );
+      const settings = paypal.rows[0];
+      if (
+        settings &&
+        paypalDirectOrderability(cfg, {
+          username: settings.paypal_me_username,
+          paypalCountry: settings.paypal_me_country,
+          attestedAt: settings.paypal_commercial_attested_at,
+          currency: row.currency,
+        })
+      ) {
+        await db.query(
+          `INSERT INTO order_events (order_id, event_type, actor_type, actor_id, payload, dedupe_key)
+           VALUES ($1, 'payment_channel_offered', 'system', 'paypal_direct', $2::jsonb, $3)
+           ON CONFLICT (dedupe_key) DO NOTHING`,
+          [
+            order.id,
+            JSON.stringify({ channel: "paypal_direct", currency: "EUR" }),
+            `paypal_offer:${order.id}`,
+          ],
+        );
+        // The buyer's exact total, always derived from the stored order row
+        // (pickup orders store shipping 0 at insert) — never client input.
+        paymentUrl = paypalMeLink(settings.paypal_me_username!, order.price_cents + order.shipping_price_cents);
+        paymentChannel = "paypal_direct";
+      }
+    }
 
     // Buyer-paid shipping quote (spec §1–§2): decided once, here, inside the
     // same transaction that created the order — the same
@@ -467,7 +522,15 @@ export async function createOrder(
     }
 
     await db.query("COMMIT");
-    return { order: { ...order, item_title: row.title, payment_url: paymentUrl }, paymentUrl };
+    return {
+      order: {
+        ...order,
+        item_title: row.title,
+        payment_url: paymentUrl,
+        ...(paymentChannel ? { payment_channel: paymentChannel } : {}),
+      },
+      paymentUrl,
+    };
   } catch (err) {
     await db.query("ROLLBACK").catch(() => undefined);
     throw err;
@@ -479,33 +542,85 @@ export async function createOrder(
 /** Buyer or seller only — outsiders get not_found (no existence leak). */
 export async function getOrderView(orderId: string, viewerId: string): Promise<OrderView | null> {
   // The emails are mask input only and are dropped before the view is built.
+  // THI-3706 P3-d: the same single read also fetches the PayPal-direct offer
+  // row (LEFT JOIN on the unique dedupe_key'd event — at most one) and the
+  // seller's PayPal settings, so the pay arm resolves in ONE round trip.
+  // The seller columns are mask input too: destructured out below, they never
+  // ride the returned view (exposure invariant, spec §5.1).
   const { rows } = await pool.query<
-    OrderRow & { item_title: string; buyer_name: string; buyer_email: string | null; seller_name: string; seller_email: string | null }
+    OrderRow & {
+      item_title: string;
+      buyer_name: string;
+      buyer_email: string | null;
+      seller_name: string;
+      seller_email: string | null;
+      paypal_offer: string | null;
+      paypal_me_username: string | null;
+      paypal_me_country: string | null;
+      paypal_commercial_attested_at: Date | null;
+    }
   >(
     `SELECT o.*, i.title AS item_title,
             b.display_name AS buyer_name, b.email AS buyer_email,
-            s.display_name AS seller_name, s.email AS seller_email
+            s.display_name AS seller_name, s.email AS seller_email,
+            oe.id AS paypal_offer,
+            s.paypal_me_username, s.paypal_me_country, s.paypal_commercial_attested_at
      FROM orders o
      JOIN items i ON i.id = o.item_id
      JOIN sellers b ON b.id = o.buyer_id
      JOIN sellers s ON s.id = o.seller_id
+     LEFT JOIN order_events oe ON oe.order_id = o.id AND oe.event_type = 'payment_channel_offered'
      WHERE o.id = $1 AND (o.buyer_id = $2 OR o.seller_id = $2)`,
     [orderId, viewerId],
   );
   if (!rows[0]) return null;
-  const { buyer_name, buyer_email, seller_name, seller_email, ...order } = rows[0];
+  const {
+    buyer_name, buyer_email, seller_name, seller_email,
+    // PayPal mask inputs (THI-3706 P3-d): read for the pay-arm predicate only,
+    // dropped here — the username/link never ride any order view (spec §5.1).
+    paypal_offer, paypal_me_username, paypal_me_country, paypal_commercial_attested_at,
+    ...order
+  } = rows[0];
 
   let paymentUrl: string | null = null;
+  let paymentChannel: "paypal_direct" | undefined = undefined;
   if (order.status === "pending" && order.payment_mode === "stripe" && order.checkout_session_id) {
     const stripe = getStripe();
     if (stripe) {
       const session = await stripe.checkout.sessions.retrieve(order.checkout_session_id).catch(() => null);
       paymentUrl = session?.url ?? null;
     }
+  } else if (
+    order.status === "pending" &&
+    order.payment_mode === "off_platform" &&
+    paypal_offer != null
+  ) {
+    // PayPal-direct pay arm (THI-3706 P3-d, spec §5.2 item 2): an offered
+    // pending off_platform order carries the minted deep link when the ONE
+    // predicate passes against the seller's LIVE settings — a seller clearing
+    // their handle (or a flag/country flip) degrades the field back to null
+    // silently, never errors. Viewer audience is the existing buyer-or-seller
+    // WHERE above — Security verdict THI-3709 Q1 (binding): parity with
+    // today's Stripe payment_url exposure, payment_channel rides the same
+    // audience. Flag off ⇒ the predicate is false for every input ⇒ fields
+    // stay null/absent, payload byte-identical (O5).
+    const cfg = orderFlowConfig();
+    if (
+      paypalDirectOrderability(cfg, {
+        username: paypal_me_username,
+        paypalCountry: paypal_me_country,
+        attestedAt: paypal_commercial_attested_at,
+        currency: order.currency,
+      })
+    ) {
+      paymentUrl = paypalMeLink(paypal_me_username!, order.price_cents + order.shipping_price_cents);
+      paymentChannel = "paypal_direct";
+    }
   }
   return {
     ...order,
     payment_url: paymentUrl,
+    ...(paymentChannel ? { payment_channel: paymentChannel } : {}),
     buyer_display_name: partyDisplayName(buyer_name, buyer_email),
     seller_display_name: partyDisplayName(seller_name, seller_email),
   };

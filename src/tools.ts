@@ -34,6 +34,10 @@ import {
 import { CountryCodeError, isIsoCountryCode, normalizeCountryCode } from "./countries.js";
 import { createOnboardingLink, getPayoutSetup, getOrCreateStripeAccount, getStripe, getSellerBalanceSnapshot, payoutSetupLimiter, sellerBalanceLimiter, PayoutSetupEmailRequiredError, PayoutSetupCountryRequiredError, PayoutSetupCountryNotSupportedError, payoutCountries, stripeConfigured } from "./stripe.js";
 import { orderFlowConfig } from "./config.js";
+// THI-3706 P3-d (spec §5.2 item 3): the ONE orderability predicate behind the
+// get_item paypal_direct_available flag. Pure module, no I/O (§5.4 single
+// source of truth — preview can never disagree with create_order's offer).
+import { paypalDirectOrderability } from "./paypal-direct.js";
 import { cancelOrder, cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder, getOrderView, listOrdersForAccount, MAX_ORDER_LIST_LIMIT, ORDER_ROLES, OrderFlowError, sellerPayoutGate, shareShippingAddress, shippingAddressConsent, shippingAddressForSeller, labelBasisForSeller, shippingVerificationFor, type CardOnlyOrderabilityReason, type OrderRole } from "./order-flow.js";
 import { ORDER_STATUSES, type OrderStatus } from "./orders.js";
 import { getSellerSummary, SellerNotFoundError, SELLER_LISTINGS_MAX_LIMIT, SELLER_LISTINGS_MAX_OFFSET } from "./sellers.js";
@@ -296,6 +300,11 @@ export function itemToPublic(item: ItemRow & { score?: number }) {
           // three keys plus the availability pair are re-emitted canonically
           // below, referral items only (spec §3.2 leak containment).
           shop_name, shop_url, shop_badge_raw, availability_status, availability_checked_at,
+          // THI-3706 P3-d: seller PayPal settings are destructured OUT here —
+          // mask input for the paypal_direct_available predicate below, never
+          // payload members (spec §5.1: the username/link never ride item
+          // payloads; the exposure grep + payload snapshots enforce it).
+          paypal_me_username, paypal_me_country, paypal_commercial_attested_at,
           ...rest } = item;
   // THI-3120: provenance fields for referral items (ops-set profile.shop —
   // shop_url is the required key, the same gate /go clicks through). Absent
@@ -377,6 +386,21 @@ export function itemToPublic(item: ItemRow & { score?: number }) {
     ...(seller_payout_ready !== undefined
       ? { payment_available: cfg.stripePaymentsEnabled && seller_payout_ready === true }
       : {}),
+    // THI-3706 P3-d (spec §5.2 item 3): the PayPal-direct mark — the item-page
+    // "Pay with PayPal" logo's only data source (P3-e). True only when the ONE
+    // predicate (§5.4) passes against the seller's LIVE settings and the
+    // listing's currency. Rows that didn't select the PayPal columns carry
+    // undefined ⇒ predicate fails ⇒ field absent — so only get_item (and its
+    // chat twin, both via getPublicItem) ever carries the flag; search,
+    // my_listings, summaries stay byte-identical. Card-only deployments refuse
+    // 'off_platform' outright (create_order never falls back there), so the
+    // mark is also never emitted on that branch — an honest absence.
+    ...(paypalDirectOrderability(cfg, {
+      username: paypal_me_username,
+      paypalCountry: paypal_me_country,
+      attestedAt: paypal_commercial_attested_at,
+      currency,
+    }) ? { paypal_direct_available: true as const } : {}),
     orderable: item.status === "active",
     // THI-308 PR 2 (additive): derived pending-photo state — true only for
     // photo-gated listings with no images yet. Pending items are hidden from
@@ -481,6 +505,10 @@ function orderToPublic(order: Parameters<typeof getOrderView>[0] extends never ?
   carrier: string | null; tracking_code: string | null; label_url: string | null;
   payment_deadline: Date | null; dispute_deadline: Date | null;
   status_changed_at: Date; created_at: Date; updated_at: Date; payment_url?: string | null;
+  /** THI-3706 P3-d: names the arm behind payment_url — present only for an
+   *  offered PayPal-direct pay step (pending off_platform order), absent
+   *  otherwise; JSON.stringify drops undefined (flag-off byte-parity, O5). */
+  payment_channel?: "paypal_direct";
   label_quote?: { amount_cents: number; currency: string; carrier: string; service: string } | null;
   /** D3 stored fee (docs/specs/buyer-protection-fee.md); undefined on chat/
    *  get_order view rows that predate it → rendered as 0. */
@@ -517,6 +545,9 @@ function orderToPublic(order: Parameters<typeof getOrderView>[0] extends never ?
     updated_at: order.updated_at,
     item_title: order.item_title,
     payment_url: order.payment_url,
+    // THI-3706 P3-d: names the pay arm when the PayPal-direct step is offered;
+    // undefined on every other shape → dropped by JSON.stringify (O5 parity).
+    payment_channel: order.payment_channel,
     buyer_display_name: order.buyer_display_name,
     seller_display_name: order.seller_display_name,
     shipping: order.label_quote

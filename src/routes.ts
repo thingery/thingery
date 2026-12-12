@@ -119,6 +119,11 @@ import {
   type AccountAddressRow,
 } from "./addresses.js";
 import { CountryCodeError, isIsoCountryCode } from "./countries.js";
+// THI-3706 P2 spec §5.1 (P3-b): the write-time charset check and the readiness
+// predicate both come from the ONE shared definition (src/paypal-direct.ts) —
+// never a locally re-declared regex. Same module the later pay-step render and
+// order gate consume, so preview and execute can never disagree.
+import { PAYPAL_ME_USERNAME_RE, paypalDirectOrderability } from "./paypal-direct.js";
 import {
   createItemReport,
   createReviewReport,
@@ -205,6 +210,12 @@ const emailResendLimiter = new RateLimiter(3, 60 * 60_000); // 3 verification re
 // they draw from the shared 30/h addressWriteLimiter in src/addresses.ts so
 // MCP-tool writes and web writes cannot double the allowance.
 const addressesReadLimiter = new RateLimiter(240, 60 * 60_000);
+// THI-3706 P2 spec §5.1 (P3-b): PayPal settings reads/writes — 60/h per
+// account, the profile-write bucket precedent (same shape as the
+// preferences bucket): far above any human settings page, tight enough to
+// bound scripted churn on a payment-adjacent identity field. One bucket for
+// GET/PUT/DELETE (one slug, one route family).
+const paypalSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 
 /** Public base for email links (THI-760 plan §3): NOTIFY_PUBLIC_BASE_URL
  * overrides, PUBLIC_BASE_URL next, then the dev default — dry-run bodies need
@@ -1020,6 +1031,181 @@ api.delete("/me/addresses/:id", asyncHandler(async (req: Request, res: Response)
   } catch (e) {
     if (!addressErrorResponse(e, res)) throw e;
   }
+}));
+
+// PayPal direct payments — seller settings (THI-3706 P2 spec §5.1, protected
+// path; THI-36 gate: Security verdict THI-3709, quoted on the PR). One
+// owner-only settings record on the sellers row (the three §5.1 columns),
+// following the notification-prefs/saved-addresses pattern: session-auth'd,
+// seller-owned row only, own rate-limit bucket (profile-write precedent), zod
+// at the boundary, uniform `{ error }` bodies, logSecurityEvent on every
+// rejection incl. rate-limit.
+//
+// State machine (§5.1 — every transition named): unset→save validates and
+// writes all three (attested_at = now()); set→save overwrites + refreshes
+// attested_at (re-attestation on every edit); set→clear NULLs all three in
+// ONE statement (no partial states); attested:false → 400 attestation_required
+// (a username can never exist without attestation, by construction);
+// invalid username/country → 400 invalid_username / invalid_country, stored
+// row untouched.
+//
+// Security verdict THI-3709 Q4: every write also emits paypal_handle_write —
+// the payout-redirect-email precedent. Values never reach the log.
+//
+// NO cross-seller uniqueness (spec §3, verdict Q2): paypal.me names are
+// globally unique at PayPal, first-come-first-served — we cannot verify
+// against PayPal and must not pretend to; the buyer-facing control is the
+// pay-step recipient copy (§5.2, later slice).
+//
+// Read path: GET returns the seller's OWN three fields + a derived `ready`
+// (paypalDirectOrderability evaluated with EUR — the arm's only P2 currency).
+// No MCP tool: settings are human UI (spec §5.1). No new public projection:
+// the exposure invariant (§5.1, snapshot-tested) keeps these columns out of
+// every buyer-facing payload.
+
+const paypalSettingsSchema = z.object({
+  // Shape only — the domain checks below produce the specced slugs
+  // (invalid_username / invalid_country / attestation_required) so the
+  // platform form can map every rejection; a shape/type error is not a
+  // domain event (400 invalid_request).
+  username: z.string(),
+  country: z.string(),
+  attested: z.boolean(),
+});
+
+interface PaypalSettingsRow {
+  paypal_me_username: string | null;
+  paypal_me_country: string | null;
+  paypal_commercial_attested_at: Date | null;
+}
+
+/** Owner-facing shape: the three stored fields + the derived readiness flag.
+ *  attested_at as an ISO string; unset settings serialize with null fields. */
+function paypalSettingsJson(row: PaypalSettingsRow): {
+  username: string | null;
+  country: string | null;
+  attested_at: string | null;
+  ready: boolean;
+} {
+  return {
+    username: row.paypal_me_username,
+    country: row.paypal_me_country,
+    attested_at: row.paypal_commercial_attested_at?.toISOString() ?? null,
+    // Readiness asks "would the NEXT EUR order carry the arm?" — EUR is the
+    // arm's only P2 currency (spec §5.2), so it is the predicate input here.
+    ready: paypalDirectOrderability(orderFlowConfig(), {
+      username: row.paypal_me_username,
+      paypalCountry: row.paypal_me_country,
+      attestedAt: row.paypal_commercial_attested_at,
+      currency: "EUR",
+    }),
+  };
+}
+
+async function paypalSettingsSeller(req: Request, res: Response) {
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage PayPal settings." });
+    return null;
+  }
+  return seller;
+}
+
+api.get("/me/paypal", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await paypalSettingsSeller(req, res);
+  if (!seller) return;
+  if (!paypalSettingsLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/paypal" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const rows = await pool.query<PaypalSettingsRow>(
+    "SELECT paypal_me_username, paypal_me_country, paypal_commercial_attested_at FROM sellers WHERE id = $1",
+    [seller.id],
+  );
+  res.set("Cache-Control", "no-store");
+  // Uniform shape: the record serializes with null fields when unset, so the
+  // platform form binds the same keys in both states; `ready` is always the
+  // derived flag (false while unset — the predicate requires a username).
+  res.json({ paypal: paypalSettingsJson(rows.rows[0]) });
+}));
+
+api.put("/me/paypal", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await paypalSettingsSeller(req, res);
+  if (!seller) return;
+  if (!paypalSettingsLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/paypal" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const parsed = paypalSettingsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "invalid_request" });
+    return;
+  }
+  // Boundary normalization, exactly once (spec §5.1: "trimmed once at the
+  // boundary, no trimming inside validation" — "Foo Bar" must stay rejected).
+  const username = parsed.data.username.trim();
+  const country = parsed.data.country.trim().toUpperCase();
+  const reject = (error: string): void => {
+    logSecurityEvent({ type: "paypal_handle_write", action: "save", outcome: "rejected" }, { sellerId: seller.id });
+    res.status(400).json({ error });
+  };
+  // Shared charset definition (src/paypal-direct.ts) — 1–20 of [A-Za-z0-9],
+  // stored AS ENTERED (PayPal handles are case-insensitive; the deep link
+  // uses the stored form).
+  if (!PAYPAL_ME_USERNAME_RE.test(username)) {
+    reject("invalid_username");
+    return;
+  }
+  if (!isIsoCountryCode(country)) {
+    reject("invalid_country");
+    return;
+  }
+  // Attestation gate: `false` (or a non-boolean, caught by the shape) never
+  // writes — username without attestation is impossible by construction
+  // (schema comment, §5.1).
+  if (parsed.data.attested !== true) {
+    reject("attestation_required");
+    return;
+  }
+  // One statement, all three columns (no partial states). Re-attestation on
+  // every save: attested_at = now() even when only the handle changed.
+  const updated = await pool.query<PaypalSettingsRow>(
+    `UPDATE sellers
+        SET paypal_me_username = $2,
+            paypal_me_country = $3,
+            paypal_commercial_attested_at = now()
+      WHERE id = $1
+      RETURNING paypal_me_username, paypal_me_country, paypal_commercial_attested_at`,
+    [seller.id, username, country],
+  );
+  logSecurityEvent({ type: "paypal_handle_write", action: "save", outcome: "success" }, { sellerId: seller.id });
+  res.set("Cache-Control", "no-store");
+  res.json({ paypal: paypalSettingsJson(updated.rows[0]) });
+}));
+
+api.delete("/me/paypal", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await paypalSettingsSeller(req, res);
+  if (!seller) return;
+  if (!paypalSettingsLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/paypal" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  // Clear = one statement NULLing all three (§5.1: no partial states).
+  // Idempotent: clearing an already-unset row is still ok.
+  await pool.query(
+    `UPDATE sellers
+        SET paypal_me_username = NULL,
+            paypal_me_country = NULL,
+            paypal_commercial_attested_at = NULL
+      WHERE id = $1`,
+    [seller.id],
+  );
+  logSecurityEvent({ type: "paypal_handle_write", action: "clear", outcome: "success" }, { sellerId: seller.id });
+  res.set("Cache-Control", "no-store");
+  res.json({ paypal: null });
 }));
 
 // THI-780 PR 2 (plan §5): one-click digest unsubscribe — GET (mail-client

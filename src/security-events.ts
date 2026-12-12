@@ -57,6 +57,9 @@ export type SecurityEventRoute =
   // limiter 429s — reads and writes share this slug pair with the routes.
   | "/api/me/addresses"
   | "/api/me/addresses/:id"
+  // THI-3706 P2 spec §5.1 (P3-b): PayPal settings limiter 429s — GET/PUT/
+  // DELETE /api/me/paypal share one owner-scoped bucket and one slug.
+  | "/api/me/paypal"
   // Order reviews (spec docs/specs/order-reviews.md, PR 1): review-write
   // limiter 429s — one slug for the POST/PATCH pair (one bucket).
   | "/api/orders/:id/review"
@@ -246,6 +249,13 @@ export type SecurityEvent =
    *  sweep's withhold alert. Route slug only; the seller id rides the
    *  context — never the flag value or any hold reason (no-payload rule,
    *  §6). */
+  /** THI-3706 P2 spec §5.1 (P3-b): one line per seller PayPal-handle write —
+   *  save or clear, success and every rejection class. Security verdict
+   *  THI-3709 Q4: a changed handle silently redirects FUTURE buyer payments
+   *  (same blast radius as the payout-redirect email, src/notify/
+   *  seller-security.ts), so the write must be auditable. Seller id in the
+   *  context only — never the handle or country values (no-payload rule, §6). */
+  | { type: "paypal_handle_write"; action: "save" | "clear"; outcome: "success" | "rejected" }
   | { type: "payout_fraud_hold_block"; route: "/api/payouts/whole-balance" };
 export interface SecurityEventContext {
   sellerId?: string;

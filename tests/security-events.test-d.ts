@@ -53,6 +53,9 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       // limiter slugs — reads and writes, one slug per route shape.
       | "/api/me/addresses"
       | "/api/me/addresses/:id"
+      // THI-3706 P2 spec §5.1 (P3-b): PayPal settings limiter slug (one
+      // bucket shared by GET/PUT/DELETE /api/me/paypal).
+      | "/api/me/paypal"
       // Order reviews (spec docs/specs/order-reviews.md, PR 1): review-write
       // limiter slug (POST/PATCH pair, one bucket).
       | "/api/orders/:id/review"
@@ -89,6 +92,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/reviews/:id/report",
       "/api/items/:id/report",
       "/api/draft-listing",
+      "/api/me/paypal",
       "/api/payouts/account-session",
       "/api/payouts/whole-balance",
       "/api/payouts/balance",

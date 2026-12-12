@@ -163,7 +163,7 @@ No parameters.
 
 **Confirm payment** · Needs an account · Writes
 
-Seller confirms receiving an OFF-PLATFORM payment for a sold item (cash, bank transfer, …): the order moves pending → sold. Only exists for off_platform orders — Stripe-mode orders flip to sold automatically when payment succeeds. On a shipped order the address stays hidden until the buyer agrees to share it (see get_order).
+Seller confirms receiving an OFF-PLATFORM payment for a sold item (cash, bank transfer, …): the order moves pending → sold. Only exists for off_platform orders — Stripe-mode orders flip to sold automatically when payment succeeds. On a shipped order the address stays hidden until the buyer agrees to share it (see get_order). Confirm the exact amount you received — `get_order`'s `total_price_cents` is what the buyer was asked to pay. Thingery cannot verify PayPal (or any off-platform) payments; your confirmation is the control.
 
 **Parameters**
 
@@ -171,6 +171,9 @@ Seller confirms receiving an OFF-PLATFORM payment for a sold item (cash, bank tr
 </ParamField>
 <ParamField body="note" type="string">
   e.g. 'cash received at pickup'. Up to 500 characters.
+</ParamField>
+<ParamField body="received_amount_cents" type="integer">
+  From 0 to 100000000.
 </ParamField>
 
 ## `share_shipping_address`

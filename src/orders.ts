@@ -322,6 +322,11 @@ export interface ApplyTransitionInput {
   itemStatusOverride?: ItemStatus;
   /** #22r only: the recorded pre-dispute status to restore (validated against RESTORE_TARGETS). */
   restoreTo?: OrderStatus;
+  /** THI-3706 P3-f: extra data stored verbatim on this transition's order_events
+   *  row (F6: PII-free by construction — status codes, ids, amounts like
+   *  `received_amount_cents`; never raw provider payloads or party PII). The
+   *  caller owns the shape; absent ⇒ `{}` (the column's default — today's shape). */
+  payload?: Record<string, unknown>;
   /** Join a caller-owned transaction (webhook handlers); otherwise a new one is used. */
   client?: PoolClient;
 }
@@ -403,11 +408,12 @@ export async function applyTransition(input: ApplyTransitionInput): Promise<Orde
 
       try {
         await db.query(
-          `INSERT INTO order_events (order_id, event_type, from_status, to_status, actor_type, actor_id, reason, dedupe_key)
-           VALUES ($1, 'transition', $2, $3, $4, $5, $6, $7)`,
+          `INSERT INTO order_events (order_id, event_type, from_status, to_status, actor_type, actor_id, reason, dedupe_key, payload)
+           VALUES ($1, 'transition', $2, $3, $4, $5, $6, $7, $8::jsonb)`,
           [
             input.orderId, order.status, target, input.actor.type,
             input.actor.id ?? null, input.reason ?? null, input.dedupeKey ?? null,
+            JSON.stringify(input.payload ?? {}),
           ],
         );
       } catch (err) {

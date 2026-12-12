@@ -656,6 +656,10 @@ export async function getPublicItem(id: string): Promise<ItemRow | null> {
   const { rows } = await pool.query<ItemRow>(
     `SELECT i.*, (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
       s.stripe_account_country AS seller_stripe_country,
+      -- THI-3706 P3-d: seller PayPal settings ride for the paypal_direct_available
+      -- flag; itemToPublic reads them for the predicate and destructures them OUT
+      -- — they never reach a payload (spec §5.1 exposure invariant).
+      s.paypal_me_username, s.paypal_me_country, s.paypal_commercial_attested_at,
       ${PROVENANCE_SELECT}
      FROM items i LEFT JOIN sellers s ON s.id = i.seller_id
      ${PROVENANCE_JOIN}

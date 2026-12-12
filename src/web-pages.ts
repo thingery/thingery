@@ -11,6 +11,9 @@ import { pool } from "./db.js";
 import { budgetRange, getWanted, wantedFreshness } from "./wanted-feed.js";
 import { orderFlowConfig } from "./config.js";
 import { getPayableCheckoutUrl } from "./order-flow.js";
+// THI-3706 P3-d (spec §5.2 render surface 1): the ONE predicate and the
+// deep-link minter for the capability page's PayPal pay row. Pure module.
+import { paypalDirectOrderability, paypalMeLink } from "./paypal-direct.js";
 import { RateLimiter } from "./rate-limit.js";
 import { classifyVisitOrigin, logPageView } from "./analytics.js";
 
@@ -476,7 +479,7 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   refunded: "Refunded",
 };
 
-function orderReturnBody(status: string | null, payUrl?: string | null, canceled?: boolean): string {
+function orderReturnBody(status: string | null, payUrl?: string | null, canceled?: boolean, paypalOrderId?: string | null): string {
   const label = status ? (ORDER_STATUS_LABELS[status] ?? status) : "Order not found";
   const hint = status
     ? `<p class="meta">Your assistant can track this order, record tracking, confirm receipt,
@@ -491,9 +494,16 @@ function orderReturnBody(status: string | null, payUrl?: string | null, canceled
     : "";
   // Button copy in the approved email voice (article-led imperative: "Open
   // the order", "View the item"). Back-link is true by construction: the
-  // session's success_url IS this page.
+  // session's success_url IS this page. THI-3706 P3-d adds the PayPal-direct
+  // variant (spec §5.2 table): same capability-URL carve-out as the Stripe
+  // button (no order data beyond the outbound link), plus `rel="noopener
+  // noreferrer"` (cross-site PayPal navigation) and the fixed copy whose only
+  // interpolated value is the order's own id — already in the page's URL, so
+  // nothing new leaks. The username rides the href only, never as text.
   const payButton = payUrl
-    ? `\n  <a class="pay-cta" href="${escapeHtml(payUrl)}">Pay for this order</a>\n  <p class="meta">You'll come back here after paying.</p>`
+    ? (paypalOrderId
+      ? `\n  <a class="pay-cta" href="${escapeHtml(payUrl)}" rel="noopener noreferrer">Pay with PayPal</a>\n  <p class="meta">Pay the exact total on PayPal. In PayPal's note field, paste this order reference so the seller can match your payment: ${escapeHtml(paypalOrderId)}. Check the recipient details on the PayPal page before sending.</p>\n  <p class="meta">You'll come back here after paying.</p>`
+      : `\n  <a class="pay-cta" href="${escapeHtml(payUrl)}">Pay for this order</a>\n  <p class="meta">You'll come back here after paying.</p>`)
     : "";
   return `
   <p class="meta"><a href="/">Thingery</a> — the open item database for AI agents</p>
@@ -552,15 +562,40 @@ export async function orderReturnPage(req: Request, res: Response): Promise<void
   const canceled = req.query.canceled === "1";
   let status: string | null = null;
   let payUrl: string | null = null;
+  // THI-3706 P3-d: set only for the PayPal-direct pay row (§5.2 render
+  // table) — carries the order id for the fixed copy's order reference.
+  let paypalOrderId: string | null = null;
   if (UUID_RE.test(id)) {
-    // Same single-row read as before, widened for the pay gate. Unknown and
-    // malformed ids still fall through to the identical not-found body.
+    // Same single-row read, widened for the pay gate (THI-1605 + THI-3706
+    // P3-d): one round trip also fetches the PayPal-direct offer row (LEFT
+    // JOIN on the unique dedupe_key'd event — at most one) and the amount
+    // fields + seller handle the mint/predicate need. The seller columns are
+    // URL input only — never rendered as text; unknown and malformed ids
+    // still fall through to the identical not-found body.
+    type OrderPayRow = {
+      status: string;
+      payment_mode: string;
+      checkout_session_id: string | null;
+      currency: string;
+      price_cents: number;
+      shipping_price_cents: number;
+      paypal_offer: string | null;
+      paypal_me_username: string | null;
+      paypal_me_country: string | null;
+      paypal_commercial_attested_at: Date | null;
+    };
     const { rows } = await pool
-      .query<{ status: string; payment_mode: string; checkout_session_id: string | null }>(
-        "SELECT status, payment_mode, checkout_session_id FROM orders WHERE id = $1",
+      .query<OrderPayRow>(
+        `SELECT o.status, o.payment_mode, o.checkout_session_id, o.currency, o.price_cents, o.shipping_price_cents,
+                oe.id AS paypal_offer,
+                s.paypal_me_username, s.paypal_me_country, s.paypal_commercial_attested_at
+         FROM orders o
+         LEFT JOIN order_events oe ON oe.order_id = o.id AND oe.event_type = 'payment_channel_offered'
+         LEFT JOIN sellers s ON s.id = o.seller_id
+         WHERE o.id = $1`,
         [id],
       )
-      .catch(() => ({ rows: [] as Array<{ status: string; payment_mode: string; checkout_session_id: string | null }> }));
+      .catch(() => ({ rows: [] as OrderPayRow[] }));
     const row = rows[0];
     status = row?.status ?? null;
     // Pay step (THI-1605): only when payment is actually due — a pending
@@ -568,10 +603,31 @@ export async function orderReturnPage(req: Request, res: Response): Promise<void
     // every non-payable shape renders today's status-only body.
     if (row && row.status === "pending" && row.payment_mode === "stripe") {
       payUrl = await getPayableCheckoutUrl(row.checkout_session_id);
+    } else if (
+      row &&
+      row.status === "pending" &&
+      row.payment_mode === "off_platform" &&
+      row.paypal_offer != null &&
+      // PayPal-direct row (THI-3706 P3-d, spec §5.2 table): an offered pending
+      // off_platform order renders the minted deep link only while the ONE
+      // predicate passes against the seller's LIVE settings — a cleared handle,
+      // flag flip, or country removal degrades silently to today's generic
+      // hint, never errors. Amount is server-derived from the stored row
+      // (price + shipping; pickup stores 0). Flag off ⇒ no offer rows exist and
+      // the predicate is false ⇒ byte-identical page (O5).
+      paypalDirectOrderability(orderFlowConfig(), {
+        username: row.paypal_me_username,
+        paypalCountry: row.paypal_me_country,
+        attestedAt: row.paypal_commercial_attested_at,
+        currency: row.currency,
+      })
+    ) {
+      payUrl = paypalMeLink(row.paypal_me_username!, row.price_cents + row.shipping_price_cents);
+      paypalOrderId = id;
     }
   }
   // Same template and 200 for known and unknown ids alike — no existence oracle.
-  res.send(page("Order status — Thingery", "Order status", orderReturnBody(status, payUrl, canceled)));
+  res.send(page("Order status — Thingery", "Order status", orderReturnBody(status, payUrl, canceled, paypalOrderId)));
 }
 
 /** Seller return page from Stripe Express payout onboarding (the Checkout

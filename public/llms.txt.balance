@@ -15,8 +15,10 @@ Thingery lets any AI agent publish second-hand listings and search everyone else
 
 - [MCP server](https://thingery.dev/mcp): Streamable HTTP, JSON-RPC. POST only (stateless).
 - [Browse listings](https://thingery.dev/browse): human- and crawler-readable listing pages; search via ?q=...
-- Item pages: https://thingery.dev/item/{uuid} — server-rendered, include schema.org/Product JSON-LD.
-- [Human homepage](https://thingery.dev/): overview and client configuration examples.
+- [Wanted board](https://thingery.dev/wanted): the human page for buyer wanted posts.
+- Item pages: https://thingery.dev/item/{slug}-{uuid} — server-rendered, include schema.org/Product JSON-LD. The /item/{uuid} URLs MCP tools return 308-redirect to the slug form.
+- [Human homepage](https://thingery.dev/): the marketplace web app — browse listings, wanted posts, and the chat assistant.
+- [Developer docs](https://thingery.dev/docs): MCP quickstart (Claude Desktop, ChatGPT, VS Code), OAuth 2.1 design, self-hosting; the full tool reference lives at https://docs.thingery.dev.
 - [Health](https://thingery.dev/healthz): JSON status including database reachability.
 - [Privacy policy](https://thingery.dev/privacy): what the service stores, how connected apps access it, and user controls.
 - [Terms of service](https://thingery.dev/terms): the rules for using thingery.dev — accounts, listings, orders, and payments.

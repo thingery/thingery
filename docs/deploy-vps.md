@@ -1694,6 +1694,17 @@ defaults in parentheses; dimensional violations per RA6):
 | `PAYOUT_SETTLE_BUFFER_DAYS` | 2 | Boot-validation buffer: room for money to settle between auto-transfer day and the hard limit. |
 | `PAYOUT_ESCALATION_DAYS` | 7 | N3 ladder arm: `HOLDING − anchor age ≤ this` → `deadline_risk` alert (daily re-arm); T−72h → ops escalation + second seller email; T−24h → RA5 rule. |
 
+**Compose wiring (load-bearing — THI-2297 finding):** `.env` values reach
+the app container only through the `environment:` pass-through in
+docker-compose.prod.yml, which wires `SELLER_MANUAL_PAYOUTS`, the full
+`PAYOUT_*` chain, and `SELLER_COUNTRY_ALLOWLIST`. Adding a flag to `.env`
+WITHOUT the compose line is inert — compose interpolation never injects
+unreferenced variables, so the flag stays silently off. After any value
+change, recreate the app service and verify the boot line
+`[config] SELLER_MANUAL_PAYOUTS on — new seller accounts are created
+dashboard:none …`; an absent line means the flag is not live (check the
+compose wiring before anything else).
+
 **F5 fail-closed:** if any boot predicate fails (bad dimensionality, `AUTO`
 not strictly below `HOLDING − HOLD − BUFFER`, country/period mismatch with
 `SELLER_COUNTRY_ALLOWLIST`), the config logs the violations at boot and

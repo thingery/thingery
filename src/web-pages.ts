@@ -14,6 +14,9 @@ import { getPayableCheckoutUrl } from "./order-flow.js";
 // THI-3706 P3-d (spec §5.2 render surface 1): the ONE predicate and the
 // deep-link minter for the capability page's PayPal pay row. Pure module.
 import { paypalDirectOrderability, paypalMeLink } from "./paypal-direct.js";
+// THI-3837: real buyer reviews feed the item page's Product JSON-LD.
+import { listItemReviews } from "./reviews.js";
+import { RateLimiter } from "./rate-limit.js";
 import {
   anonymousPageBucket,
   anonymousPageRateLimit,
@@ -369,6 +372,38 @@ export async function itemPage(req: Request, res: Response): Promise<void> {
       <script src="/photos.js" defer></script>`
     : "";
 
+  // THI-3837: published order reviews of this item extend the Product JSON-LD
+  // with aggregateRating + review so Google can render review rich results
+  // (clears the GSC "missing field" warnings on reviewed items). Zero published
+  // reviews ⇒ markup unchanged: fabricating ratings violates Google's
+  // structured-data policies, so unreviewed pages keep the informational GSC
+  // warning. Fail-open like every other read here — a reviews failure renders
+  // the page without the extension. Buyer names are read-time masked in the
+  // access layer; all values serialize through safeJsonLd (script-safe).
+  const itemReviews = await listItemReviews(item.id).catch(() => null);
+  const reviewLd =
+    itemReviews && itemReviews.count > 0
+      ? {
+          aggregateRating: {
+            "@type": "AggregateRating",
+            ratingValue: itemReviews.average,
+            reviewCount: itemReviews.count,
+          },
+          review: itemReviews.reviews.map((r) => ({
+            "@type": "Review",
+            author: { "@type": "Person", name: r.first_name },
+            datePublished: r.created_at.slice(0, 10),
+            ...(r.text ? { reviewBody: r.text } : {}),
+            reviewRating: {
+              "@type": "Rating",
+              ratingValue: r.rating,
+              bestRating: 5,
+              worstRating: 1,
+            },
+          })),
+        }
+      : {};
+
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -382,6 +417,7 @@ export async function itemPage(req: Request, res: Response): Promise<void> {
       priceCurrency: item.currency,
       availability: sold ? "https://schema.org/SoldOut" : "https://schema.org/InStock",
     },
+    ...reviewLd,
   };
 
   const shippingCents = buyerShippingCents(item);

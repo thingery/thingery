@@ -193,6 +193,25 @@ export function collectToolsManualPayouts(): Map<string, ToolConfig> {
   }
 }
 
+/**
+ * THI-3706 P3-g (spec §5.5): the PayPal-direct copy is likewise deployment-flag
+ * selected (PAYPAL_DIRECT_ENABLED, read once at registration), so the static
+ * pages carry the gained sentences as a mode note — same both-modes
+ * truthfulness contract as collectToolsManualPayouts above (§S7 posture:
+ * no aspirational copy at any commit).
+ */
+export function collectToolsPaypalDirect(): Map<string, ToolConfig> {
+  const key = "PAYPAL_DIRECT_ENABLED";
+  const prev = process.env[key];
+  process.env[key] = "true";
+  try {
+    return collectTools();
+  } finally {
+    if (prev === undefined) delete process.env[key];
+    else process.env[key] = prev;
+  }
+}
+
 /** Plain text from the registry must not be read as JSX. */
 function escapeMdx(text: string): string {
   return text
@@ -302,17 +321,20 @@ function renderTool(name: string, tool: ToolConfig, modeNote?: string, requiresA
 const MANUAL_PAYOUTS_LABEL = "deployments with manual payouts (`SELLER_MANUAL_PAYOUTS=1`)";
 const MANUAL_PAYOUTS_ONLY_NOTE =
   `This tool exists only on ${MANUAL_PAYOUTS_LABEL}; on other deployments it is not offered at all.`;
+const PAYPAL_DIRECT_LABEL = "deployments with PayPal direct payments enabled (`PAYPAL_DIRECT_ENABLED=true`)";
 
 /** Both mode registries: the committed pages must be truthful for each deployment mode. */
 export function renderToolPages(
   tools = collectTools(),
   toolsManualPayouts = collectToolsManualPayouts(),
+  toolsPaypalDirect = collectToolsPaypalDirect(),
 ): Map<string, string> {
   const pages = new Map<string, string>();
   for (const page of TOOL_PAGES) {
     const sections = page.tools.map((name) => {
       const tool = tools.get(name);
       const flaggedTool = toolsManualPayouts.get(name);
+      const paypalTool = toolsPaypalDirect.get(name);
       if (!tool && !flaggedTool) throw new Error(`docs lists ${name}, which is not a registered tool`);
       // Flag-on only (get_seller_balance): documented with the explicit mode note.
       if (!tool) return renderTool(name, flaggedTool!, MANUAL_PAYOUTS_ONLY_NOTE, true);
@@ -325,6 +347,15 @@ export function renderToolPages(
           tool,
           `On ${MANUAL_PAYOUTS_LABEL} this tool behaves differently — its description there reads: ${flaggedTool.description}`,
         );
+      }
+      // THI-3706 P3-g: PAYPAL_DIRECT_ENABLED appends sentences to a tool's
+      // description (it never removes any), so the mode note quotes only the
+      // gained suffix — the flag-off text above stays the page's default.
+      if (paypalTool && paypalTool.description !== tool.description) {
+        const gained = paypalTool.description.startsWith(tool.description)
+          ? paypalTool.description.slice(tool.description.length).trim()
+          : paypalTool.description;
+        return renderTool(name, tool, `On ${PAYPAL_DIRECT_LABEL} this tool's description gains: ${gained}`);
       }
       return renderTool(name, tool);
     });

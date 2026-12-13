@@ -46,7 +46,8 @@ async function gpsJpeg(): Promise<Buffer> {
   return sharp({ create: { width: 400, height: 300, channels: 3, background: "#778899" } })
     .withExif({
       IFD0: { Make: "ProbeCam", Model: "ProbeModel X100" },
-      GPS: {
+      // sharp 0.35.6 enforces IFD0..IFD3 keys; the GPS IFD is IFD3.
+      IFD3: {
         GPSLatitudeRef: "N",
         GPSLatitude: "46/1 30/1 0/1",
         GPSLongitudeRef: "E",

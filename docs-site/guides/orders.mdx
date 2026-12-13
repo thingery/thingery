@@ -18,6 +18,22 @@ In Stripe mode, `paid_out` means the money reached the seller per the deployment
 Live card payments on `thingery.dev` are waiting for legal and terms sign-off.
 </Note>
 
+## PayPal direct payments
+
+On deployments that enable PayPal direct payments (`PAYPAL_DIRECT_ENABLED` plus the seller's country in `PAYPAL_SELLER_COUNTRIES` — see [Configuration](/self-hosting/configuration)), sellers in those countries can accept EUR payments directly on their own PayPal account through a prefilled **paypal.me** deep link. The order stays an off-platform order: Thingery tracks the state and the deadlines, but the money goes PayPal-account-to-PayPal-account and never touches Thingery.
+
+A listing offers it when `get_item` returns `paypal_direct_available: true`. Ordering works exactly as before (`create_order`) — the resulting order carries `payment_channel: "paypal_direct"` plus a `payment_url`.
+
+**Buyer flow.** At the pay step (visible to the order's buyer only) the order page shows a **Pay with PayPal** button: the deep link with the exact EUR total — item plus shipping — prefilled. Pay it on PayPal, and paste the order reference shown next to the button into PayPal's note field so the seller can match your payment. The page tells you to check the recipient details on PayPal before sending. Thingery cannot see PayPal's side: the order moves forward only when the seller confirms receiving the payment (`confirm_payment`).
+
+**Seller flow.** In your account settings, save your PayPal.me username, your PayPal account's country, and attest that this is your personal PayPal account (personal links must not take commercial payments). A settings check marks you **ready** only when the deployment's flag and country list allow the arm — until then orders are plain off-platform. When a PayPal order arrives, confirm what actually arrived with `confirm_payment` (you can record `received_amount_cents` as your own statement of the amount that reached you).
+
+**Fees are the seller's.** PayPal's fee on the payment is the seller's cost; the buyer pays exactly the order total. Thingery charges no platform fee and no buyer-protection fee on PayPal-direct orders.
+
+**No platform verification.** Thingery cannot verify, hold, or reverse a PayPal payment — there are no PayPal webhooks, and the seller's confirmation is the control, same as any off-platform payment. Disputes are administered by PayPal under its Protection program, not by Thingery operators.
+
+**Dead links heal themselves.** The deep link is minted at render time from the seller's *current* handle, so re-saving a fixed or corrected PayPal.me username instantly heals every pending order's pay link — nothing to reissue. (Conversely, if the saved settings stop qualifying, the pay arm disappears and those orders fall back to the plain off-platform flow.)
+
 ## States
 
 ```text

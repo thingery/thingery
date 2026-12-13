@@ -32,6 +32,7 @@ import { homeSearchHandler } from "./home-search.js";
 import { goRedirect, goRateLimit } from "./go-redirect.js";
 import {
   itemPage,
+  itemPageRateLimit,
   orderPageRateLimit,
   orderReturnPage,
   payoutSetupReturnPage,
@@ -189,7 +190,10 @@ function runHttp(): void {
   // lives in the private web app. This server keeps only what self-hosters
   // need: the account page at "/", and the pages MCP tools and Stripe link to.
   app.get("/", rootRedirect);
-  app.get("/item/:id", asyncHandler(itemPage));
+  // THI-3882: per-IP limiter in front of the page (orderPageLimiter posture,
+  // THI-1616) — caps the per-render DB reads (item + reviews) on this
+  // unauthenticated hot path (OWASP API #4).
+  app.get("/item/:id", itemPageRateLimit, asyncHandler(itemPage));
   // THI-441 (spec THI-439 §6): wanted detail page — MCP wanted tools return
   // /wanted/<id> links. demand.json is a read-only website asset consumed by
   // the account page demand strip — mounted at the app root on the

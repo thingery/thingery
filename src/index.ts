@@ -28,7 +28,7 @@ import { startNotifyDigestTimer } from "./notify/digest.js";
 import { startReportReviewBackfillTimer } from "./report-review-backfill.js";
 import { buildMailer } from "./mailer.js";
 import { statsHandler } from "./stats.js";
-import { homeSearchHandler } from "./home-search.js";
+import { homeSearchHandler, homeSearchRateLimit } from "./home-search.js";
 import { goRedirect, goRateLimit } from "./go-redirect.js";
 import {
   itemPage,
@@ -38,9 +38,10 @@ import {
   payoutSetupReturnPage,
   rootRedirect,
   wantedDetailPage,
+  wantedPageRateLimit,
   websiteErrorMiddleware,
 } from "./web-pages.js";
-import { wantedDemandHandler } from "./wanted-feed.js";
+import { wantedDemandHandler, wantedDemandRateLimit } from "./wanted-feed.js";
 import { uploadsDir } from "./images.js";
 import { llmsTxtHandler } from "./llms-txt.js";
 import { securityHeaders } from "./security-headers.js";
@@ -184,7 +185,11 @@ function runHttp(): void {
   // the same feed choke point as /browse (searchItems). Website asset, not
   // an API surface change — mounted at the app root like /stats.json,
   // outside the protected src/routes.ts router. See src/home-search.ts.
-  app.get("/search.json", asyncHandler(homeSearchHandler));
+  // THI-3888: per-IP limiter in front of the anonymous listing search —
+  // same searchItems choke point as /browse, no server-side cache (the
+  // most expensive anonymous read on the site; orderPageLimiter posture,
+  // OWASP API #4). Fixed JSON 429 — no q oracle.
+  app.get("/search.json", homeSearchRateLimit, asyncHandler(homeSearchHandler));
 
   // The public website (landing, browse, wanted board, chat, legal pages)
   // lives in the private web app. This server keeps only what self-hosters
@@ -199,8 +204,12 @@ function runHttp(): void {
   // the account page demand strip — mounted at the app root on the
   // /stats.json + /search.json precedent (THI-389), outside the protected
   // src/routes.ts router. The literal path registers before /wanted/:id.
-  app.get("/wanted/demand.json", asyncHandler(wantedDemandHandler));
-  app.get("/wanted/:id", asyncHandler(wantedDetailPage));
+  app.get("/wanted/demand.json", wantedDemandRateLimit, asyncHandler(wantedDemandHandler));
+  // THI-3888: per-IP limiter in front of the wanted detail page — caps the
+  // per-render getWanted read on this unauthenticated hot path (same
+  // posture as /item/:id above); fixed id-independent 429, no existence
+  // oracle.
+  app.get("/wanted/:id", wantedPageRateLimit, asyncHandler(wantedDetailPage));
   // Order return pages (spec THI-3 §4.3 F15). The literal payout-setup route
   // must be registered before the :id pattern to not be captured as an id.
   app.get("/order/payout-setup", asyncHandler(payoutSetupReturnPage));

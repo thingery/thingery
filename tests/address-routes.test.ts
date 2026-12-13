@@ -138,7 +138,8 @@ describe.skipIf(!available)("/api/me/addresses (saved-addresses step 3)", () => 
     // …and the country was normalized, verification defaults to not_checked.
     expect(address.country).toBe("IT");
     expect(address.verification.status).toBe("not_checked");
-    expect(address.is_default).toBe(false);
+    // First address on a fresh account auto-defaults (THI-2787, board option A).
+    expect(address.is_default).toBe(true);
     expect(address.id).toMatch(/^[0-9a-f-]{36}$/);
   });
 

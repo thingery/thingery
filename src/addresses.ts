@@ -215,7 +215,10 @@ export function validateAddressInput(input: AddressInput): Required<Pick<Address
  *  select zero rows, which maps to AddressLimitError. Setting the new row
  *  as the default clears any previous default in the same transaction
  *  (review note N5) so the partial unique index can never 500 a legal
- *  write. */
+ *  write. An account's first saved address is always the default
+ *  (docs/specs/seller-default-address.md, board option A), on every
+ *  surface — even when the caller explicitly asks for is_default: false,
+ *  because with zero prior rows there is no existing default to protect. */
 export async function saveAddress(
   accountId: string,
   input: AddressInput,
@@ -228,11 +231,26 @@ export async function saveAddress(
     logAddressWrite("save", "rejected", accountId);
     throw e;
   }
-  const isDefault = options?.isDefault ?? false;
+  let isDefault = options?.isDefault ?? false;
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // Per-account advisory lock (docs/specs/seller-default-address.md §3.2):
+    // serializes this account's saves so two concurrent first-saves cannot
+    // both read n = 0 under READ COMMITTED (the loser would 23505 on the
+    // partial unique index at commit), and the clear-then-set of two
+    // concurrent explicit defaults becomes strictly serial. Transaction-
+    // scoped — released at COMMIT/ROLLBACK. A hash collision merely
+    // serializes two unrelated accounts' rare address writes: harmless.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [accountId]);
+    if (!isDefault) {
+      const { rows } = await client.query<{ n: string }>(
+        "SELECT count(*) AS n FROM account_addresses WHERE account_id = $1",
+        [accountId],
+      );
+      if (Number(rows[0]?.n ?? 0) === 0) isDefault = true; // first address is the default
+    }
     if (isDefault) {
       await client.query(
         `UPDATE account_addresses SET is_default = false, updated_at = now()

@@ -93,7 +93,7 @@ describe.skipIf(!available)("backfill-first-default-address", () => {
     await addAddress(single, false, "Only");
     const singleWithDefault = await seedSeller(); // 1 address, already default → untouched
     await addAddress(singleWithDefault, true, "Only");
-    const multi = await seedSeller(); // 2 addresses, no default → untouched (board scope)
+    const multi = await seedSeller(); // 2 addresses, no default → untouched (accepted scope)
     await addAddress(multi, false, "A");
     await addAddress(multi, false, "B");
     const multiMixed = await seedSeller(); // 2 addresses, one default → untouched

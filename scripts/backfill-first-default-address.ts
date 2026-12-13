@@ -1,5 +1,5 @@
 // THI-2787: one-shot backfill promoting the default flag on accounts that
-// hold exactly one saved address and no default (board option A, spec
+// hold exactly one saved address and no default (option A, accepted 2026-12-04, spec
 // docs/specs/seller-default-address.md §6). Accounts created after the
 // THI-2787 code lands are promoted by saveAddress itself; this script only
 // sweeps the legacy population, so its candidate set only shrinks —

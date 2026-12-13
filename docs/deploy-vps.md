@@ -1801,7 +1801,7 @@ mistakes the env var for a full escape hatch.
 ### 5.8 One-shot backfill: first saved address becomes the default (THI-2787)
 
 The THI-2787 code promotes an account's **first** saved address to the default at save
-time (docs/specs/seller-default-address.md, board option A). Legacy accounts that hold
+time (docs/specs/seller-default-address.md, option A). Legacy accounts that hold
 exactly one saved address and no default are swept once, post-deploy, with the idempotent
 one-shot script (re-runs are no-ops — after promotion the candidate predicate no longer
 matches; multi-address-no-default accounts are never touched):

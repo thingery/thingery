@@ -227,6 +227,41 @@ export function rootRedirect(_req: Request, res: Response): void {
   res.redirect(302, "/login.html");
 }
 
+// THI-3882 (from the THI-3880 review of PR #624): per-IP token bucket on the
+// public item page. GET /item/:id is unauthenticated and costs a DB read per
+// render (item + seller profile, plus the published-review list once
+// THI-3837 lands) — an unthrottled loop is hot-path amplification that grows
+// with order_reviews volume (OWASP API #4, Unrestricted Resource
+// Consumption). 30 req/min/IP matches the anonymous /order/:id posture
+// (orderPageLimiter); the limiter fires before the item lookup, so the 429
+// body is fixed and id-independent — no known/unknown fork, never an
+// item-existence oracle. Exported for tests (reset convention).
+export const itemPageLimiter = new RateLimiter(30, 60_000);
+
+export function itemPageRateLimit(req: Request, res: Response, next: NextFunction): void {
+  if (itemPageLimiter.allow(req.ip ?? "unknown")) {
+    next();
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.set("Referrer-Policy", "same-origin");
+  res.set("Retry-After", "60");
+  res.status(429).send(page("Item — Thingery", "Too many requests", itemRateLimitedBody()));
+}
+
+/** Fixed body for the item-page rate-limited path: one shape for every id
+ *  and every requester (no existence oracle), no reflected values. Same
+ *  template markers as the item page itself. */
+function itemRateLimitedBody(): string {
+  return `
+  <p class="meta"><a href="/">Thingery</a> — the open item database for AI agents</p>
+  <h1>Item</h1>
+  <p class="price">Too many requests</p>
+  <p class="meta">Please wait a minute and try again, or ask your assistant to look the item up via MCP.</p>
+  <p class="meta">Thingery is the open item database and MCP server for AI agents to list,
+  find, and trade second-hand goods.</p>`;
+}
+
 export async function itemPage(req: Request, res: Response): Promise<void> {
   const item = await getItem(paramStr(req.params.id)).catch(() => null);
   // `suspended` (report-moderation spec PR 2) 404s like deleted — hidden from

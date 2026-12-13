@@ -1809,6 +1809,27 @@ columns — the reverted app ignores them). In test mode this is moot: no
 real accounts exist and accounts wipe before live. Stated plainly so nobody
 mistakes the env var for a full escape hatch.
 
+### 5.8 One-shot backfill: first saved address becomes the default (THI-2787)
+
+The THI-2787 code promotes an account's **first** saved address to the default at save
+time (docs/specs/seller-default-address.md, option A). Legacy accounts that hold
+exactly one saved address and no default are swept once, post-deploy, with the idempotent
+one-shot script (re-runs are no-ops — after promotion the candidate predicate no longer
+matches; multi-address-no-default accounts are never touched):
+
+```bash
+# inside the app container's project dir, with the overlay form on the
+# flagship VPS (see warning at the top); plain form for self-hosters
+docker compose -f docker-compose.prod.yml exec app sh -c "npm run backfill:address-default -- --dry-run"
+docker compose -f docker-compose.prod.yml exec app npm run backfill:address-default
+```
+
+The script always prints the affected account count (even 0) plus sample account ids in
+dry-run; logging is content-free — counts and account ids only, never labels, names or
+streets. Rollback: none needed. Promoted defaults persist across a code revert but are
+benign — they match the newly intended state, and promoted accounts simply keep quoting
+live rates under either code version. No schema residue.
+
 ## 6. LLM guard: provider balance/failure detection
 
 If the LLM provider account balance hits zero, chat fails SILENTLY without a

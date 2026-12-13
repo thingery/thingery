@@ -1030,6 +1030,14 @@ CREATE TABLE IF NOT EXISTS order_reviews (
 CREATE INDEX IF NOT EXISTS order_reviews_seller_idx
   ON order_reviews (seller_id, created_at DESC) WHERE status = 'published';
 
+-- THI-3882 (from the THI-3880 review of PR #624): item-page public review
+-- list — published rows newest-first per item on the unauthenticated
+-- GET /item/:id hot path. Mirrors order_reviews_seller_idx so the item
+-- filter stays an index scan instead of a seq scan that grows one row per
+-- completed order (OWASP API #4, Unrestricted Resource Consumption).
+CREATE INDEX IF NOT EXISTS order_reviews_item_idx
+  ON order_reviews (item_id, created_at DESC) WHERE status = 'published';
+
 -- Item reports (spec docs/specs/item-reports.md, THI-788 step 2 / THI-617
 -- MVP; widened by order-reviews spec PR 3): a signed-in reporter flags one
 -- target — an item, or an order review — with a canned cause + required

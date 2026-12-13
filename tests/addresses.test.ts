@@ -140,22 +140,64 @@ describe("saveAddress", () => {
   });
 
   it("normalizes a lowercase country before the insert", async () => {
-    const { queries } = mockDb([{ rows: [row()] }]);
+    // Queue: advisory lock, first-default count (n=1 → no auto-default), insert.
+    const { queries } = mockDb([{ rows: [] }, { rows: [{ n: "1" }] }, { rows: [row()] }]);
     await saveAddress(ACCOUNT_ID, input({ country: "it" }));
     const insert = queries.find((q) => q.sql.startsWith("INSERT"));
     expect(insert?.params).toContain("IT");
   });
 
+  it("promotes an account's first saved address to default with no options (THI-2787)", async () => {
+    // Queue: advisory lock, first-default count (n=0 → auto-default), clear
+    // UPDATE (no-op on an empty account), insert.
+    const { queries } = mockDb([{ rows: [] }, { rows: [{ n: "0" }] }, { rows: [] }, { rows: [row({ is_default: true })] }]);
+    const saved = await saveAddress(ACCOUNT_ID, input());
+    expect(saved.is_default).toBe(true);
+    const count = queries.find((q) => q.sql.includes("count(*) AS n"));
+    expect(count?.params).toEqual([ACCOUNT_ID]);
+    const insert = queries.find((q) => q.sql.startsWith("INSERT"));
+    expect(insert?.params).toContain(true);
+  });
+
+  it("keeps a second saved address non-default (THI-2787)", async () => {
+    const { queries } = mockDb([{ rows: [] }, { rows: [{ n: "1" }] }, { rows: [row()] }]);
+    const saved = await saveAddress(ACCOUNT_ID, input());
+    expect(saved.is_default).toBe(false);
+    const insert = queries.find((q) => q.sql.startsWith("INSERT"));
+    expect(insert?.params).toContain(false);
+  });
+
+  it("an explicit is_default: false on the first address still auto-defaults (THI-2787 §3.1)", async () => {
+    const { queries } = mockDb([{ rows: [] }, { rows: [{ n: "0" }] }, { rows: [] }, { rows: [row({ is_default: true })] }]);
+    const saved = await saveAddress(ACCOUNT_ID, input(), { isDefault: false });
+    expect(saved.is_default).toBe(true);
+    const insert = queries.find((q) => q.sql.startsWith("INSERT"));
+    expect(insert?.params).toContain(true);
+  });
+
+  it("takes the per-account advisory lock as the first statement inside the transaction (THI-2787)", async () => {
+    const { queries } = mockDb([{ rows: [] }, { rows: [{ n: "0" }] }, { rows: [] }, { rows: [row({ is_default: true })] }]);
+    await saveAddress(ACCOUNT_ID, input());
+    expect(queries[0].sql).toBe("BEGIN");
+    expect(queries[1].sql).toContain("pg_advisory_xact_lock");
+    expect(queries[1].params).toEqual([ACCOUNT_ID]);
+  });
+
   it("maps a lost cap race (zero inserted rows) to AddressLimitError with ROLLBACK (N1)", async () => {
     const log = spyLog();
-    const { queries } = mockDb([{ rows: [] }]);
+    const { queries } = mockDb([{ rows: [] }, { rows: [{ n: "2" }] }, { rows: [] }]);
     await expect(saveAddress(ACCOUNT_ID, input())).rejects.toBeInstanceOf(AddressLimitError);
     const sql = queries.map((q) => q.sql).join("\n");
     expect(sql).toContain("BEGIN");
     expect(sql).toContain("ROLLBACK");
     expect(sql).not.toContain("COMMIT");
-    // The cap is enforced in the INSERT itself, not a separate check query.
-    expect(queries.filter((q) => q.sql.startsWith("SELECT"))).toHaveLength(0);
+    // The cap is enforced in the INSERT itself, not a separate check query;
+    // the only SELECTs are the advisory lock and the first-default count
+    // (THI-2787) — neither carries a cap predicate.
+    const selects = queries.filter((q) => q.sql.startsWith("SELECT")).map((q) => q.sql);
+    expect(selects).toHaveLength(2);
+    expect(selects.some((s) => s.includes("pg_advisory_xact_lock"))).toBe(true);
+    expect(selects.some((s) => s.includes("count(*) AS n"))).toBe(true);
     const [event] = addressEvents(log);
     expect(event).toMatchObject({ type: "address_write", action: "save", outcome: "rejected", sellerId: ACCOUNT_ID });
     expect("addressId" in event).toBe(false); // no address exists yet — nothing to name
@@ -163,7 +205,8 @@ describe("saveAddress", () => {
 
   it("clears the previous default in the same transaction when saving a default (N5)", async () => {
     const log = spyLog();
-    const { queries } = mockDb([{ rows: [] }, { rows: [row({ is_default: true })] }]);
+    // Explicit default: lock, clear UPDATE, insert — no first-default count needed.
+    const { queries } = mockDb([{ rows: [] }, { rows: [] }, { rows: [row({ is_default: true })] }]);
     const saved = await saveAddress(ACCOUNT_ID, input(), { isDefault: true });
     expect(saved.is_default).toBe(true);
     expect(queries[0].sql).toBe("BEGIN");
@@ -179,7 +222,7 @@ describe("saveAddress", () => {
 
   it("logs a content-free success event", async () => {
     const log = spyLog();
-    mockDb([{ rows: [row()] }]);
+    mockDb([{ rows: [] }, { rows: [{ n: "1" }] }, { rows: [row()] }]);
     await saveAddress(ACCOUNT_ID, input());
     const [event] = addressEvents(log);
     expect(event).toMatchObject({ type: "address_write", action: "save", outcome: "success", addressId: ADDRESS_ID, sellerId: ACCOUNT_ID });
@@ -561,6 +604,37 @@ describe.skipIf(!available)("addresses (db)", () => {
     const after = await listAddresses(accountId);
     expect(after.filter((a) => a.is_default)).toEqual([expect.objectContaining({ id: first.id })]);
 
+    await client.query(`DELETE FROM sellers WHERE id = $1`, [accountId]);
+  });
+
+  it("promotes a fresh account's first save to default, options or not (THI-2787)", async () => {
+    const accountId = await seedAccount();
+    // MCP shape: no options at all.
+    const mcpSaved = await saveAddress(accountId, input());
+    expect(mcpSaved.is_default).toBe(true);
+    // Web shape: an explicit false on the first address still auto-defaults
+    // (spec §3.1 row 2 — nothing to protect yet).
+    const second = await seedAccount();
+    const webSaved = await saveAddress(second, input(), { isDefault: false });
+    expect(webSaved.is_default).toBe(true);
+    await client.query(`DELETE FROM sellers WHERE id = $1`, [accountId]);
+    await client.query(`DELETE FROM sellers WHERE id = $1`, [second]);
+  });
+
+  it("two concurrent first-saves keep both rows and exactly one default (THI-2787 lock)", async () => {
+    const accountId = await seedAccount();
+    // The per-account advisory lock serializes the two saves, so both commit:
+    // the first auto-defaults, the second reads n = 1 and stays non-default —
+    // without the lock the loser would 23505 on the partial unique index.
+    const [a, b] = await Promise.all([
+      saveAddress(accountId, input({ label: "A" })),
+      saveAddress(accountId, input({ label: "B" })),
+    ]);
+    expect(a.is_default).toBe(true);
+    expect(b.is_default).toBe(false);
+    const listed = await listAddresses(accountId);
+    expect(listed).toHaveLength(2);
+    expect(listed.filter((x) => x.is_default)).toHaveLength(1); // never two, never zero
     await client.query(`DELETE FROM sellers WHERE id = $1`, [accountId]);
   });
 

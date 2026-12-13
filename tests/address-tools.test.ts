@@ -171,7 +171,7 @@ describe.skipIf(!available)("address tools over the store (DB)", () => {
   });
 
   it("save_address on a fresh account returns is_default: true (THI-2787 first-save rule)", async () => {
-    // Proves the board's option A at the MCP boundary with no src/tools.ts
+    // Proves the accepted option-A rule at the MCP boundary with no src/tools.ts
     // change: the summary's existing is_default field simply carries the
     // promoted value on the account's first save.
     const freshId = randomUUID();

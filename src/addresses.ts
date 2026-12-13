@@ -216,7 +216,7 @@ export function validateAddressInput(input: AddressInput): Required<Pick<Address
  *  as the default clears any previous default in the same transaction
  *  (review note N5) so the partial unique index can never 500 a legal
  *  write. An account's first saved address is always the default
- *  (docs/specs/seller-default-address.md, board option A), on every
+ *  (docs/specs/seller-default-address.md, option A), on every
  *  surface — even when the caller explicitly asks for is_default: false,
  *  because with zero prior rows there is no existing default to protect. */
 export async function saveAddress(

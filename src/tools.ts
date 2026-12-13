@@ -1403,6 +1403,28 @@ export function registerTools(
     },
   );
 
+  // THI-3706 P3-g (spec §5.5): the PayPal-direct payment-method copy is
+  // selected at REGISTRATION from the deployment's PAYPAL_DIRECT_ENABLED flag
+  // (orderFlowConfig re-reads env per call; registration happens once at
+  // server start, so the selection follows the deployment flag — the same
+  // boot-time pattern as payoutSetupDescription below). Flag off ⇒ both
+  // suffixes are empty and the tool text stays byte-identical, never
+  // mentioning PayPal (O5). Flag on ⇒ each description gains exactly the one
+  // spec-mandated sentence — no fee numbers anywhere (the live fee-page
+  // re-verification gate is a THI-3702 board act; tests/paypal-tool-copy
+  // guards the flag read and the exact strings).
+  const paypalDirectEnabled = orderFlowConfig().paypalDirectEnabled;
+  const paypalDirectItemSuffix = paypalDirectEnabled
+    ? " When `paypal_direct_available` is true, buyers can pay this seller directly via PayPal " +
+      "(paypal.me deep link at the pay step); the seller pays PayPal's fees — no platform fee, " +
+      "no buyer-protection fee; disputes are administered by PayPal."
+    : "";
+  const paypalDirectOrderSuffix = paypalDirectEnabled
+    ? " Off-platform orders for PayPal-enabled sellers carry `payment_channel: 'paypal_direct'` " +
+      "and a `payment_url` deep link prefilled with the EUR total; the seller confirms the exact " +
+      "received amount before the order proceeds."
+    : "";
+
   server.registerTool(
     "get_item",
     {
@@ -1422,7 +1444,7 @@ export function registerTools(
         "payment_unavailable_reason names the blocker; 'off_platform' is never a fallback there. " +
         "Listings our availability engine has unverified or delisted (sold at the source shop) also return not_found " +
         "until a re-check restores them. " +
-        CONTENT_PROVENANCE_NOTE,
+        CONTENT_PROVENANCE_NOTE + paypalDirectItemSuffix,
       inputSchema: { id: z.string().uuid() },
     },
     async (args) => {
@@ -2128,7 +2150,7 @@ export function registerTools(
         "buyer_protection_fee_cents — one extra 'Buyer protection' line in the same " +
         "Checkout charge (0 on off_platform); tell the buyer the total before they pay. On off_platform " +
         "orders the seller cannot see the address until you agree with share_shipping_address " +
-        "after they confirm payment. Requires authentication (buyer account).",
+        "after they confirm payment. Requires authentication (buyer account)." + paypalDirectOrderSuffix,
       inputSchema: {
         item_id: z.string().uuid().describe("Item to order"),
         address_id: z.string().uuid().optional().describe(

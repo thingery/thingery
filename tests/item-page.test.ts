@@ -10,6 +10,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { Request, Response } from "express";
 import * as items from "../src/items.js";
 import * as auth from "../src/auth.js";
+import * as reviews from "../src/reviews.js";
 import type { ItemRow } from "../src/db.js";
 import { itemPage, rootRedirect } from "../src/web-pages.js";
 
@@ -344,5 +345,119 @@ describe("item page links after the legacy website removal", () => {
     const redirect = vi.fn();
     rootRedirect({} as Request, { redirect } as unknown as Response);
     expect(redirect).toHaveBeenCalledWith(302, "/login.html");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THI-3837: Product JSON-LD review surface. Published order_reviews of the
+// item extend the item page's Product structured data with aggregateRating +
+// review; zero published reviews leave the markup unchanged (Google policy:
+// never fabricate ratings). In-process like the suites above — the reviews
+// access layer (src/reviews.ts listItemReviews) is spied; its DB semantics
+// (published filter, masking) are covered DB-backed in
+// tests/order-reviews-item-jsonld.test.ts.
+// ---------------------------------------------------------------------------
+
+function ldJsonBlock(html: string): { raw: string; parsed: any } {
+  const m = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+  expect(m).toBeTruthy();
+  return { raw: m![1]!, parsed: JSON.parse(m![1]!) };
+}
+
+async function renderWithReviews(mockReviews: ReturnType<typeof reviews.listItemReviews> extends Promise<infer T> ? T : never): Promise<string> {
+  const getItemSpy = vi.spyOn(items, "getItem").mockResolvedValue(item);
+  const sessionSpy = vi.spyOn(auth, "sellerFromSession").mockResolvedValue(null);
+  const reviewsSpy = vi.spyOn(reviews, "listItemReviews").mockResolvedValue(mockReviews);
+  try {
+    return await renderItemPage();
+  } finally {
+    getItemSpy.mockRestore();
+    sessionSpy.mockRestore();
+    reviewsSpy.mockRestore();
+  }
+}
+
+describe("item page Product JSON-LD reviews (THI-3837)", () => {
+  it("emits aggregateRating + review from published order reviews — script-safe against hostile content", async () => {
+    const hostileText = `Great camera <script>alert("pwned")</script> & "quotes" 'apostrophes'`;
+    const html = await renderWithReviews({
+      average: 4.5, // (5+4)/2, one decimal
+      count: 2,
+      reviews: [
+        {
+          id: "rev-1",
+          rating: 5,
+          text: hostileText,
+          first_name: 'Luca "The Buyer" <luca>',
+          item_title: item.title,
+          created_at: "2026-11-03T14:22:00.000Z",
+        },
+        {
+          id: "rev-2",
+          rating: 4,
+          text: null, // rating-only review: no reviewBody key
+          first_name: "Mia",
+          item_title: item.title,
+          created_at: "2026-12-01T09:00:00.000Z",
+        },
+      ],
+    });
+
+    const { raw, parsed } = ldJsonBlock(html);
+    // Regression (stored-XSS breakout): hostile review text/name must never
+    // produce a raw </script> inside the data block — safeJsonLd escapes "<"
+    // as \u003c, which JSON.parse reads back unchanged.
+    expect(raw).not.toContain("</script>");
+    expect(raw).not.toContain("<script>");
+
+    expect(parsed["@context"]).toBe("https://schema.org");
+    expect(parsed["@type"]).toBe("Product");
+    expect(parsed.aggregateRating).toEqual({
+      "@type": "AggregateRating",
+      ratingValue: 4.5,
+      reviewCount: 2,
+    });
+    expect(parsed.review).toHaveLength(2);
+    expect(parsed.review[0]).toEqual({
+      "@type": "Review",
+      author: { "@type": "Person", name: 'Luca "The Buyer" <luca>' },
+      datePublished: "2026-11-03",
+      reviewBody: hostileText,
+      reviewRating: { "@type": "Rating", ratingValue: 5, bestRating: 5, worstRating: 1 },
+    });
+    expect(parsed.review[1]).toEqual({
+      "@type": "Review",
+      author: { "@type": "Person", name: "Mia" },
+      datePublished: "2026-12-01",
+      reviewRating: { "@type": "Rating", ratingValue: 4, bestRating: 5, worstRating: 1 },
+    });
+    expect(parsed.review[1]).not.toHaveProperty("reviewBody");
+  });
+
+  it("emits neither aggregateRating nor review when the item has zero published reviews", async () => {
+    const html = await renderWithReviews({ average: null, count: 0, reviews: [] });
+    const { parsed } = ldJsonBlock(html);
+    expect(parsed).not.toHaveProperty("aggregateRating");
+    expect(parsed).not.toHaveProperty("review");
+    // The rest of the Product markup is unchanged.
+    expect(parsed["@type"]).toBe("Product");
+    expect(parsed.name).toBe(item.title);
+    expect(parsed.offers).toBeDefined();
+  });
+
+  it("fail-open: a reviews read failure renders the page without the extension", async () => {
+    const getItemSpy = vi.spyOn(items, "getItem").mockResolvedValue(item);
+    const sessionSpy = vi.spyOn(auth, "sellerFromSession").mockResolvedValue(null);
+    const reviewsSpy = vi.spyOn(reviews, "listItemReviews").mockRejectedValue(new Error("db down"));
+    try {
+      const html = await renderItemPage();
+      const { parsed } = ldJsonBlock(html);
+      expect(parsed).not.toHaveProperty("aggregateRating");
+      expect(parsed).not.toHaveProperty("review");
+    } finally {
+      getItemSpy.mockRestore();
+      sessionSpy.mockRestore();
+      reviewsSpy.mockRestore();
+    }
   });
 });

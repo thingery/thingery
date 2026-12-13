@@ -170,6 +170,23 @@ describe.skipIf(!available)("address tools over the store (DB)", () => {
     expect(Object.keys(summary).sort()).toEqual(["city", "country", "id", "is_default", "label", "verification"]);
   });
 
+  it("save_address on a fresh account returns is_default: true (THI-2787 first-save rule)", async () => {
+    // Proves the accepted option-A rule at the MCP boundary with no src/tools.ts
+    // change: the summary's existing is_default field simply carries the
+    // promoted value on the account's first save.
+    const freshId = randomUUID();
+    await client.query(
+      `INSERT INTO sellers (id, api_key_hash, display_name, email) VALUES ($1, 'thg_addr_e', 'addr-fresh2', $2)`,
+      [freshId, `addr-e-${randomUUID()}@t.dev`],
+    );
+    const r = await mcpTools({ id: freshId, display_name: "fresh2" } as SellerRow).call("save_address", {
+      ...ADDRESS_INPUT,
+    });
+    expect(r.isError).toBe(false);
+    expect((r.payload.address as { is_default: boolean }).is_default).toBe(true);
+    await client.query(`DELETE FROM sellers WHERE id = $1`, [freshId]);
+  });
+
   it("list_addresses returns summaries only", async () => {
     const r = await buyerTools().call("list_addresses", {});
     expect(r.isError).toBe(false);

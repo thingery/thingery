@@ -117,6 +117,10 @@ A new read tool, `list_addresses`, returns a summary only:
 
 Setting the default and editing are web-only in the first version: one form, no chat flow to design.
 
+**Addendum (2026-12-04, superseded by [seller-default-address.md](seller-default-address.md)):** a
+seller's first saved address now becomes the default automatically on both surfaces (MCP included),
+with a one-shot backfill for accounts holding exactly one address and no default.
+
 ### HTTP routes for the web settings screen (protected)
 
 `GET /api/me/addresses`, `POST /api/me/addresses`, `PATCH /api/me/addresses/:id`,

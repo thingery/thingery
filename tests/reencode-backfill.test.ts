@@ -16,17 +16,18 @@ import { reencodeImage } from "../src/images.js";
 // --- fixture builders (copied minimally from tests/image-reencode.test.ts) --
 
 /** JPEG with GPS lat/long + Make/Model EXIF. (sharp's Exif typing omits the
- * GPS IFD, so the object is built as a variable — runtime accepts it; same
- * fixture approach as tests/image-reencode.test.ts.) */
+ * GPS IFD, so the object is built as a variable; the GPS IFD is keyed IFD3
+ * since sharp 0.35.6 enforces IFD0..IFD3 keys — same fixture approach as
+ * tests/image-reencode.test.ts.) */
 const gpsExif = {
   IFD0: { Make: "ProbeCam", Model: "ProbeModel X100" },
-  GPS: {
+  IFD3: {
     GPSLatitudeRef: "N",
     GPSLatitude: "46/1 30/1 0/1",
     GPSLongitudeRef: "E",
     GPSLongitude: "7/1 58/1 0/1",
   },
-} as { IFD0: Record<string, string>; GPS: Record<string, string> };
+} as { IFD0: Record<string, string>; IFD3: Record<string, string> };
 
 async function gpsJpeg(): Promise<Buffer> {
   return sharp({ create: { width: 400, height: 300, channels: 3, background: "#778899" } })

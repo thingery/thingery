@@ -23,6 +23,10 @@
 
 import type { Request, Response } from "express";
 import { searchItems } from "./items.js";
+import {
+  anonymousPageBucket,
+  anonymousPageRateLimit,
+} from "./anon-page-limit.js";
 
 export const HOME_SEARCH_DEFAULT_LIMIT = 3;
 export const HOME_SEARCH_MAX_LIMIT = 5;
@@ -32,6 +36,22 @@ function parseLimit(raw: unknown): number {
   if (!Number.isFinite(n)) return HOME_SEARCH_DEFAULT_LIMIT;
   return Math.min(Math.max(n, 1), HOME_SEARCH_MAX_LIMIT);
 }
+
+// THI-3888: per-IP token bucket on the anonymous listing search — the
+// anonymous page-bucket posture (orderPageLimiter THI-1616, itemPageLimiter
+// THI-3882) extended to the remaining unauthenticated reads with per-request
+// DB cost. /search.json runs the SAME searchItems feed choke point as
+// /browse and MCP search_items (embedding rank / keyword fallback) with no
+// server-side cache: an unthrottled loop is the most expensive anonymous
+// read on the site (OWASP API #4). 30 req/min/IP, own bucket. The limiter
+// fires before the search, so the 429 is a FIXED JSON body — identical for
+// every q and every requester, no known/unknown fork (the copy matches the
+// /api + /go JSON 429 convention). Exported for tests (reset convention).
+export const homeSearchLimiter = anonymousPageBucket();
+
+export const homeSearchRateLimit = anonymousPageRateLimit(homeSearchLimiter, (res) => {
+  res.json({ error: "Too many requests. Try again later." });
+});
 
 /** Express handler for GET /search.json — homepage demo search. */
 export async function homeSearchHandler(req: Request, res: Response): Promise<void> {

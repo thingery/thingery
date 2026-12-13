@@ -1,6 +1,6 @@
 # Spec: first saved address becomes the seller default ship-from address + narrow backfill
 
-Status: accepted (board decision 2026-12-04, option A). No protected path is touched:
+Status: accepted 2026-12-04 (product decision, option A). No protected path is touched:
 `db/schema.sql`, `src/tools.ts`, `src/auth.ts`, `src/routes.ts` all stay unchanged.
 
 ## Problem
@@ -18,7 +18,7 @@ The fallback is named at quote/order time, but the seller has no MCP path to fix
 state even when told — a permanent dead-end. Observed in production rehearsal order
 `c10a0ae4` (2026-12-04), which fell flat despite one complete FR address.
 
-## Decision (board, binding scope)
+## Decision (accepted scope)
 
 1. A seller's **first saved address becomes the default** automatically, regardless of
    surface (web or MCP).
@@ -41,7 +41,7 @@ address rows, evaluated in the existing transaction:
 | `false` / absent | `> 0` | `false` (unchanged behavior) |
 
 A web caller explicitly sending `is_default: false` on an account's **first** address
-still gets the default — the board rule ("first saved address becomes the default")
+still gets the default — the accepted rule ("first saved address becomes the default")
 wins over an explicit negative with nothing to protect. Deterministic and documented.
 
 Unchanged on purpose: the 10-row cap INSERT..SELECT shape stays (race-safe by
@@ -101,7 +101,7 @@ WHERE a.account_id = s.account_id;
 ```
 
 Idempotent and replay-safe: after promotion the `HAVING` predicate fails; re-run is a
-no-op. Exactly the board scope: single-address accounts only. `--dry-run` prints the
+no-op. Exactly the accepted scope: single-address accounts only. `--dry-run` prints the
 affected account count plus sample ids and exits without writing; the script always
 prints the count, even at 0. Logging is content-free — row counts only, never labels,
 names or streets. Wired as `npm run backfill:address-default`; runbook paragraph added

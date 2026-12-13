@@ -56,6 +56,8 @@ Drafts are rate-limited to 10 per seller per hour on top of these caps. Photos a
 
 ## Payments and shipping
 
+Self-hosting note: payment features are inert by default. Without a Stripe key, orders run off-platform; PayPal direct payments stay off unless you set both `PAYPAL_DIRECT_ENABLED=true` and a non-empty `PAYPAL_SELLER_COUNTRIES` — the flag alone enables nothing (empty or unset country list = the arm never offers), while the country list alone restricts nothing.
+
 | Variable | Purpose |
 |---|---|
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe Connect payments. With no key, orders run off-platform. With a key but no webhook secret, payments stay pending until the webhook is set up |

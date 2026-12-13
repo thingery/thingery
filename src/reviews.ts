@@ -466,6 +466,18 @@ export async function sellerReviewSummary(sellerId: string): Promise<SellerRevie
   return { average, count };
 }
 
+/** Read-time public first name: the shared F1 + THI-3462 mask applied to a
+ *  stored buyer_first_name snapshot with the buyer's email as mask input.
+ *  One home for the invariant "public payloads never carry an email-derived
+ *  or contact-bearing first name" (listSellerReviews, listItemReviews). */
+export function maskedFirstName(buyerFirstName: string, buyerEmail: string | null): string {
+  return maskPublicName(
+    buyerFirstName,
+    emailLocalPart(buyerEmail)?.slice(0, MAX_BUYER_FIRST_NAME_CHARS),
+    MASKED_BUYER_FIRST_NAME,
+  );
+}
+
 export interface PublicSellerReviews {
   seller_id: string;
   summary: { average: number | null; count: number };
@@ -573,14 +585,94 @@ export async function listSellerReviews(input: ListSellerReviewsInput): Promise<
       // every published row, so the invariant "public payloads never carry
       // an email-derived or contact-bearing first name" holds for both
       // legacy and new rows.
-      first_name: maskPublicName(
-        r.buyer_first_name,
-        emailLocalPart(r.buyer_email)?.slice(0, MAX_BUYER_FIRST_NAME_CHARS),
-        MASKED_BUYER_FIRST_NAME,
-      ),
+      first_name: maskedFirstName(r.buyer_first_name, r.buyer_email),
       item_title: r.item_title,
       created_at: r.created_at.toISOString(),
     })),
     next_before: hasMore && page.length > 0 ? reviewCursor(page[page.length - 1]!) : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Item-scoped public read (THI-3837): published reviews of one item, consumed
+// by the item detail page's Product JSON-LD (src/web-pages.ts).
+// ---------------------------------------------------------------------------
+
+/** JSON-LD payload cap (THI-3837): the review array embedded in an item page
+ *  is capped so a public hot path can never serialize an unbounded result
+ *  set. aggregateRating below still counts ALL published reviews of the item
+ *  (COUNT(*) OVER ()) — the cap bounds markup size, not the count. */
+export const ITEM_JSONLD_REVIEW_CAP = 50;
+
+export interface PublicItemReviews {
+  /** Average of all published ratings, one decimal, or null when none. */
+  average: number | null;
+  /** Number of ALL published reviews of the item (aggregate denominator). */
+  count: number;
+  /** Newest published reviews up to ITEM_JSONLD_REVIEW_CAP, masked names. */
+  reviews: Array<{
+    id: string;
+    rating: number;
+    text: string | null;
+    first_name: string;
+    item_title: string;
+    created_at: string;
+  }>;
+}
+
+/** Published reviews of one item for the public JSON-LD surface, newest
+ *  first. Hidden (moderation) rows are invisible here — same partial-index
+ *  predicate as the seller profile. No per-pair aggregate cap: an item is a
+ *  single physical listing, so the farming surface the seller-level cap
+ *  defends (many orders per buyer→seller pair) does not exist at item scope,
+ *  and the item's aggregate must honestly describe its own reviews.
+ *  Malformed ids return the empty shape without a DB roundtrip. Throws
+ *  nothing for a valid-but-unknown id — empty shape, so the item page's
+ *  fail-open render path stays simple. */
+export async function listItemReviews(itemId: string): Promise<PublicItemReviews> {
+  if (!UUID_RE.test(itemId)) {
+    return { average: null, count: 0, reviews: [] };
+  }
+  const rows = await pool.query<{
+    id: string;
+    rating: number;
+    text: string | null;
+    buyer_first_name: string;
+    item_title: string;
+    created_at: Date;
+    buyer_email: string | null;
+    total_published: number;
+    avg_rating: string | null;
+  }>(
+    `SELECT r.id, r.rating, r.text, r.buyer_first_name, r.item_title, r.created_at,
+            s.email AS buyer_email,
+            COUNT(*) OVER ()::int AS total_published,
+            AVG(r.rating) OVER () AS avg_rating
+       FROM order_reviews r
+       JOIN sellers s ON s.id = r.buyer_id
+      WHERE r.item_id = $1 AND r.status = 'published'
+      ORDER BY r.created_at DESC, r.id DESC
+      LIMIT $2`,
+    [itemId, ITEM_JSONLD_REVIEW_CAP],
+  );
+  const count = rows.rows[0]?.total_published ?? 0;
+  const average =
+    count > 0 && rows.rows[0]?.avg_rating != null
+      ? Math.round(Number(rows.rows[0].avg_rating) * 10) / 10
+      : null;
+  return {
+    average,
+    count,
+    reviews: rows.rows.map((r) => ({
+      id: r.id,
+      rating: r.rating,
+      text: r.text,
+      // Read-time F1 + THI-3462 mask — same invariant as listSellerReviews,
+      // one home (maskedFirstName): public payloads never carry an
+      // email-derived or contact-bearing first name.
+      first_name: maskedFirstName(r.buyer_first_name, r.buyer_email),
+      item_title: r.item_title,
+      created_at: r.created_at.toISOString(),
+    })),
   };
 }

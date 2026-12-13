@@ -83,11 +83,12 @@ describe("gateFromReviews (rule 1: decisional verdict pinned to a head)", () => 
 });
 
 describe("parseWindowFile + windowState (authorized freeze window)", () => {
-  test("open window parses with until, reason, gatedPr", () => {
-    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: "landing PR #508", gatedPr: 508 }));
+  test("open window parses with until, reason, gatedPr, openedBy", () => {
+    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: "landing PR #508", gatedPr: 508, openedBy: "devops" }));
     expect(p.ok).toBe(true);
     expect(p.window.until).toBe("2026-12-04T02:25:00.000Z"); // ISO-normalized
     expect(p.window.gatedPr).toBe(508);
+    expect(p.window.openedBy).toBe("devops");
   });
 
   test("active window without a parsable until is an error (fail-closed upstream)", () => {
@@ -103,7 +104,7 @@ describe("parseWindowFile + windowState (authorized freeze window)", () => {
   });
 
   test("expired window is closed-but-expired (hygiene warning)", () => {
-    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-01-01T00:00:00Z" }));
+    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-01-01T00:00:00Z", openedBy: "security" }));
     const ws = windowState(p.window, Date.parse("2026-12-04T03:00:00Z"));
     expect(ws.open).toBe(false);
     expect(ws.expired).toBe(true);
@@ -130,13 +131,13 @@ describe("parseWindowFile + windowState (authorized freeze window)", () => {
   test("REGRESSION (THI-2654 F1): a reason carrying a fingerprint marker is rejected fail-closed", () => {
     // `merge-freeze-fp=<64hex>` in reason would be harvested by collectMarkers
     // from the bot-authored announce comment and suppress a future announce.
-    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: `land merge-freeze-fp=${"a".repeat(64)}` }));
+    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: `land merge-freeze-fp=${"a".repeat(64)}`, openedBy: "devops" }));
     expect(p.ok).toBe(false);
     expect(p.error).toMatch(/fingerprint markers/);
   });
 
   test("REGRESSION (THI-2655 F2): reason is sanitized — no CR/LF, %, leading ::, or raw markdown structure", () => {
-    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: "50% off\n%0A::error::spoofed[[link]] `x` <b>|" }));
+    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: "50% off\n%0A::error::spoofed[[link]] `x` <b>|", openedBy: "devops" }));
     expect(p.ok).toBe(true);
     const r = p.window.reason;
     expect(r).not.toMatch(/[\r\n]/);
@@ -156,10 +157,36 @@ describe("parseWindowFile + windowState (authorized freeze window)", () => {
   test("a non-null non-string reason is still a type error (strictness kept for real errors)", () => {
     expect(parseWindowFile(JSON.stringify({ active: false, reason: 5 })).ok).toBe(false);
   });
+
+  test("REGRESSION (THI-2660): an active window without openedBy is rejected fail-closed", () => {
+    // Security F3/Q1 (THI-2654): openedBy is the window's accountability
+    // field; an active window without it is a repudiation gap.
+    const p = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: "landing PR #508" }));
+    expect(p.ok).toBe(false);
+    expect(p.error).toMatch(/openedBy/);
+  });
+
+  test("REGRESSION (THI-2660): openedBy must be an allowlisted operator (exact match)", () => {
+    const base = { active: true, until: "2026-12-04T02:25:00Z" };
+    expect(parseWindowFile(JSON.stringify({ ...base, openedBy: "devops" })).ok).toBe(true);
+    expect(parseWindowFile(JSON.stringify({ ...base, openedBy: "security" })).ok).toBe(true);
+    expect(parseWindowFile(JSON.stringify({ ...base, openedBy: "intern" })).ok).toBe(false);
+    expect(parseWindowFile(JSON.stringify({ ...base, openedBy: "DevOps" })).ok).toBe(false); // exact match required
+    expect(parseWindowFile(JSON.stringify({ ...base, openedBy: "devops " })).ok).toBe(false);
+    expect(parseWindowFile(JSON.stringify({ ...base, openedBy: "devops\ndevops" })).ok).toBe(false);
+    expect(parseWindowFile(JSON.stringify({ ...base, openedBy: 7 })).ok).toBe(false);
+  });
+
+  test("REGRESSION (THI-2660): a closed window keeps openedBy optional (seed + history)", () => {
+    expect(parseWindowFile(JSON.stringify({ active: false, openedBy: null })).ok).toBe(true);
+    const p = parseWindowFile(JSON.stringify({ active: false, openedBy: "devops" }));
+    expect(p.ok).toBe(true);
+    expect(p.window.openedBy).toBe("devops");
+  });
 });
 
 describe("classifyPr (rule 1 hold + rule 2 BEHIND)", () => {
-  const win = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: "landing #508", gatedPr: 508 })).window;
+  const win = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", reason: "landing #508", gatedPr: 508, openedBy: "devops" })).window;
   const now = Date.parse("2026-12-04T02:10:00Z");
   const otherGate = { prNumber: 508, headSha: HEAD, gate: gateFromReviews([botApproval(`Head ${HEAD} pinned.`)], HEAD) };
   const pr = (mergeable_state) => ({ mergeable_state });
@@ -205,7 +232,7 @@ describe("classifyPr (rule 1 hold + rule 2 BEHIND)", () => {
 
 describe("stateFingerprint (transitions only — BEHIND churn must not spam)", () => {
   const gates = [{ prNumber: 508, headSha: HEAD, gate: { active: true, submittedAt: "2026-12-04T02:08:27Z" } }];
-  const win = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", gatedPr: 508 })).window;
+  const win = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", gatedPr: 508, openedBy: "devops" })).window;
 
   test("identical state → identical fingerprint", () => {
     expect(stateFingerprint({ win, gates, enforce: false })).toBe(stateFingerprint({ win, gates, enforce: false }));

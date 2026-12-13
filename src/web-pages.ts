@@ -14,7 +14,13 @@ import { getPayableCheckoutUrl } from "./order-flow.js";
 // THI-3706 P3-d (spec §5.2 render surface 1): the ONE predicate and the
 // deep-link minter for the capability page's PayPal pay row. Pure module.
 import { paypalDirectOrderability, paypalMeLink } from "./paypal-direct.js";
+// THI-3837: real buyer reviews feed the item page's Product JSON-LD.
+import { listItemReviews } from "./reviews.js";
 import { RateLimiter } from "./rate-limit.js";
+import {
+  anonymousPageBucket,
+  anonymousPageRateLimit,
+} from "./anon-page-limit.js";
 import { classifyVisitOrigin, logPageView } from "./analytics.js";
 
 /** Contextual HTML escaping for every interpolated value (text + attribute
@@ -235,19 +241,15 @@ export function rootRedirect(_req: Request, res: Response): void {
 // Consumption). 30 req/min/IP matches the anonymous /order/:id posture
 // (orderPageLimiter); the limiter fires before the item lookup, so the 429
 // body is fixed and id-independent — no known/unknown fork, never an
-// item-existence oracle. Exported for tests (reset convention).
-export const itemPageLimiter = new RateLimiter(30, 60_000);
+// item-existence oracle. THI-3888: built on the shared anon-page-limit
+// posture (same bucket shape, headers, and allow/deny flow); behavior is
+// byte-identical to the THI-3882 inline version. Exported for tests (reset
+// convention).
+export const itemPageLimiter = anonymousPageBucket();
 
-export function itemPageRateLimit(req: Request, res: Response, next: NextFunction): void {
-  if (itemPageLimiter.allow(req.ip ?? "unknown")) {
-    next();
-    return;
-  }
-  res.set("Cache-Control", "no-store");
-  res.set("Referrer-Policy", "same-origin");
-  res.set("Retry-After", "60");
-  res.status(429).send(page("Item — Thingery", "Too many requests", itemRateLimitedBody()));
-}
+export const itemPageRateLimit = anonymousPageRateLimit(itemPageLimiter, (res) => {
+  res.send(page("Item — Thingery", "Too many requests", itemRateLimitedBody()));
+});
 
 /** Fixed body for the item-page rate-limited path: one shape for every id
  *  and every requester (no existence oracle), no reflected values. Same
@@ -370,6 +372,38 @@ export async function itemPage(req: Request, res: Response): Promise<void> {
       <script src="/photos.js" defer></script>`
     : "";
 
+  // THI-3837: published order reviews of this item extend the Product JSON-LD
+  // with aggregateRating + review so Google can render review rich results
+  // (clears the GSC "missing field" warnings on reviewed items). Zero published
+  // reviews ⇒ markup unchanged: fabricating ratings violates Google's
+  // structured-data policies, so unreviewed pages keep the informational GSC
+  // warning. Fail-open like every other read here — a reviews failure renders
+  // the page without the extension. Buyer names are read-time masked in the
+  // access layer; all values serialize through safeJsonLd (script-safe).
+  const itemReviews = await listItemReviews(item.id).catch(() => null);
+  const reviewLd =
+    itemReviews && itemReviews.count > 0
+      ? {
+          aggregateRating: {
+            "@type": "AggregateRating",
+            ratingValue: itemReviews.average,
+            reviewCount: itemReviews.count,
+          },
+          review: itemReviews.reviews.map((r) => ({
+            "@type": "Review",
+            author: { "@type": "Person", name: r.first_name },
+            datePublished: r.created_at.slice(0, 10),
+            ...(r.text ? { reviewBody: r.text } : {}),
+            reviewRating: {
+              "@type": "Rating",
+              ratingValue: r.rating,
+              bestRating: 5,
+              worstRating: 1,
+            },
+          })),
+        }
+      : {};
+
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -383,6 +417,7 @@ export async function itemPage(req: Request, res: Response): Promise<void> {
       priceCurrency: item.currency,
       availability: sold ? "https://schema.org/SoldOut" : "https://schema.org/InStock",
     },
+    ...reviewLd,
   };
 
   const shippingCents = buyerShippingCents(item);
@@ -442,6 +477,35 @@ export async function itemPage(req: Request, res: Response): Promise<void> {
   logPageView({ itemId: item.id, owner: isOwner, ...classifyVisitOrigin(req) });
 
   res.send(page(item.title, `${money(item.price_cents, item.currency)} — used, ${item.condition}`, body, og, pending));
+}
+
+// THI-3888: per-IP token bucket on the public wanted detail page — the
+// anonymous page-bucket posture extended to the remaining unauthenticated
+// read surfaces with per-request DB cost (orderPageLimiter THI-1616,
+// itemPageLimiter THI-3882). GET /wanted/:id costs one getWanted read per
+// render; an unthrottled loop is scraping-friendly amplification (OWASP API
+// #4). 30 req/min/IP, own bucket (never shared across surfaces); the
+// limiter fires before the lookup, so the 429 body is fixed and
+// id-independent — no known/unknown/expired fork, never a wanted-existence
+// oracle (the F15/no-oracle property the page itself already carries for
+// unknown ids). Exported for tests (reset convention).
+export const wantedPageLimiter = anonymousPageBucket();
+
+export const wantedPageRateLimit = anonymousPageRateLimit(wantedPageLimiter, (res) => {
+  res.send(page("Wanted — Thingery", "Too many requests", wantedRateLimitedBody()));
+});
+
+/** Fixed body for the wanted-page rate-limited path: one shape for every id
+ *  and every requester (no existence oracle), no reflected values. Same
+ *  template markers as the wanted detail page (chip line, freshness line). */
+function wantedRateLimitedBody(): string {
+  return `
+  <p class="meta"><a href="/">Thingery</a> — the open item database for AI agents</p>
+  <h1>Wanted</h1>
+  <p class="price">Too many requests</p>
+  <p class="meta">Please wait a minute and try again, or ask your assistant to look the wanted listing up via MCP.</p>
+  <p class="meta">Thingery is the open item database and MCP server for AI agents to list,
+  find, and trade second-hand goods.</p>`;
 }
 
 /** GET /wanted/:id — public detail page. Unknown ids render the 404 shape
@@ -559,20 +623,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // req/min/IP matches the anonymous /mcp posture; the same bucket also caps
 // the page's pre-existing per-hit DB query. The limiter fires before the
 // order lookup, so the 429 body is fixed and id-independent — the F15
-// no-oracle property survives the limit path. Exported for tests (reset
+// no-oracle property survives the limit path. THI-3888: built on the shared
+// anon-page-limit posture; behavior byte-identical to the THI-1616 inline
+// version (its tests pass unchanged). Exported for tests (reset
 // convention).
-export const orderPageLimiter = new RateLimiter(30, 60_000);
+export const orderPageLimiter = anonymousPageBucket();
 
-export function orderPageRateLimit(req: Request, res: Response, next: NextFunction): void {
-  if (orderPageLimiter.allow(req.ip ?? "unknown")) {
-    next();
-    return;
-  }
-  res.set("Cache-Control", "no-store");
-  res.set("Referrer-Policy", "same-origin");
-  res.set("Retry-After", "60");
-  res.status(429).send(page("Order status — Thingery", "Order status", orderRateLimitedBody()));
-}
+export const orderPageRateLimit = anonymousPageRateLimit(orderPageLimiter, (res) => {
+  res.send(page("Order status — Thingery", "Order status", orderRateLimitedBody()));
+});
 
 /** Fixed body for the rate-limited path: one shape for every id and every
  *  requester (never a known/unknown fork — that would make the limit an

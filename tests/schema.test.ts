@@ -346,19 +346,38 @@ describe.skipIf(!available)("db schema", () => {
     try {
       // listItemReviews shape (src/reviews.ts, THI-3837): same WHERE / ORDER
       // BY / LIMIT, sellers join included because it changes the plan shape.
-      const plan = await client.query<{ "QUERY PLAN": string }>(
-        `EXPLAIN (COSTS OFF)
-         SELECT r.id, r.rating, r.created_at
-           FROM order_reviews r
-           JOIN sellers s ON s.id = r.buyer_id
-          WHERE r.item_id = $1 AND r.status = 'published'
-          ORDER BY r.created_at DESC, r.id DESC
-          LIMIT 3`,
-        [itemIds[0]],
-      );
-      const planText = plan.rows.map((r) => r["QUERY PLAN"]).join("\n");
-      expect(planText).toContain("Index Scan using order_reviews_item_idx on order_reviews");
-      expect(planText).not.toContain("Seq Scan on order_reviews");
+      // Whether the cost model picks the index is statistics-dependent: on an
+      // identical tree it flipped between CI runs (green 16:57Z, red 17:12Z
+      // and 17:15Z on 2026-12-13) and reproduced locally 1-pass/2-fail in
+      // three runs. Pin the comparison inside a transaction: SET LOCAL
+      // enable_seqscan = off makes the planner prove the index serves this
+      // exact shape (it can still rank index paths against each other) while
+      // the ROLLBACK leaves the knob untouched for parallel DB users (THI-31).
+      // While the pin is active also disable bitmap scans: with seqscan off
+      // the planner sometimes served the filter via "Bitmap Heap Scan" +
+      // "Bitmap Index Scan", whose node text does not match the asserted
+      // "Index Scan using …" literal either. Plain index scan is the only
+      // remaining seq-free path, so the assertion becomes deterministic.
+      await client.query("BEGIN");
+      try {
+        await client.query("SET LOCAL enable_seqscan = off");
+        await client.query("SET LOCAL enable_bitmapscan = off");
+        const plan = await client.query<{ "QUERY PLAN": string }>(
+          `EXPLAIN (COSTS OFF)
+           SELECT r.id, r.rating, r.created_at
+             FROM order_reviews r
+             JOIN sellers s ON s.id = r.buyer_id
+            WHERE r.item_id = $1 AND r.status = 'published'
+            ORDER BY r.created_at DESC, r.id DESC
+            LIMIT 3`,
+          [itemIds[0]],
+        );
+        const planText = plan.rows.map((r) => r["QUERY PLAN"]).join("\n");
+        expect(planText).toContain("Index Scan using order_reviews_item_idx on order_reviews");
+        expect(planText).not.toContain("Seq Scan on order_reviews");
+      } finally {
+        await client.query("ROLLBACK");
+      }
     } finally {
       // Same cleanup order as the CHECKs test: orders first (cascades the
       // reviews), then items, then sellers.

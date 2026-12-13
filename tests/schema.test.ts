@@ -291,6 +291,83 @@ describe.skipIf(!available)("db schema", () => {
     await client.query(`DELETE FROM sellers WHERE id = $1`, [sellerId]);
   });
 
+  // THI-3882 (from the THI-3880 review of PR #624): listItemReviews reads the
+  // item-scoped public review list on the unauthenticated GET /item/:id hot
+  // path. The partial index must exist with the seller-index shape, and the
+  // planner must actually use it for the item filter at realistic table
+  // volume (one row per completed order) — a seq scan there would grow the
+  // page's per-render cost with total order volume (OWASP API #4). The
+  // EXPLAIN half needs enough rows to tip the planner (an empty table is
+  // trivially seq-scanned), hence the bulk fixtures; generate_series keeps
+  // it to a handful of statements.
+  it("serves the item-page review list from a partial item index (THI-3882)", async () => {
+    // Index shape: same pattern as order_reviews_seller_idx — (item_id,
+    // created_at DESC) over published rows only (paren/cast-stripped forms:
+    // Postgres normalizes the DDL text).
+    const idx = await client.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes WHERE tablename = 'order_reviews' AND indexname = 'order_reviews_item_idx'`,
+    );
+    const def = (idx.rows[0]?.indexdef ?? "").replace(/::text/g, "").replace(/[()]/g, "");
+    expect(def).toContain("USING btree");
+    expect(def).toContain("item_id, created_at DESC");
+    expect(def).toContain("WHERE status = 'published'");
+
+    // Planner behavior: bulk two items × 3000 published reviews (unique
+    // order per review via the UNIQUE(order_id) barrier), ANALYZE, then
+    // EXPLAIN the exact listItemReviews shape (item filter + published +
+    // newest-first + LIMIT) and require the item index.
+    const tag = `thi3882_${Date.now()}`;
+    const sellers = await client.query<{ id: string }>(
+      `INSERT INTO sellers (api_key_hash, display_name, email)
+       VALUES ($1, 'schema-itemidx-a', $2), ($3, 'schema-itemidx-b', $4) RETURNING id`,
+      [`thg_${tag}sa`, `${tag}sa@test.thingery.dev`, `thg_${tag}sb`, `${tag}sb@test.thingery.dev`],
+    );
+    const itemIds: string[] = [];
+    for (const [i, seller] of sellers.rows.entries()) {
+      const item = await client.query<{ id: string }>(
+        `INSERT INTO items (seller_id, title, price_cents) VALUES ($1, 'Schema item idx fixture', 100) RETURNING id`,
+        [seller.id],
+      );
+      itemIds.push(item.rows[0].id);
+      await client.query(
+        `INSERT INTO orders (item_id, seller_id, buyer_id, price_cents, shipping_price_cents, currency, fulfillment, payment_mode, status)
+         SELECT $1, $2, $3, 100, 0, 'EUR', 'pickup', 'off_platform', 'completed'
+         FROM generate_series(1, 3000) g`,
+        [item.rows[0].id, seller.id, sellers.rows[1 - i].id],
+      );
+      await client.query(
+        `INSERT INTO order_reviews (order_id, seller_id, buyer_id, item_id, rating, buyer_first_name, item_title)
+         SELECT o.id, o.seller_id, o.buyer_id, o.item_id, 5, 'Luca', 'Schema item idx fixture'
+         FROM orders o WHERE o.item_id = $1`,
+        [item.rows[0].id],
+      );
+    }
+    await client.query("ANALYZE order_reviews");
+    try {
+      // listItemReviews shape (src/reviews.ts, THI-3837): same WHERE / ORDER
+      // BY / LIMIT, sellers join included because it changes the plan shape.
+      const plan = await client.query<{ "QUERY PLAN": string }>(
+        `EXPLAIN (COSTS OFF)
+         SELECT r.id, r.rating, r.created_at
+           FROM order_reviews r
+           JOIN sellers s ON s.id = r.buyer_id
+          WHERE r.item_id = $1 AND r.status = 'published'
+          ORDER BY r.created_at DESC, r.id DESC
+          LIMIT 3`,
+        [itemIds[0]],
+      );
+      const planText = plan.rows.map((r) => r["QUERY PLAN"]).join("\n");
+      expect(planText).toContain("Index Scan using order_reviews_item_idx on order_reviews");
+      expect(planText).not.toContain("Seq Scan on order_reviews");
+    } finally {
+      // Same cleanup order as the CHECKs test: orders first (cascades the
+      // reviews), then items, then sellers.
+      await client.query(`DELETE FROM orders WHERE item_id = ANY($1)`, [itemIds]);
+      await client.query(`DELETE FROM items WHERE id = ANY($1)`, [itemIds]);
+      await client.query(`DELETE FROM sellers WHERE id = ANY($1)`, [sellers.rows.map((r) => r.id)]);
+    }
+  });
+
   // THI-193 §4 expand step (rev fa3288ff): the kind CHECK is widened to
   // chatgpt_oauth, the two OAuth metadata columns exist, and exactly one
   // chatgpt_oauth row per seller is enforced (partial unique index).

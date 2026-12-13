@@ -13,6 +13,10 @@
 import type { Request, Response } from "express";
 import { searchWanted, getWantedById, type WantedRow } from "./wanted.js";
 import { pool } from "./db.js";
+import {
+  anonymousPageBucket,
+  anonymousPageRateLimit,
+} from "./anon-page-limit.js";
 
 /** Public wanted view-model — mirrors `wantedToPublic` (THI-439 §5).
  *  Never carries buyer identity or the embedding vector. */
@@ -162,6 +166,21 @@ export async function wantedDemandByCategory(): Promise<WantedDemandRow[]> {
   return rows;
 }
 
+
+// THI-3888: per-IP token bucket on the demand strip asset — anonymous
+// page-bucket posture (THI-1616 / THI-3882 / THI-3888) extended to the last
+// unauthenticated read with per-request DB cost: wantedDemandByCategory is
+// one uncached aggregate GROUP BY per hit (the 300s Cache-Control is
+// client-side only), so a loop is cheap amplification against Postgres
+// (OWASP API #4). 30 req/min/IP, own bucket; the limiter fires before the
+// query and the 429 is a FIXED JSON body (no counts, no data, same shape
+// for every requester — the /api + /go JSON 429 convention). Exported for
+// tests (reset convention).
+export const wantedDemandLimiter = anonymousPageBucket();
+
+export const wantedDemandRateLimit = anonymousPageRateLimit(wantedDemandLimiter, (res) => {
+  res.json({ error: "Too many requests. Try again later." });
+});
 
 /** GET /wanted/demand.json — read-only website asset consumed by the
  *  account page (B3 demand strip). Follows the /stats.json + /search.json

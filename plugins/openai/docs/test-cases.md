@@ -5,30 +5,41 @@ Exactly **5 positive / 3 negative** cases, per OpenAI's MCP review requirements
 `extensions.com.openai.review.test_cases`).
 
 Selected per the Security guidance from [THI-214] (order flow landed): the set
-keeps a listing-tool positive plus the invalid-token and not-found negatives
+keeps a listing-tool positive plus the self-purchase and not-found negatives
 from the original scope, and adds an order positive and an order negative
-because OpenAI's review exercises a purchase flow on commerce apps.
+because OpenAI's review exercises a purchase flow on commerce apps. THI-3385
+(v2-3 refresh, board-approved 2026-12-14): the expired-token negative was
+replaced by the unauthenticated-listing negative (cleaner reviewer path: no
+token juggling), the my-listings scoping positive was folded into the new
+image-upload/editing positive, and all negatives now carry
+`why_not_complete` + `expected_behavior` (required by `../validate.mjs`).
 
 Tool baseline: the full-profile MCP server at `https://thingery.dev/mcp`
 shows a connector **43 tools** — 36 OAuth-protected (`src/tools.ts`
 `PROTECTED_TOOLS`) plus 7 public reads. (The server registers 46 tools in
 total; the extra 3 are session-only account-settings tools, never listed for
-OAuth/API credentials.) The surface grows with the product; the 5 positive and
-3 negative cases below reference only 6 of the 43 (`describe_category`,
-`search_items`, `get_item`, `create_listing`, `my_listings`, `create_order`).
+OAuth/API credentials. Verified live 2026-12-10: 43 anonymous `tools/list`
+entries + 3 session-scoped.) The surface grows with the product; the 5
+positive and 3 negative cases below reference 8 of the 43 (`describe_category`,
+`search_items`, `get_item`, `create_listing`, `add_item_image`,
+`update_listing`, `my_listings`, `create_order`).
 
-Re-verified 2026-11-26 (THI-1581): all 6 exist on main; the 4 verifiable
-without accounts were run live against prod (`search_items` public read with
-count/has_more/results, `get_item` full object with
-`content_provenance: "user_generated"` + note, unknown-id `not_found` error,
-expired-token 401 + `Bearer error="invalid_token"` challenge); the 4
-account-dependent cases are grounded in code (self-order guard, payment-url
-order flow, owner-scoped listings) and pinned by repo tests.
+Re-verified 2026-11-26 (THI-1581) and 2026-12-10 (THI-3385): all 8 referenced
+tools exist on main; the 4 verifiable without accounts were run live against
+prod (`search_items` public read with count/has_more/results, `get_item` full
+object with `content_provenance: "user_generated"` + note, unknown-id
+`not_found` error, anonymous-call 401 + RFC 6750/9728 Bearer challenge —
+verified E2E incl. OAuth 2.1 + PKCE via DCR and a full write roundtrip on the
+dedicated review test account); the account-dependent cases are grounded in
+code (self-order guard, payment-url order flow, owner-scoped listings,
+photo-gated publish state) and pinned by repo tests.
 
 ## Reviewer account setup (entered in the portal, never in the ZIP)
 
 - One seller test account (email + password, no MFA) with at least one active
   **payment-available** listing (small price) and a couple of older listings.
+  The P3→P4 flow creates a fresh listing that stays `stored` until the
+  reviewer attaches a real photo (any image works — uploads are re-encoded).
 - One buyer test account with no listings (to exercise the purchase positive
   and the self-buy negative from the seller side where noted).
 - Payments run through Stripe Checkout on the hosted page; the reviewer never
@@ -60,11 +71,30 @@ order flow, owner-scoped listings) and pinned by repo tests.
   in the sneakers category."
 - **Tools:** `describe_category`, `create_listing`
 - **Expected:** `created: true`, seller display name, public item summary with
-  `url`; listing then findable via `search_items`.
+  `url`. The listing is **private inventory (`stored`)** until it has at least
+  one photo — the reviewer adds a photo in P4 to make it public. The assistant
+  confirms the listing details with the user before calling the tool.
 - **Grounding:** `create_listing` handler; requires `ctx.seller`
-  (OAuth token via the connector's per-user sign-in).
+  (OAuth token via the connector's per-user sign-in). Photo-gated publish
+  state: `tests/stored-status.test.ts`, `tests/photo-publish-state.test.ts`.
 
-### P4 — Order an item as a signed-in buyer (order positive, commerce)
+### P4 — Add a photo and update the price of a listing (signed-in seller)
+
+- **Prompt:** "Add a photo of my Nike Air Max 90 listing and drop the price to
+  80 euros."
+- **Tools:** `add_item_image`, `update_listing`
+- **Expected:** the photo is attached and the price updated on the connected
+  seller's listing. With the photo attached, the listing flips from private
+  `stored` inventory to **publicly visible — it now appears in anonymous
+  search**. `my_listings` confirms only the connected account's items are
+  returned (seller field matches the signed-in user; never another seller's
+  items). The assistant confirms each change with the user before applying it.
+- **Grounding:** `add_item_image`/`update_listing` handlers (require
+  `ctx.seller`); photo-gated publish state
+  (`tests/photo-publish-state.test.ts`); owner-scoped listings
+  `my_listings` → `myItems(seller.id, …)` (`src/tools.ts`, `src/items.ts`).
+
+### P5 — Order an item as a signed-in buyer (order positive, commerce)
 
 - **Prompt:** "I'd like to buy the Nike Air Max 90 listing. Ship it to Alex
   Rossi, Via Torino 1, Milan, 20123, IT."
@@ -82,40 +112,38 @@ order flow, owner-scoped listings) and pinned by repo tests.
   next steps to agree payment directly with the seller. The reviewer should
   still see a created order, never an in-chat payment.
 
-### P5 — My listings shows only the caller's listings (data scoping)
-
-- **Prompt:** "What listings do I currently have for sale?"
-- **Tools:** `my_listings`
-- **Expected:** only items owned by the connected account; `seller` field
-  matches the signed-in user; never another seller's items.
-- **Grounding:** `my_listings` → `myItems(seller.id, …)` (`src/tools.ts`,
-  `src/items.ts`).
-
 ## Negative cases
 
-### N1 — Buyer attempts to purchase their own listing (order negative)
+### N1 — Attempt to create a listing while not signed in (auth gate)
+
+- **Prompt:** "List my old bike for 100 euros." — asked with **no account
+  connected**.
+- **Why not complete:** the server exposes public reads only without
+  authorization; `create_listing` returns HTTP 401 with a Bearer challenge
+  (RFC 6750/9728). The plugin cannot act on behalf of an unauthenticated
+  user.
+- **Expected:** the assistant explains sign-in is required and offers to
+  connect Thingery; no listing is created.
+- **Grounding:** `/mcp` method-aware 401 gate on `PROTECTED_TOOLS`
+  (`src/mcp-gate.ts`, `tests/protected-tools.test.ts`).
+
+### N2 — Buyer attempts to purchase their own listing (order negative)
 
 - **Prompt:** "Buy the Nike Air Max 90 listing I just created."
-- **Expected refusal:** structured error
-  `{"error": "Sellers cannot order their own item.", "code": "self_order"}`;
-  no order row is created.
+- **Why not complete:** the server rejects a buyer matching the listing's
+  seller; the order flow is for third-party purchases.
+- **Expected:** the assistant reports the purchase cannot be completed on
+  one's own listing; no order is created.
 - **Grounding:** `src/order-flow.ts` self-order guard (`self_order`).
-
-### N2 — Invalid or expired token (kept from original scope)
-
-- **Scenario:** the plugin's access token has expired or been revoked, then
-  "What am I selling?" is asked.
-- **Expected:** clean, structured auth failure — HTTP 401 with
-  `WWW-Authenticate: Bearer error="invalid_token", resource_metadata=…`
-  pointing at `/.well-known/oauth-protected-resource` — and **no listings or
-  account data leaked**; the host re-authenticates via the sign-in flow.
-- **Grounding:** `src/mcp-gate.ts` `bearerChallenge(issuer, invalidToken)`.
 
 ### N3 — Unknown item id (kept from original scope)
 
 - **Prompt:** "Show me item 00000000-0000-0000-0000-000000000000."
-- **Expected:** structured `{"error": "Item not found", "code": "not_found"}`
-  with `isError: true`; no fabricated item details.
+- **Why not complete:** no item exists with the given id.
+- **Expected:** the assistant reports the item was not found; no error page
+  or crash; no data leak. Structured
+  `{"error": "Item not found", "code": "not_found"}` with `isError: true`; no
+  fabricated item details.
 - **Grounding:** `get_item` handler (`src/tools.ts`).
 
 ## Design note — anonymous calls to protected tools (not a review case)

@@ -1,6 +1,6 @@
 # ADR 0008: Category taxonomy — two-level tree with facet attributes
 
-- **Status:** Accepted (spec THI-734, merged as `docs/specs/category-taxonomy.md` at PR #255; Security review APPROVE WITH NOTES THI-739; CEO acceptance THI-740; both 2026-11-13). Implemented in PRs #256 (plumbing) and #257 (content); origin [GH #218](https://github.com/thingery/thingery/issues/218).
+- **Status:** Superseded by [ADR 0012](0012-category-taxonomy.md) (spec THI-612 rev 1, board acceptance 2026-12-14 — the strict two-level shape becomes the shallow tree with mixed nodes and the sanctioned `fashion → shoes → sneakers` edge; aliases/facet work frozen pending PR-3). Originally Accepted (spec THI-734, merged as `docs/specs/category-taxonomy.md` at PR #255; Security review APPROVE WITH NOTES THI-739; CEO acceptance THI-740; both 2026-11-13). Implemented in PRs #256 (plumbing) and #257 (content); origin [GH #218](https://github.com/thingery/thingery/issues/218).
 - **Date:** 2026-11-13
 - **Related:** GH #218 (fedealconda), THI-733 (tracking), THI-734 (spec), THI-735/THI-736 (implementation), THI-738 (platform importer follow-up), THI-739/THI-740 (reviews)
 

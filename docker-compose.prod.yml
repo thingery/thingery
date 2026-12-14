@@ -121,6 +121,20 @@ services:
       # orders (D4) — unset ⇒ no country restriction (see .env.example).
       CARD_ONLY_MODE: ${CARD_ONLY_MODE:-}
       SELLER_COUNTRY_ALLOWLIST: ${SELLER_COUNTRY_ALLOWLIST:-}
+      # Seller-balance manual-payouts mode (THI-2294 SB-1/§S4, runbook §5.7).
+      # Passthrough only — values live in the VPS .env; compose interpolation
+      # reaches the container ONLY for variables listed here, so adding a
+      # flag to .env without the compose line is inert (silent flag-off).
+      # Unset/empty SELLER_MANUAL_PAYOUTS = flag off (O5: legacy behavior).
+      SELLER_MANUAL_PAYOUTS: ${SELLER_MANUAL_PAYOUTS:-}
+      PAYOUT_HOLDING_LIMIT_DAYS: ${PAYOUT_HOLDING_LIMIT_DAYS:-}
+      PAYOUT_AUTO_TRANSFER_DAYS: ${PAYOUT_AUTO_TRANSFER_DAYS:-}
+      PAYOUT_LIMIT_WARN_DAYS: ${PAYOUT_LIMIT_WARN_DAYS:-}
+      PAYOUT_BANK_CHANGE_HOLD_HOURS: ${PAYOUT_BANK_CHANGE_HOLD_HOURS:-}
+      PAYOUT_REAUTH_WINDOW_MINUTES: ${PAYOUT_REAUTH_WINDOW_MINUTES:-}
+      PAYOUT_MANUAL_MIN_EUR: ${PAYOUT_MANUAL_MIN_EUR:-}
+      PAYOUT_SETTLE_BUFFER_DAYS: ${PAYOUT_SETTLE_BUFFER_DAYS:-}
+      PAYOUT_ESCALATION_DAYS: ${PAYOUT_ESCALATION_DAYS:-}
       # Order flow — EasyPost carrier automation (THI-572). Passthrough only:
       # values live in the VPS .env. Empty/unset EASYPOST_API_KEY = degraded
       # mode (no trackers, buy_shipping_label answers easypost_not_configured,

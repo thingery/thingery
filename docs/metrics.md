@@ -249,12 +249,15 @@ curl -s https://api.npmjs.org/downloads/point/last-week/thingery | jq .downloads
   weekly entry** until an API appears.
 - **Smithery / mcp.so:** not yet published → no analytics source yet; the row
   appears once listed.
-- **stats.json: unchanged.** It is a public, cached homepage asset with an
-  aggregate-only, no-user-data design (THI-311). The funnel ratios above are
-  operational metrics for the weekly report, not homepage content — keeping
-  them out avoids a data-handling change (which would require an explicit
-  product decision). `stats.json` continues to serve `items` / `agents` /
-  `users`.
+- **stats.json: unchanged + one additive field (THI-3942).** It is a public,
+  cached homepage asset with an aggregate-only, no-user-data design (THI-311).
+  The funnel ratios above are operational metrics for the weekly report, not
+  homepage content — keeping them out avoids a data-handling change (which
+  would require an explicit product decision). `stats.json` continues to
+  serve `items` / `agents` / `users` with unchanged semantics, plus `live`:
+  browse/search-visible listings (the searchItems feed predicate), so the
+  weekly board read reports real live supply instead of the `items` total
+  (which still counts sold/reserved/suspended non-deleted rows by design).
 
 ## Log-line contract
 

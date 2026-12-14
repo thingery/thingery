@@ -1956,10 +1956,10 @@ timestamps per (type × tool × credential × seller) — no more than the stdou
 lines already carry) from the union of
 
 - the running app container's `docker compose logs` window, and
-- `metrics/drains/pre-deploy-<UTC-timestamp>.jsonl` files written by the
-  deploy-time drain hook right before a container recreate (deploy/
-  `thingery-deploy.sh` in self-hosts that use the wrapper; fail-open — a
-  drain failure never blocks a deploy).
+- `metrics/drains/pre-deploy-<UTC-timestamp>.jsonl` files written by an
+  optional drain hook in your deploy wrapper (§5.0) right before a
+  container recreate; fail-open — a drain failure never blocks a deploy
+  (hook install below).
 
 Every rollup ends with a coverage trailer (`"coverage":"full"|"partial"`,
 `"sources":["logs","drain"]`): `full` iff the sources' capture windows span
@@ -1987,6 +1987,28 @@ resolve to `/opt/thingery/metrics`; rollups land in `metrics/rollups/`, drains
 are read from and pruned in `metrics/drains/`. `jq` is required (§6b
 dependency).
 
+**Drain hook (optional, one-time):** without it rollups honestly stay
+`coverage:"partial"` / `"sources":["logs"]` across every deploy — the
+pre-recreate log window is unrecoverable. To capture it, add this fail-open
+snippet to the deploy wrapper (`/usr/local/bin/thingery-deploy.sh`, §5.0)
+immediately before the app-container recreate step (the first
+`$compose up -d` / `up -d --build` arm):
+
+```bash
+# THI-723 optional drain hook: capture the outgoing app container's log
+# window before the recreate kills it. Fail-open: a drain failure must
+# never block a deploy.
+drain_dir=/opt/thingery/metrics/drains
+mkdir -p "$drain_dir" 2>/dev/null || true
+$compose logs --no-log-prefix app \
+  > "$drain_dir/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ).jsonl" 2>/dev/null \
+  || echo "thingery-deploy: metrics drain failed (fail-open, THI-723)" >&2
+```
+
+`$compose` is the wrapper's `docker compose …` invocation from §5.0. The
+filename timestamp must stay in the `YYYYMMDDTHHMMSSZ` UTC form — the
+rollup derives the drain's capture window from the name.
+
 **Verify:** run one day manually and check the trailer + reconciliation:
 
 ```bash
@@ -2011,8 +2033,8 @@ the trailer's `coverage`/`sources`, written by atomic temp-file rename.
   `metrics/drains/`; the next 00:20 UTC run covers the pre-deploy hours and
   the file is pruned after 48 h.
 - `coverage:"partial"` with `"sources":["logs"]` is the honest post-recreate
-  state when drains are missing (pre-recreate hours unrecoverable) — fix the
-  drain hook, don't reprocess.
+  state when drains are missing (pre-recreate hours unrecoverable) — install
+  or fix the drain hook (snippet above), don't reprocess.
 
 **Rollback:** `sudo rm /etc/cron.d/thingery-metrics-rollup` — rollups stop and
 drains stop being pruned; existing rollup/drain files are inert data (the

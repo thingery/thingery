@@ -1945,6 +1945,103 @@ delete (policy rule 4).
 existing snapshots stay. The script only reads containers/DB and writes under
 `metrics/`; it never mutates app or Caddy state.
 
+### 6b-1. Durable tool-call rollups + pre-deploy drain prune (THI-723)
+
+Docker logs are transient: every deploy recreates the app container and its
+log window dies with it, so the weekly per-seller funnel (docs/metrics.md
+"Durable tool-call rollups") reads rollups instead of raw logs.
+`scripts/metrics-rollup.sh` regenerates one UTC day's rollup idempotently
+(`metrics/rollups/tool-calls-YYYY-MM-DD.jsonl`, aggregate counts + first/last
+timestamps per (type × tool × credential × seller) — no more than the stdout
+lines already carry) from the union of
+
+- the running app container's `docker compose logs` window, and
+- `metrics/drains/pre-deploy-<UTC-timestamp>.jsonl` files written by an
+  optional drain hook in your deploy wrapper (§5.0) right before a
+  container recreate; fail-open — a drain failure never blocks a deploy
+  (hook install below).
+
+Every rollup ends with a coverage trailer (`"coverage":"full"|"partial"`,
+`"sources":["logs","drain"]`): `full` iff the sources' capture windows span
+the whole UTC day. `partial` days must surface in weekly reports — no silent
+gaps. The same run prunes `metrics/drains/` files older than 48 h (the hook
+has usually been consumed by two rollups by then).
+
+Install once from the repo checkout at `/opt/thingery` (the script runs in
+place, same posture as §6b; the script must be executable in the checkout —
+`chmod +x scripts/metrics-rollup.sh` if your checkout lost the mode):
+
+```bash
+sudo tee /etc/cron.d/thingery-metrics-rollup >/dev/null <<'CRON'
+# THI-723: durable daily tool-call rollup (00:20 UTC, after the 00:10
+# snapshot). Reads live app logs + pre-deploy drain files, writes
+# metrics/rollups/, and the same run prunes drains/ files older than 48 h.
+20 0 * * * deploy cd /opt/thingery && scripts/metrics-rollup.sh >> /var/log/thingery-metrics-rollup.log 2>&1
+CRON
+sudo chmod 644 /etc/cron.d/thingery-metrics-rollup
+sudo touch /var/log/thingery-metrics-rollup.log && sudo chown deploy:deploy /var/log/thingery-metrics-rollup.log
+```
+
+The cron's `cd /opt/thingery` makes `THINGERY_METRICS_DIR` (default `./metrics`)
+resolve to `/opt/thingery/metrics`; rollups land in `metrics/rollups/`, drains
+are read from and pruned in `metrics/drains/`. `jq` is required (§6b
+dependency).
+
+**Drain hook (optional, one-time):** without it rollups honestly stay
+`coverage:"partial"` / `"sources":["logs"]` across every deploy — the
+pre-recreate log window is unrecoverable. To capture it, add this fail-open
+snippet to the deploy wrapper (`/usr/local/bin/thingery-deploy.sh`, §5.0)
+immediately before the app-container recreate step (the first
+`$compose up -d` / `up -d --build` arm):
+
+```bash
+# THI-723 optional drain hook: capture the outgoing app container's log
+# window before the recreate kills it. Fail-open: a drain failure must
+# never block a deploy.
+drain_dir=/opt/thingery/metrics/drains
+mkdir -p "$drain_dir" 2>/dev/null || true
+$compose logs --no-log-prefix app \
+  > "$drain_dir/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ).jsonl" 2>/dev/null \
+  || echo "thingery-deploy: metrics drain failed (fail-open, THI-723)" >&2
+```
+
+`$compose` is the wrapper's `docker compose …` invocation from §5.0. The
+filename timestamp must stay in the `YYYYMMDDTHHMMSSZ` UTC form — the
+rollup derives the drain's capture window from the name.
+
+**Verify:** run one day manually and check the trailer + reconciliation:
+
+```bash
+cd /opt/thingery && scripts/metrics-rollup.sh                 # yesterday (UTC)
+cat metrics/rollups/tool-calls-*.jsonl | tail -1 | jq .       # coverage trailer
+scripts/metrics-rollup.sh --date <day> && sha256sum <(head -n -1 metrics/rollups/tool-calls-<day>.jsonl)
+scripts/metrics-rollup.sh --date <day> && sha256sum <(head -n -1 metrics/rollups/tool-calls-<day>.jsonl)   # identical (idempotent overwrite)
+```
+
+The rerun hashes cover the body only — `head -n -1` drops the coverage
+trailer, whose `generated_at` field is the wall-clock write time and
+legitimately differs between runs (the old whole-file hash could never
+match). Everything else is byte-identical on rerun: the body buckets and
+the trailer's `coverage`/`sources`, written by atomic temp-file rename.
+
+- Per-tool totals must reconcile with the same day's stdout lines (same
+  source): count `tool_call`/`tool_result` objects in the surviving sources
+  and compare. The §6b daily snapshot is a *sanity* reference only — it
+  aggregates a shifted 24 h window from a different app-log source, so totals
+  match in pattern, not exactly.
+- After a real deploy, a `pre-deploy-*.jsonl` file appears under
+  `metrics/drains/`; the next 00:20 UTC run covers the pre-deploy hours and
+  the file is pruned after 48 h.
+- `coverage:"partial"` with `"sources":["logs"]` is the honest post-recreate
+  state when drains are missing (pre-recreate hours unrecoverable) — install
+  or fix the drain hook (snippet above), don't reprocess.
+
+**Rollback:** `sudo rm /etc/cron.d/thingery-metrics-rollup` — rollups stop and
+drains stop being pruned; existing rollup/drain files are inert data (the
+weekly routine falls back to `docker logs`). Remove the drain hook from the
+deploy wrapper separately if you want deploys to stop draining (they are
+fail-open and harmless on their own).
+
 ### 6b-2. Weekly MCP tool-call counter (KPI §11, THI-2043)
 
 `scripts/weekly-tool-calls.sh` counts MCP tool calls served per ISO week

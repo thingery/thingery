@@ -139,10 +139,15 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
   });
 
   afterAll(async () => {
-    // Converge the 14 seed rows back (proves D7 in passing) and drop the
+    // Converge the seed rows back (proves D7 in passing) and drop the
     // test-only rows; items/sellers truncate keeps other files' counts clean.
     await client.query(readFileSync(schemaPath, "utf8"));
-    await client.query("DELETE FROM categories WHERE name LIKE 'thi734%'");
+    // Child first: the THI-612 parent FK is ON DELETE RESTRICT, which checks
+    // immediately per row (unlike NO ACTION's end-of-statement check), so one
+    // LIKE delete removing thi734dept while thi734leaf still references it
+    // would be refused mid-statement.
+    await client.query("DELETE FROM categories WHERE name = 'thi734leaf'");
+    await client.query("DELETE FROM categories WHERE name = 'thi734dept'");
     await client.query("TRUNCATE intent_matches, buyer_intents, items RESTART IDENTITY CASCADE");
     await client.end();
   });
@@ -381,7 +386,7 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
       "SELECT description, parent, aliases FROM categories WHERE name = 'sneakers'",
     );
     expect(rows[0].description).toBe("Trainers and sneakers"); // converged, not DO NOTHING
-    expect(rows[0].parent).toBe("fashion"); // converged to the PR-2 seed state
+    expect(rows[0].parent).toBe("shoes"); // converged to the THI-612 seed state
     expect(rows[0].aliases).toEqual(["trainers"]);
   });
 });

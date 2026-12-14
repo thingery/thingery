@@ -38,7 +38,15 @@ task. This document exists so that never needs to happen again.
    sweep. The only accepted exception is a rule-4 skip, documented in the
    issue. Rows the sweep reports from *other* runs are their own issues'
    purge backlog — they do not satisfy your gate, and your rows must not
-   join them. If the run created items, decide first:
+   join them. **Standing exceptions are board-approved only** (THI-4066):
+   the thi822 feed account — the persistent first-party feed destination the
+   nightly sync authenticates as — is the sole standing fixture in prod, by
+   explicit board decision (THI-822); it is recorded in
+   `scripts/synthetic-exemptions.txt` and the sweep/strip report it as
+   "exempt" instead of deletion targets. Nobody may add an exemption entry
+   without that same board approval, and nobody may use the exception as a
+   precedent for leaving a new fixture alive — the default remains same-run
+   deletion. If the run created items, decide first:
    - **Items that only exist to prove the smoke test worked** → they are
      deleted together with the account: `items.seller_id` is
      `ON DELETE CASCADE` (`db/schema.sql`), so `DELETE FROM sellers` removes
@@ -110,17 +118,39 @@ organic (the `LIKE` predicates exclude them naturally). Do **not** classify
 by item-title markers — titles are mutable; the email tag is the identity
 anchor.
 
+Standing fixtures (THI-4066): rows listed in `scripts/synthetic-exemptions.txt`
+(third-party providers that must keep a persistent seller identity, e.g. the
+thi822 feed account) are still synthetic — exemption NEVER reclassifies a row
+as organic: exempt rows stay excluded from every organic count, from
+`activated_callers`, and from the public feed via `is_synthetic`. What the
+exemption changes is only sweep/strip semantics: `check-fixture-leaks.sh`
+reports them with status `exempt` and excludes them from the leak verdict and
+the scoped-cleanup worklist, and `daily-metrics.sh` counts them in the
+separate `synthetic_exempt` counters beside the synthetic strip. The
+exemptions file is SECURITY-GATED: any PR touching it requires Security
+review before merge (THI-4065 R4), every entry carries a full-line comment
+naming its board-approved reason, and consumers parse it fail-closed (a
+malformed line aborts with exit 2 rather than silently dropping an entry back
+into the deletion-targetable bucket). A non-empty list that matches zero live
+sellers raises a dead-exemption alarm on stderr — the exempted account changed
+its email or was deleted, and the exception silently stopped protecting.
+
 Anything this returns that is not covered by an open ops issue is exactly the
 kind of debt those audits found — file it, do not silently delete it.
 
 The predicate has one executable home: `scripts/synthetic-sellers.sql`, which
 `scripts/daily-metrics.sh` and `scripts/check-fixture-leaks.sh` load — keep
-this section and that file in sync. Every daily metrics snapshot already
+this section and that file in sync. The standing-exception list lives beside
+it in `scripts/synthetic-exemptions.txt` (THI-4066) and is consumed by the
+same two scripts. Every daily metrics snapshot already
 classifies with it: all listings/sellers counts are **organic-only by
 default**, and the snapshot's `synthetic` strip (sellers / open items /
-active items) makes a leak visible in the daily cron output. Sweep identities
+active items — deletion-targetable rows only; standing fixtures are counted
+separately as `synthetic_exempt`) makes a leak visible in the daily cron
+output. Sweep identities
 with `scripts/check-fixture-leaks.sh` (exit != 0 when fixture items survived
-their run); that script's output is the scoped-cleanup worklist.
+their run; exempt rows are reported but never fail the sweep); that script's
+output is the scoped-cleanup worklist.
 
 ## Tested how
 

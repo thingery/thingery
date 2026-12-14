@@ -1,0 +1,30 @@
+# Standing synthetic-seller exemptions — exact seller emails, one per line (THI-4066).
+#
+# Emails listed here match the canonical synthetic predicate
+# (scripts/synthetic-sellers.sql) but are sanctioned STANDING fixtures:
+# scripts/check-fixture-leaks.sh reports them with status "exempt" and
+# excludes them from the leak verdict and the scoped-cleanup worklist, and
+# scripts/daily-metrics.sh reports them in the separate synthetic_exempt
+# counters beside the synthetic strip. Exemption NEVER reclassifies a row as
+# organic (docs/ops-smoke-policy.md "Audit"): exempted sellers stay synthetic
+# for organic metrics, the feed exclusion and the is_synthetic flag — the
+# exemption only removes them from sweep/strip deletion-targeting and leak
+# counts.
+#
+# SECURITY-GATED FILE (Security verdict THI-4065, R4): any PR that touches
+# this file requires Security review before merge. Every entry must carry a
+# full-line '#' comment directly above it with an issue reference and the
+# reason the exemption stands; unexplained entries are rejected in review.
+# Entries are removed the day their reason lapses.
+#
+# Format contract — enforced fail-closed by both consumers (exit 2 on any
+# malformed line, never skip-and-continue; THI-4065 R1):
+#   - one exact email per line; full-line '#' comments and blank lines ignored
+#   - strict local@domain.tld; no wildcards, no quotes, no whitespace,
+#     no inline comments, max 254 chars
+#
+# THI-822: the persistent first-party feed destination account (the thi822
+# feed account; board-approved standing exception to same-run cleanup,
+# ops-smoke-policy rule 2 — the nightly feed sync authenticates as this
+# seller, so deleting it breaks the feed pipeline).
+ops+thi822+20261210t0516z@thingery.test

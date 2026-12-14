@@ -24,7 +24,8 @@
 #     no inline comments, max 254 chars
 #
 # THI-822: the persistent first-party feed destination account (the thi822
-# feed account; board-approved standing exception to same-run cleanup,
+# feed account; sanctioned standing exception to same-run cleanup,
 # ops-smoke-policy rule 2 — the nightly feed sync authenticates as this
-# seller, so deleting it breaks the feed pipeline).
+# seller, so deleting it breaks the feed pipeline; decision recorded on
+# THI-822).
 ops+thi822+20261210t0516z@thingery.test

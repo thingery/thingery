@@ -38,10 +38,11 @@ task. This document exists so that never needs to happen again.
    sweep. The only accepted exception is a rule-4 skip, documented in the
    issue. Rows the sweep reports from *other* runs are their own issues'
    purge backlog — they do not satisfy your gate, and your rows must not
-   join them. **Standing exceptions are board-approved only** (THI-4066):
+   join them. **Standing exceptions are sanctioned only by an explicit,
+   recorded decision** (THI-4066):
    the thi822 feed account — the persistent first-party feed destination the
    nightly sync authenticates as — is the sole standing fixture in prod, by
-   explicit board decision (THI-822); it is recorded in
+   explicit, recorded decision on THI-822; it is recorded in
    `scripts/synthetic-exemptions.txt` and the sweep/strip report it as
    "exempt" instead of deletion targets. Nobody may add an exemption entry
    without that same board approval, and nobody may use the exception as a
@@ -129,7 +130,7 @@ the scoped-cleanup worklist, and `daily-metrics.sh` counts them in the
 separate `synthetic_exempt` counters beside the synthetic strip. The
 exemptions file is SECURITY-GATED: any PR touching it requires Security
 review before merge (THI-4065 R4), every entry carries a full-line comment
-naming its board-approved reason, and consumers parse it fail-closed (a
+naming the recorded decision that sanctions it, and consumers parse it fail-closed (a
 malformed line aborts with exit 2 rather than silently dropping an entry back
 into the deletion-targetable bucket). A non-empty list that matches zero live
 sellers raises a dead-exemption alarm on stderr — the exempted account changed

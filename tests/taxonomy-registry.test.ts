@@ -1,9 +1,12 @@
 // Registry-content tests — taxonomy PR 2 (spec THI-734 §5.1–5.3, task THI-736)
 // extended by THI-820 PR 1 (PC/homelab facets + pc-components/networking/nas)
-// and THI-820 PR 2 (camera facets + camera-lenses/camera-accessories).
+// and THI-820 PR 2 (camera facets + camera-lenses/camera-accessories);
+// re-parented by THI-612 PR 1 (sneakers under shoes, games under media —
+// the approved shallow-tree shape, ADR 0012).
 // Asserts the seeded registry itself, not the code paths around it (those are
-// PR 1's tests): tree shape (8 parentless rows — 7 departments + 'other' —
-// over 26 leaves), the two-level invariant, all 14 legacy slugs surviving,
+// tests/categories.test.ts + tests/category-tree.test.ts): tree shape (8
+// parentless rows — 7 departments + 'other' — over 26 leaves, one sanctioned
+// depth-3 edge), every parent exists, all 14 legacy slugs surviving,
 // the §5.3 alias seeds and alias invariants, facet attribute definitions
 // (department enum on fashion rows, size_letter on clothing) with legacy
 // definitions intact, and D7 convergence (DO UPDATE): a hand-diverged row and
@@ -38,13 +41,15 @@ async function dbAvailable(): Promise<boolean> {
 
 const available = await dbAvailable();
 
-// Spec §5.1: department → direct children. 'other' is parentless AND childless.
+// Spec THI-734 §5.1: department → direct children, re-parented by THI-612
+// PR 1 (sneakers sits under shoes; games under media). 'other' is parentless
+// AND childless.
 const TREE: Record<string, string[]> = {
-  fashion: ["accessories", "bags", "beauty", "clothing", "shoes", "sneakers"],
+  fashion: ["accessories", "bags", "beauty", "clothing", "shoes"],
   kids: ["baby", "kids-clothing", "toys"],
-  electronics: ["camera-accessories", "camera-lenses", "cameras", "computers", "games", "nas", "networking", "pc-components", "phones"],
+  electronics: ["camera-accessories", "camera-lenses", "cameras", "computers", "nas", "networking", "pc-components", "phones"],
   home: ["pets", "tools"],
-  media: ["books", "music"],
+  media: ["books", "games", "music"],
   hobbies: ["board-games", "collectibles", "instruments"],
   sports: ["bikes"],
   other: [],
@@ -124,7 +129,7 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
     expect(rows.filter((r) => r.parent !== null)).toHaveLength(26);
   });
 
-  it("wires the department → children tree exactly per spec §5.1", async () => {
+  it("wires the department → children tree per THI-734 §5.1 as re-parented by THI-612", async () => {
     const rows = await registry();
     for (const [dept, children] of Object.entries(TREE)) {
       const actual = rows.filter((r) => r.parent === dept).map((r) => r.name).sort();
@@ -132,12 +137,12 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
     }
   });
 
-  it("keeps the two-level invariant: every parent exists and every parent's parent is NULL", async () => {
+  it("keeps the tree invariants: no dangling parents (depth/cycle invariants live in category-tree.test.ts)", async () => {
     const { rows } = await client.query<{ violations: string }>(
       `SELECT c.name AS violations
        FROM categories c
        LEFT JOIN categories p ON p.name = c.parent
-       WHERE c.parent IS NOT NULL AND (p.name IS NULL OR p.parent IS NOT NULL)`,
+       WHERE c.parent IS NOT NULL AND p.name IS NULL`,
     );
     expect(rows).toEqual([]);
   });

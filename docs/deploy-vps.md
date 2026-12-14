@@ -1945,6 +1945,75 @@ delete (policy rule 4).
 existing snapshots stay. The script only reads containers/DB and writes under
 `metrics/`; it never mutates app or Caddy state.
 
+### 6b-1. Durable tool-call rollups + pre-deploy drain prune (THI-723)
+
+Docker logs are transient: every deploy recreates the app container and its
+log window dies with it, so the weekly per-seller funnel (docs/metrics.md
+"Durable tool-call rollups") reads rollups instead of raw logs.
+`scripts/metrics-rollup.sh` regenerates one UTC day's rollup idempotently
+(`metrics/rollups/tool-calls-YYYY-MM-DD.jsonl`, aggregate counts + first/last
+timestamps per (type × tool × credential × seller) — no more than the stdout
+lines already carry) from the union of
+
+- the running app container's `docker compose logs` window, and
+- `metrics/drains/pre-deploy-<UTC-timestamp>.jsonl` files written by the
+  deploy-time drain hook right before a container recreate (deploy/
+  `thingery-deploy.sh` in self-hosts that use the wrapper; fail-open — a
+  drain failure never blocks a deploy).
+
+Every rollup ends with a coverage trailer (`"coverage":"full"|"partial"`,
+`"sources":["logs","drain"]`): `full` iff the sources' capture windows span
+the whole UTC day. `partial` days must surface in weekly reports — no silent
+gaps. The same run prunes `metrics/drains/` files older than 48 h (the hook
+has usually been consumed by two rollups by then).
+
+Install once from the repo checkout at `/opt/thingery` (the script runs in
+place, same posture as §6b; the script must be executable in the checkout —
+`chmod +x scripts/metrics-rollup.sh` if your checkout lost the mode):
+
+```bash
+sudo tee /etc/cron.d/thingery-metrics-rollup >/dev/null <<'CRON'
+# THI-723: durable daily tool-call rollup (00:20 UTC, after the 00:10
+# snapshot). Reads live app logs + pre-deploy drain files, writes
+# metrics/rollups/, and the same run prunes drains/ files older than 48 h.
+20 0 * * * deploy cd /opt/thingery && scripts/metrics-rollup.sh >> /var/log/thingery-metrics-rollup.log 2>&1
+CRON
+sudo chmod 644 /etc/cron.d/thingery-metrics-rollup
+sudo touch /var/log/thingery-metrics-rollup.log && sudo chown deploy:deploy /var/log/thingery-metrics-rollup.log
+```
+
+The cron's `cd /opt/thingery` makes `THINGERY_METRICS_DIR` (default `./metrics`)
+resolve to `/opt/thingery/metrics`; rollups land in `metrics/rollups/`, drains
+are read from and pruned in `metrics/drains/`. `jq` is required (§6b
+dependency).
+
+**Verify:** run one day manually and check the trailer + reconciliation:
+
+```bash
+cd /opt/thingery && scripts/metrics-rollup.sh                 # yesterday (UTC)
+cat metrics/rollups/tool-calls-*.jsonl | tail -1 | jq .       # coverage trailer
+scripts/metrics-rollup.sh --date <day> && sha256sum metrics/rollups/tool-calls-<day>.jsonl
+scripts/metrics-rollup.sh --date <day> && sha256sum metrics/rollups/tool-calls-<day>.jsonl   # identical (idempotent overwrite)
+```
+
+- Per-tool totals must reconcile with the same day's stdout lines (same
+  source): count `tool_call`/`tool_result` objects in the surviving sources
+  and compare. The §6b daily snapshot is a *sanity* reference only — it
+  aggregates a shifted 24 h window from a different app-log source, so totals
+  match in pattern, not exactly.
+- After a real deploy, a `pre-deploy-*.jsonl` file appears under
+  `metrics/drains/`; the next 00:20 UTC run covers the pre-deploy hours and
+  the file is pruned after 48 h.
+- `coverage:"partial"` with `"sources":["logs"]` is the honest post-recreate
+  state when drains are missing (pre-recreate hours unrecoverable) — fix the
+  drain hook, don't reprocess.
+
+**Rollback:** `sudo rm /etc/cron.d/thingery-metrics-rollup` — rollups stop and
+drains stop being pruned; existing rollup/drain files are inert data (the
+weekly routine falls back to `docker logs`). Remove the drain hook from the
+deploy wrapper separately if you want deploys to stop draining (they are
+fail-open and harmless on their own).
+
 ### 6b-2. Weekly MCP tool-call counter (KPI §11, THI-2043)
 
 `scripts/weekly-tool-calls.sh` counts MCP tool calls served per ISO week

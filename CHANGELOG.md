@@ -109,6 +109,21 @@ may change without a major version bump.
   carry no fee. The constants live in one module (`src/fees.ts`); self-hosted
   deployments without Stripe configured are unaffected.
 
+### Changed
+
+- **Category tree moves to the approved shallow shape (THI-612 PR-1, ADR
+  0012).** `sneakers` is now a child of `shoes` (the one sanctioned depth-3
+  edge, `fashion → shoes → sneakers`) and `games` moved from `electronics`
+  to `media`; every slug you already use keeps working. `categories` gains
+  an in-schema self-loop guard (`CHECK (parent IS DISTINCT FROM name)`), an
+  `ON DELETE RESTRICT` parent FK, and a `parent` index. Until the next
+  release wires subtree filtering (PR-2), searching `fashion` no longer
+  matches `sneakers` listings by expansion (search `shoes`, `sneakers`, or
+  `fashion` after PR-2); intent matching is unchanged — `fashion` intents
+  still match `sneakers` listings. Re-applying `db/schema.sql` converges
+  existing databases to the same tree (registry-as-code, unchanged
+  contract).
+
 ### Fixed
 
 - **Orders with recorded tracking no longer stall when carrier tracker

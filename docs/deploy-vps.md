@@ -19,9 +19,9 @@ Total time: ~15 minutes.
 > falls through to the legacy `app` container and the website goes down
 > (2026-11-26 outages THI-1536 and its same-day recurrence, identical
 > signature, both triggered by a documented rotation step following this
-> plain form). The overlay file and its runbook live in the private platform
-> repo: `deploy/deploy-web.md` in `thingery/platform` (path reference only —
-> do not copy platform material here). Self-hosters without the platform web
+> plain form). The overlay file and its runbook are internal to the
+> thingery.dev deployment (company-private infrastructure; not reproduced
+> here). Self-hosters without the platform web
 > layer: the plain form in the fresh-install section below is correct for you.
 
 ## 1. VPS initialization
@@ -83,8 +83,8 @@ docker compose -f docker-compose.prod.yml exec -T db psql -U thingery -d thinger
 **Flagship VPS note:** the section above is the fresh self-host install. On
 thingery.dev the stack runs behind the platform web overlay — on that machine
 append `-f /opt/thingery-web/docker-compose.web.yml` to every command above
-(see the warning at the top; runbook: `deploy/deploy-web.md` in the private
-`thingery/platform` repo). The plain form here is only for installs without
+(see the warning at the top; the web-overlay runbook is internal ops
+documentation). The plain form here is only for installs without
 the platform web layer.
 
 Verify:
@@ -852,8 +852,8 @@ CONF
    `thingery-web-drift-check` cron (every 5 minutes on the VPS root crontab since
    THI-2302; formerly nightly-only at 04:17 UTC) is the standing watchdog for the same
    signature between deploys, and since THI-2305 its first-occurrence alerts and
-   recovery notices also POST to the ops alert webhook (runbook in the private
-   platform repo) instead of landing in the log only.
+   recovery notices also POST to the ops alert webhook (runbook: internal ops
+   documentation) instead of landing in the log only.
 
    **Build serialization semantics (THI-3067).** `flock -w 900` waits up to **15 minutes** for a
    concurrent build (a manual engine run or another deploy's build) to finish, then proceeds with
@@ -861,9 +861,9 @@ CONF
    fails visibly — nothing half-built, no lock left held; retry with a `workflow_dispatch` (or
    re-push). Deploys that don't build (everything except the `up -d --build` step) are never
    serialized — container lifecycle never queues behind the lock, keeping the blast radius at
-   build-step timing only. The same lock file is used by the platform repo's web build engine
-   (`/usr/local/bin/thingery-build-web.sh`, docs/deploy-web.md "Build serialization" in the
-   private repo), which also degrades to `/dev/null` with a warning if the file is missing.
+   build-step timing only. The same lock file is used by the thingery.dev web build engine
+   (`/usr/local/bin/thingery-build-web.sh`; see its "Build serialization" note in the
+   internal ops documentation), which also degrades to `/dev/null` with a warning if the file is missing.
    Rollback: revert the wrapper's lock lines (the `build_lock=` guard and the `flock -w 900`
    invocation) — the §5 restore path above is unchanged; the tmpfiles conf can stay (it only
    maintains an empty file). Verify serialization live: start a long build, fire a second deploy
@@ -1183,7 +1183,7 @@ payments and real Connect payouts. Flip only when ALL of the following hold:
    family rotates independently; never configure the two families with the
    same value — same-value misconfiguration turns connect-class deliveries
    into loud `400`s (desired fail-closed). The rehearsal step covering the
-   binding is `stripe-live-rehearsal.md` in thingery/platform. The v2
+   binding is in the internal payments rehearsal checklist. The v2
    endpoint verifies the same way against
    `STRIPE_EVENT_DESTINATION_SECRET` (+ `_PREVIOUS`) using the SDK's v2
    `parseEventNotification`; unset destination secret ⇒ the v2 endpoint
@@ -1213,7 +1213,7 @@ recipient accounts (THI-1681) when `stripe_balance.stripe_transfers` is active �
 without the respective registration, a seller who finishes onboarding never
 becomes payout-ready. Confirm one seller onboarding (flag flips in `sellers`)
 before declaring live mode operational; the test-mode rehearsal step with its
-evidence checklist is `stripe-live-rehearsal.md` in thingery/platform (THI-571).
+evidence checklist is in the internal payments rehearsal checklist (THI-571).
 
 **Payout verification (platform-covered fees, THI-2130; A1 settlement, THI-2479).** The platform covers
 the Stripe processing fee (ADR 0003 amendment 2): the seller transfer is the
@@ -2197,7 +2197,7 @@ method, path, status, and User-Agent as one JSON line.
   so the 200M cap is roughly a month of headroom), and the journal is capped by
   the installed drop-in
   `/etc/systemd/journald.conf.d/thingery.conf` (`SystemMaxUse=200M`; install
-  step in the platform deploy docs) — without it the default is ≤10% of the
+  step in the internal deploy documentation) — without it the default is ≤10% of the
   filesystem, stopping at 15% free. `journalctl --disk-usage` shows the total,
   `sudo journalctl --vacuum-size=500M`
   shrinks it on demand. Note journald applies rate limiting (~10k messages/30s);

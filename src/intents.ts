@@ -351,11 +351,11 @@ export async function listMatches(
  */
 export async function evaluateListingForIntents(item: ItemRow): Promise<number> {
   // THI-734 §5.6: an intent's category matches the item's CLOSURE — the item's
-  // own slug plus its department — via one shared code path with search
-  // expansion (categories.ts). A 'fashion' intent matches a 'sneakers'
-  // listing; a 'sneakers' intent never matches a 'fashion'-assigned listing
-  // (unspecified leaf). With no parents seeded yet (PR 1 content) the closure
-  // is [category] and behavior is byte-identical to the old equality check.
+  // own slug plus its ancestors up to the root (THI-612 PR-1 generalized the
+  // old self+department form so 'fashion' intents keep matching 'sneakers'
+  // listings now that sneakers sits at fashion → shoes → sneakers) — via one
+  // shared code path with the registry reads (categories.ts). A 'sneakers'
+  // intent never matches a 'fashion'-assigned listing (unspecified leaf).
   const itemCategories = await categoryClosureForItem(item.category);
   const { rows } = await pool.query(
     `WITH capped AS (

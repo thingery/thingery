@@ -413,8 +413,11 @@ export async function getCategory(name: string): Promise<CategoryRow | null> {
  *  listCategories counts, undeclaredKeyUsage) derives it identically —
  *  visibility is never stored per-transition, it is a pure function of
  *  items.status/photo_required/images. getItem/myItems stay unfiltered:
- *  direct URLs render pending items and owners see their own. */
-const FEED_VISIBLE = `(NOT i.photo_required OR cardinality(i.images) > 0)`;
+ *  direct URLs render pending items and owners see their own.
+ *  Exported since THI-3942 so /stats.json's `live` count compiles the exact
+ *  same fragment searchItems uses — the counter and the feed can never
+ *  disagree. Expects the items table aliased as `i`. */
+export const FEED_VISIBLE = `(NOT i.photo_required OR cardinality(i.images) > 0)`;
 
 /** THI-3122 PR 4 (spec §3.1): availability fence for every public/agent read.
  *  One failed signal flips item_availability to 'verify' — the item leaves ALL

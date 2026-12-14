@@ -102,16 +102,67 @@ CREATE TABLE IF NOT EXISTS categories (
   created_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Two-level taxonomy (spec THI-734 / GH #218): departments (parent NULL) over
--- leaves (parent = department name). Departments are assignable — parent NULL
--- means "valid category in its own right, top of tree"; 'other' is parentless
--- and childless (fallback leaf-dept). The FK guarantees a parent exists; the
--- two-level invariant (a parent's parent is always NULL) is enforced by seed
--- order and asserted by tests — no trigger (registry is code-owned, no runtime
--- writer exists). aliases (D4): lowercase slug synonyms resolved to canonical
--- at every write/read edge (e.g. trainers -> sneakers).
-ALTER TABLE categories ADD COLUMN IF NOT EXISTS parent TEXT REFERENCES categories(name);
+-- Shallow two-level taxonomy (spec THI-612 rev 1 / GH #218, ADR 0012;
+-- supersedes the strict two-level shape of THI-734 / ADR 0008): departments
+-- (parent NULL) over leaves, MIXED NODES allowed (a category may carry items
+-- AND children), with one sanctioned depth-3 edge fashion -> shoes ->
+-- sneakers. Departments are assignable — parent NULL means "valid category
+-- in its own right, root of its subtree"; 'other' is the parentless fallback.
+-- The FK guarantees a parent exists; invariants live in tests, not triggers
+-- (registry is code-owned, no runtime writer): the self-loop guard is
+-- in-schema (CHECK parent IS DISTINCT FROM name), cycles/depth are asserted
+-- by tests. aliases (THI-734 D4): lowercase slug synonyms resolved to
+-- canonical at every write/read edge (e.g. trainers -> sneakers) — kept from
+-- the previous design; NEW alias work is deferred (THI-612: YAGNI).
+ALTER TABLE categories ADD COLUMN IF NOT EXISTS parent TEXT
+  REFERENCES categories(name) ON DELETE RESTRICT
+  CHECK (parent IS DISTINCT FROM name);
 ALTER TABLE categories ADD COLUMN IF NOT EXISTS aliases TEXT[] NOT NULL DEFAULT '{}';
+
+-- THI-612 PR-1: databases migrated before the guard existed carry the column
+-- WITHOUT the CHECK or the RESTRICT FK (ADD COLUMN IF NOT EXISTS skips its
+-- inline constraints entirely when the column already exists). Converge
+-- idempotently to the statement above, using the same guarded pattern as the
+-- items_status_check widenings. Fresh databases get both inline and skip this.
+DO $$
+BEGIN
+  -- Databases that saw an intermediate schema carry the same self-loop guard
+  -- as an unnamed table CHECK, auto-named 'categories_check' (identical
+  -- definition). Dropping the legacy duplicate converges every database to
+  -- exactly one named guard; fresh databases never had it.
+  ALTER TABLE categories DROP CONSTRAINT IF EXISTS categories_check;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'categories_parent_check'
+      AND conrelid = 'categories'::regclass
+  ) THEN
+    ALTER TABLE categories ADD CONSTRAINT categories_parent_check
+      CHECK (parent IS DISTINCT FROM name);
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'categories_parent_fkey'
+      AND conrelid = 'categories'::regclass
+      AND pg_get_constraintdef(oid) NOT LIKE '%ON DELETE RESTRICT%'
+  ) THEN
+    ALTER TABLE categories DROP CONSTRAINT categories_parent_fkey;
+    ALTER TABLE categories ADD CONSTRAINT categories_parent_fkey
+      FOREIGN KEY (parent) REFERENCES categories(name) ON DELETE RESTRICT;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'categories_parent_fkey'
+      AND conrelid = 'categories'::regclass
+  ) THEN
+    ALTER TABLE categories ADD CONSTRAINT categories_parent_fkey
+      FOREIGN KEY (parent) REFERENCES categories(name) ON DELETE RESTRICT;
+  END IF;
+END $$;
+
+-- THI-612 PR-1: descendant walks (WITH RECURSIVE, and PR-2's subtree-scoped
+-- filters) resolve children by parent; this index keeps them index-driven as
+-- the registry grows toward its ~36-row editorial ceiling.
+CREATE INDEX IF NOT EXISTS categories_parent_idx ON categories (parent);
 
 CREATE TABLE IF NOT EXISTS items (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -200,16 +251,20 @@ END $$;
 -- convergence cannot clobber runtime state; self-hosted hand-edits are a
 -- documented behavior change (spec §5.6, release-noted in PR 3).
 --
--- Taxonomy content (THI-736 / PR 2, spec §5.1–5.3): 29 rows — 7 departments
--- over 21 leaves, plus parentless and childless 'other' as the fallback
--- leaf-dept. All 14 legacy slugs keep their names and attribute definitions
--- (D3); new leaves and facet attributes (department enum on the fashion rows,
--- size_letter on clothing) are purely additive (D6). Departments are inserted
--- BEFORE leaves so per-row FK checks on parent succeed inside this one
--- statement (spec §4.1); the wrapper SELECT keeps the VALUES block untouched
--- for review. Aliases per §5.3: sneakers←trainers; baby←stroller, pram;
--- accessories←jewelry; phones←smartphone; computers←laptop; music←vinyl,
--- records.
+-- Taxonomy content (THI-736 / PR 2, spec §5.1–5.3; re-parented by THI-612
+-- PR-1): 7 departments over 21 leaves, plus parentless and childless 'other'
+-- as the fallback leaf-dept, grown to 34 rows by THI-820. All 14 legacy slugs
+-- keep their names and attribute definitions (D3). THI-612 PR-1 re-parents
+-- two rows into the approved shallow-tree shape: sneakers moves under shoes
+-- (the one sanctioned depth-3 edge, fashion -> shoes -> sneakers) and games
+-- moves under media. The spec's guarded UPDATE … WHERE parent IS NULL form
+-- is subsumed by this converging seed: the seed IS the parent assignment,
+-- re-run safe by construction (proved by the apply-twice idempotency test).
+-- Departments are inserted BEFORE leaves so per-row FK checks on parent
+-- succeed inside this one statement (spec §4.1); the wrapper SELECT keeps
+-- the VALUES block untouched for review. Aliases per §5.3: sneakers←trainers;
+-- baby←stroller, pram; accessories←jewelry; phones←smartphone;
+-- computers←laptop; music←vinyl, records.
 INSERT INTO categories (name, description, attribute_definitions, parent, aliases)
 SELECT s.name, s.description, s.attribute_definitions::jsonb, s.parent::text, s.aliases::text[]
 FROM (
@@ -251,12 +306,14 @@ FROM (
      {"key":"material","type":"string"},
      {"key":"department","type":"string","enum":["women","men","unisex","kids"],"description":"who the item is for"}]',
    'fashion', '{}'::text[]),
+  -- (THI-612 PR-1: was a fashion child; description stays byte-identical —
+  -- filtering shoes matches sneakers once PR-2 wires subtree expansion)
   ('sneakers', 'Trainers and sneakers',
    '[{"key":"size_eu","type":"number","required":true,"description":"EU shoe size, e.g. 43"},
      {"key":"colorway","type":"string","description":"e.g. white/grey"},
      {"key":"has_original_box","type":"boolean"},
      {"key":"department","type":"string","enum":["women","men","unisex","kids"],"description":"who the item is for"}]',
-   'fashion', '{"trainers"}'::text[]),
+   'shoes', '{"trainers"}'::text[]),
   ('bags', 'Handbags, backpacks, luggage',
    '[{"key":"material","type":"string"},
      {"key":"color","type":"string"},
@@ -310,9 +367,10 @@ FROM (
      {"key":"ibis","type":"boolean","description":"in-body image stabilization"},
      {"key":"weather_sealed","type":"boolean"}]',
    'electronics', '{}'::text[]),
+  -- (THI-612 PR-1: was an electronics child; description stays byte-identical)
   ('games', 'Video games and consoles (tabletop → board-games)',
    '[{"key":"platform","type":"string","enum":["nintendo_switch","ps4","ps5","xbox_one","xbox_series","pc","other"],"required":true}]',
-   'electronics', '{}'::text[]),
+   'media', '{}'::text[]),
   ('pc-components', 'PC parts sold separately: CPUs, GPUs, motherboards, RAM, PSUs, cases',
    '[{"key":"type","type":"string","enum":["cpu","gpu","motherboard","ram","storage","psu","case","cooling","expansion_card","cable_adapter","other"],"required":true},
      {"key":"socket","type":"string","description":"CPU/board socket, e.g. AM5, LGA1700"},
@@ -397,6 +455,19 @@ ON CONFLICT (name) DO UPDATE SET
   attribute_definitions = EXCLUDED.attribute_definitions,
   parent                = EXCLUDED.parent,
   aliases               = EXCLUDED.aliases;
+
+-- THI-612 PR-1 (spec §4 step 1): the four new departments, verbatim from the
+-- spec, DO NOTHING so this statement can never clobber the converged rows
+-- above (which already carry these four departments with the richer THI-734
+-- descriptions/facets; PR-3 restructures the seed clause wholesale). Pure
+-- safety net today; becomes load-bearing only if the main seed above is ever
+-- absent or trimmed.
+INSERT INTO categories (name, description, attribute_definitions, parent) VALUES
+  ('fashion', 'Clothing, footwear, bags, accessories, beauty', '[]', NULL),
+  ('kids', 'Kids clothing, baby gear, toys', '[]', NULL),
+  ('media', 'Books, music, video games', '[]', NULL),
+  ('hobbies', 'Collectibles, instruments, board games', '[]', NULL)
+ON CONFLICT (name) DO NOTHING;
 
 -- Approximate nearest neighbour index; safe to create before rows exist
 CREATE INDEX IF NOT EXISTS items_embedding_idx

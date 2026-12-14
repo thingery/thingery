@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "express";
 import { pool } from "../src/db.js";
+import { availabilityVisibleSql, FEED_VISIBLE } from "../src/items.js";
 import {
   getPlatformStats,
   resetStatsCacheForTests,
@@ -13,7 +14,7 @@ import {
   statsHandler,
 } from "../src/stats.js";
 
-const countsRow = { items: "120", agents: "34", users: "56" };
+const countsRow = { items: "120", live: "18", agents: "34", users: "56" };
 
 function resMock() {
   const res = {
@@ -45,16 +46,25 @@ afterEach(() => {
 });
 
 describe("getPlatformStats", () => {
-  it("returns the three counts from one combined aggregate query", async () => {
+  it("returns the four counts from one combined aggregate query", async () => {
     const query = vi.spyOn(pool, "query").mockResolvedValueOnce({ rows: [countsRow] });
     const stats = await getPlatformStats();
-    expect(stats).toEqual({ items: 120, agents: 34, users: 56 });
+    expect(stats).toEqual({ items: 120, live: 18, agents: 34, users: 56 });
     expect(query).toHaveBeenCalledTimes(1);
-    // Definitions (PR note): deleted items excluded, revoked grants excluded.
+    // Definitions (PR notes THI-311/THI-3942): deleted items excluded from
+    // `items`, revoked grants excluded from `agents`.
     const sql = String(query.mock.calls[0][0]);
     expect(sql).toContain("count(*) FROM items WHERE status <> 'deleted'");
     expect(sql).toContain("count(*) FROM oauth_grants WHERE revoked_at IS NULL");
     expect(sql).toContain("count(*) FROM sellers");
+    // THI-3942: `live` must stay textually identical to the searchItems feed
+    // predicate (src/items.ts) — active + FEED_VISIBLE photo gate + not
+    // availability-hidden — so the counter and browse/search can never
+    // disagree. Asserting on the imported fragments (not a hand-copied
+    // string) makes any drift in items.ts fail this test too.
+    expect(sql).toContain("status = 'active'");
+    expect(sql).toContain(FEED_VISIBLE);
+    expect(sql).toContain(availabilityVisibleSql());
   });
 
   it("serves the cached value within the TTL (no second query)", async () => {
@@ -76,7 +86,7 @@ describe("getPlatformStats", () => {
     const p2 = getPlatformStats();
     const p3 = getPlatformStats();
     resolveQuery({ rows: [countsRow] });
-    const expected = { items: 120, agents: 34, users: 56 };
+    const expected = { items: 120, live: 18, agents: 34, users: 56 };
     expect(await p1).toEqual(expected);
     expect(await p2).toEqual(expected);
     expect(await p3).toEqual(expected);
@@ -104,7 +114,7 @@ describe("getPlatformStats", () => {
       .mockRejectedValueOnce(new Error("db down"));
     await getPlatformStats();
     vi.advanceTimersByTime(STATS_TTL_MS + 1);
-    await expect(getPlatformStats()).resolves.toEqual({ items: 120, agents: 34, users: 56 });
+    await expect(getPlatformStats()).resolves.toEqual({ items: 120, live: 18, agents: 34, users: 56 });
   });
 
   it("stale past STATS_MAX_STALE_MS rejects again", async () => {
@@ -125,7 +135,7 @@ describe("statsHandler", () => {
     await statsHandler({} as Request, res);
     const r = res as unknown as { statusCode: number; body: unknown; headers: Record<string, string> };
     expect(r.statusCode).toBe(200);
-    expect(r.body).toEqual({ items: 120, agents: 34, users: 56 });
+    expect(r.body).toEqual({ items: 120, live: 18, agents: 34, users: 56 });
     expect(r.headers["Cache-Control"]).toContain("max-age=60");
     expect(r.headers["Cache-Control"]).toContain("stale-while-revalidate");
   });

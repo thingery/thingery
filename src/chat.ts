@@ -870,9 +870,9 @@ export async function executeTool(
       const raw = (args.category as string | undefined)?.toLowerCase();
       if (!raw) return { categories: await listCategories() };
       // THI-734 §5.5 (parity with the MCP tool): alias resolution, parent on
-      // the category row, children+counts for departments, and the shared
-      // note builder — identical shapes and strings on both surfaces
-      // (THI-83 §8/F3 shape once, render twice).
+      // the category row, children with counts and attribute definitions for
+      // departments, and the shared note builder — identical shapes and
+      // strings on both surfaces (THI-83 §8/F3 shape once, render twice).
       const resolved = await resolveCategory(raw);
       const categoryRow = resolved ? await getCategory(resolved.canonical) : null;
       if (!resolved || !categoryRow) return { error: `unknown category '${raw}'` };

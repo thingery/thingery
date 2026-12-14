@@ -2,17 +2,22 @@
 // extended by THI-820 PR 1 (PC/homelab facets + pc-components/networking/nas)
 // and THI-820 PR 2 (camera facets + camera-lenses/camera-accessories);
 // re-parented by THI-612 PR 1 (sneakers under shoes, games under media —
-// the approved shallow-tree shape, ADR 0012).
+// the approved shallow-tree shape, ADR 0012); grown to the full editorial
+// tree by THI-612 PR 3 (spec THI-612 rev 1, board-accepted 2026-12-14,
+// GH #218): new leaves baby-gear/appliances/furniture/garden-diy/outdoor,
+// the women|men|unisex department facet on the fashion leaves only,
+// clothing/kids-clothing size enums, and the bag/accessory/beauty/bike/pet/
+// instrument/board-game facet definitions.
 // Asserts the seeded registry itself, not the code paths around it (those are
 // tests/categories.test.ts + tests/category-tree.test.ts): tree shape (8
-// parentless rows — 7 departments + 'other' — over 26 leaves, one sanctioned
+// parentless rows — 7 departments + 'other' — over 31 leaves, one sanctioned
 // depth-3 edge), every parent exists, all 14 legacy slugs surviving,
 // the §5.3 alias seeds and alias invariants, facet attribute definitions
-// (department enum on fashion rows, size_letter on clothing) with legacy
-// definitions intact, and D7 convergence (DO UPDATE): a hand-diverged row and
-// a slug-colliding local row are restored by re-applying schema.sql, while
-// created_at is never touched. Skips when no Postgres is reachable so bare
-// `npm test` stays green locally (same convention as tests/schema.test.ts).
+// (department enum on fashion leaves, size enums on clothing rows) with
+// legacy definitions intact, and D7 convergence (DO UPDATE): a hand-diverged
+// row and a slug-colliding local row are restored by re-applying schema.sql,
+// while created_at is never touched. Skips when no Postgres is reachable so
+// bare `npm test` stays green locally (same convention as tests/schema.test.ts).
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -42,16 +47,17 @@ async function dbAvailable(): Promise<boolean> {
 const available = await dbAvailable();
 
 // Spec THI-734 §5.1: department → direct children, re-parented by THI-612
-// PR 1 (sneakers sits under shoes; games under media). 'other' is parentless
-// AND childless.
+// PR 1 (sneakers sits under shoes; games under media) and grown by THI-612
+// PR 3 (baby-gear, appliances, furniture, garden-diy, outdoor). 'other' is
+// parentless AND childless.
 const TREE: Record<string, string[]> = {
   fashion: ["accessories", "bags", "beauty", "clothing", "shoes"],
-  kids: ["baby", "kids-clothing", "toys"],
+  kids: ["baby", "baby-gear", "kids-clothing", "toys"],
   electronics: ["camera-accessories", "camera-lenses", "cameras", "computers", "nas", "networking", "pc-components", "phones"],
-  home: ["pets", "tools"],
+  home: ["appliances", "furniture", "garden-diy", "pets", "tools"],
   media: ["books", "games", "music"],
   hobbies: ["board-games", "collectibles", "instruments"],
-  sports: ["bikes"],
+  sports: ["bikes", "outdoor"],
   other: [],
 };
 
@@ -121,12 +127,12 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
     }
   });
 
-  it("seeds 34 rows: 8 parentless (7 departments + other) over 26 leaves", async () => {
+  it("seeds 39 rows: 8 parentless (7 departments + other) over 31 leaves", async () => {
     const rows = await registry();
-    expect(rows).toHaveLength(34);
+    expect(rows).toHaveLength(39);
     const parentless = rows.filter((r) => r.parent === null).map((r) => r.name).sort();
     expect(parentless).toEqual([...Object.keys(TREE)].sort());
-    expect(rows.filter((r) => r.parent !== null)).toHaveLength(26);
+    expect(rows.filter((r) => r.parent !== null)).toHaveLength(31);
   });
 
   it("wires the department → children tree per THI-734 §5.1 as re-parented by THI-612", async () => {
@@ -181,7 +187,7 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
     // N1 case): a hand-edited description on a legacy row, plus a locally
     // added row whose slug collides with a new seed slug ('bags').
     await client.query(`UPDATE categories SET description = 'hand-edited' WHERE name = 'sneakers'`);
-    await client.query(`DELETE FROM categories WHERE name = 'bags'`);
+    await client.query(`DELETE FROM categories WHERE name IN ('bags', 'outdoor')`);
     await client.query(
       `INSERT INTO categories (name, description, attribute_definitions, parent, aliases)
        VALUES ('bags', 'my local bags', '[]', NULL, '{}')`,
@@ -199,6 +205,8 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
     expect(sneakers?.description).toBe("Trainers and sneakers");
     expect(bags?.description).toBe("Handbags, backpacks, luggage");
     expect(bags?.parent).toBe("fashion");
+    const outdoor = rows.find((r) => r.name === "outdoor");
+    expect(outdoor?.parent).toBe("sports");
     const { rows: after } = await client.query<{ created_at: Date }>(
       `SELECT created_at FROM categories WHERE name = 'clothing'`,
     );
@@ -224,17 +232,27 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
       return Object.fromEntries(row!.attribute_definitions.map((d) => [d.key, d]));
     };
 
-    const department = { type: "string", enum: ["women", "men", "unisex", "kids"] };
-    // department only where a gender split is a real query axis (§5.1 rationale):
-    for (const name of ["fashion", "clothing", "shoes", "sneakers", "bags", "accessories"]) {
+    const department = { type: "string", enum: ["women", "men", "unisex"] };
+    // THI-612 PR-3: the facet lives ONLY on the fashion leaves — the fashion
+    // department row itself is a pure container (no definitions) and the
+    // 'kids' value is retired (the kids subtree IS the department).
+    for (const name of ["clothing", "shoes", "sneakers", "bags", "accessories", "beauty"]) {
       expect(defs(name).department, `${name} department facet`).toMatchObject(department);
     }
-    for (const name of ["beauty", "kids-clothing", "kids", "toys"]) {
+    for (const name of ["fashion", "kids", "kids-clothing", "baby-gear", "toys", "media", "hobbies"]) {
       expect(defs(name).department, `${name} must not carry the department facet`).toBeUndefined();
     }
 
     const clothing = defs("clothing");
-    expect(clothing.size).toMatchObject({ type: "string", required: true });
+    // THI-612 PR-3: size becomes a closed enum on the SAME key (no key added
+    // or removed) — letter sizes + EU numerics (even steps 34–60) + One Size;
+    // required stays true. size_letter keeps its legacy shape.
+    expect(clothing.size).toMatchObject({
+      type: "string",
+      required: true,
+      enum: ["XXS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "One Size",
+             "34", "36", "38", "40", "42", "44", "46", "48", "50", "52", "54", "56", "58", "60"],
+    });
     expect(clothing.size_letter).toMatchObject({ type: "string", enum: ["XS", "S", "M", "L", "XL", "XXL"] });
 
     // Legacy definitions survive verbatim where the spec keeps them.
@@ -251,16 +269,23 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
       enum: ["vinyl", "cd", "cassette", "instrument", "other"],
     });
 
-    // New leaves carry their §5.1 definitions.
-    expect(defs("bikes").type).toMatchObject({
+    // New leaves carry their §5.1 definitions, as updated by THI-612 PR 3.
+    expect(defs("bikes").bike_type).toMatchObject({
       type: "string",
       enum: ["road", "mtb", "city", "bmx", "ebike", "kids", "other"],
     });
+    expect(defs("bikes").type, "bikes legacy 'type' key retired by PR-3").toBeUndefined();
     expect(defs("instruments").instrument).toMatchObject({ type: "string", required: true });
     expect(defs("board-games").players).toBeDefined();
     expect(defs("cameras").shutter_count).toMatchObject({ type: "number" });
     expect(defs("baby").type).toMatchObject({ type: "string", enum: ["pushchair", "car_seat", "nursery", "other"] });
-    expect(defs("kids-clothing").size).toMatchObject({ type: "string", required: true });
+    expect(defs("kids-clothing").size).toMatchObject({
+      type: "string",
+      required: true,
+      enum: ["0-3m", "3-6m", "6-9m", "9-12m", "12-18m", "18-24m",
+             "2y", "3y", "4y", "5y", "6y", "7y", "8y", "9y", "10y", "11y",
+             "12y", "13y", "14y", "15y", "16y", "One Size"],
+    });
 
     // THI-820 PR 1 (PC/homelab): computers facets deepened — legacy keys keep
     // their shape, all new keys are optional (no new required on existing rows).
@@ -339,29 +364,111 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
     expect(acc.compatible_mount).toMatchObject({ type: "string" });
     expect(acc.capacity_mah).toMatchObject({ type: "number" });
     expect(acc.load_kg).toMatchObject({ type: "number" });
+
+    // THI-612 PR-3 (ADR 0012, spec §3.2–3.3): facet definitions on the
+    // remaining leaves; every new enum key is optional (no new required).
+    const bagsDefs = defs("bags");
+    expect(bagsDefs.bag_type).toMatchObject({
+      type: "string",
+      enum: ["tote", "shoulder", "backpack", "crossbody", "clutch", "luggage", "other"],
+    });
+    expect(bagsDefs.bag_type?.required).toBeUndefined();
+    expect(bagsDefs.material).toMatchObject({ type: "string" });
+    expect(bagsDefs.color).toMatchObject({ type: "string" });
+    const accessoriesDefs = defs("accessories");
+    expect(accessoriesDefs.accessory_type).toMatchObject({
+      type: "string",
+      enum: ["watch", "jewellery", "belt", "scarf", "hat", "sunglasses", "wallet", "other"],
+    });
+    expect(accessoriesDefs.accessory_type?.required).toBeUndefined();
+    expect(accessoriesDefs.material).toMatchObject({ type: "string" });
+    expect(accessoriesDefs.color).toMatchObject({ type: "string" });
+    expect(accessoriesDefs.type, "accessories legacy 'type' key retired by PR-3").toBeUndefined();
+    const beautyDefs = defs("beauty");
+    expect(beautyDefs.kind).toMatchObject({
+      type: "string",
+      enum: ["makeup", "skincare", "fragrance", "haircare", "other"],
+    });
+    expect(beautyDefs.volume_ml).toMatchObject({ type: "number" });
+    expect(beautyDefs.type, "beauty legacy 'type' key retired by PR-3").toBeUndefined();
+    const petsDefs = defs("pets");
+    expect(petsDefs.pet_type).toMatchObject({
+      type: "string",
+      enum: ["dog", "cat", "bird", "small_animal", "aquarium", "other"],
+    });
+    expect(petsDefs.type, "pets legacy 'type' key retired by PR-3").toBeUndefined();
+    const instrumentsDefs = defs("instruments");
+    expect(instrumentsDefs.family).toMatchObject({
+      type: "string",
+      enum: ["guitar", "bass", "drums", "keys", "strings", "wind", "brass", "other"],
+    });
+    expect(defs("board-games").age_range).toMatchObject({ type: "string", description: "e.g. 6+, 12+" });
+    expect(defs("music").format).toMatchObject({
+      type: "string",
+      enum: ["vinyl", "cd", "cassette", "instrument", "other"],
+    });
+    // 'instrument' stays an accepted value (enums are never removed) but the
+    // definition now steers new instrument listings to hobbies/instruments.
+    expect((defs("music").format as { description?: string }).description).toContain("instruments");
+    // The five PR-3 leaves and their definitions.
+    expect(defs("baby-gear").gear_type).toMatchObject({
+      type: "string",
+      enum: ["pushchair", "car_seat", "baby_carrier", "nursery", "feeding", "other"],
+    });
+    expect(defs("appliances").appliance_type).toMatchObject({
+      type: "string",
+      enum: ["kitchen", "laundry", "climate", "cleaning", "small", "other"],
+    });
+    expect(defs("garden-diy").tool_type).toMatchObject({
+      type: "string",
+      enum: ["power", "hand", "garden", "other"],
+    });
+    expect(defs("outdoor").activity).toMatchObject({
+      type: "string",
+      enum: ["camping", "hiking", "ski", "watersport", "climbing", "cycling", "other"],
+    });
+    expect(defs("outdoor").material).toMatchObject({ type: "string" });
+    expect(defs("furniture").material).toMatchObject({ type: "string" });
+    expect(defs("furniture").color).toMatchObject({ type: "string" });
   });
 
   it("validates new facets and keeps legacy values accepted (validateAttributes over the live registry)", async () => {
     const rows = await registry();
     const liveDefs = (name: string) => rows.find((r) => r.name === name)!.attribute_definitions;
 
-    // clothing: legacy free-text size still required and accepted; size_letter
-    // and department are validated enums; out-of-enum values are rejected.
-    expect(validateAttributes(liveDefs("clothing"), { size: "M", size_letter: "L", department: "men" })).toEqual([]);
+    // clothing (THI-612 PR-3): size is a closed enum — letter sizes and EU
+    // numeric strings accepted, free text rejected; department is optional
+    // and only women|men|unisex ('kids' retired — the kids subtree IS the
+    // department); size_letter unchanged.
+    expect(validateAttributes(liveDefs("clothing"), { size: "M", size_letter: "L" })).toEqual([]);
+    expect(validateAttributes(liveDefs("clothing"), { size: "M" })).toEqual([]); // missing optional department is fine
     expect(validateAttributes(liveDefs("clothing"), { size: "42" })).toEqual([]);
+    expect(validateAttributes(liveDefs("clothing"), { size: "One Size" })).toEqual([]);
+    expect(validateAttributes(liveDefs("clothing"), { size: "M", department: "men" })).toEqual([]);
     expect(validateAttributes(liveDefs("clothing"), { size_letter: "L", department: "men" }).join("; ")).toContain('"size"');
+    expect(validateAttributes(liveDefs("clothing"), { size: "Medium" }).join("; ")).toContain("size");
     expect(validateAttributes(liveDefs("clothing"), { size: "M", size_letter: "XXXL" }).join("; ")).toContain("size_letter");
+    expect(validateAttributes(liveDefs("clothing"), { size: "M", department: "kids" }).join("; ")).toContain("department");
     expect(validateAttributes(liveDefs("clothing"), { size: "M", department: "mens" }).join("; ")).toContain("department");
+
+    // kids-clothing: age enum — '6y'/'0-3m'/'One Size' accepted, height and
+    // free text rejected.
+    expect(validateAttributes(liveDefs("kids-clothing"), { size: "6y" })).toEqual([]);
+    expect(validateAttributes(liveDefs("kids-clothing"), { size: "0-3m" })).toEqual([]);
+    expect(validateAttributes(liveDefs("kids-clothing"), { size: "One Size" })).toEqual([]);
+    expect(validateAttributes(liveDefs("kids-clothing"), { size: "104" }).join("; ")).toContain("size");
+    expect(validateAttributes(liveDefs("kids-clothing"), {}).join("; ")).toContain("size"); // still required
 
     // sneakers: legacy size_eu requirement unchanged alongside the new facet.
     expect(validateAttributes(liveDefs("sneakers"), { department: "women" }).join("; ")).toContain("size_eu");
+    expect(validateAttributes(liveDefs("sneakers"), { size_eu: 43, department: "kids" }).join("; ")).toContain("department");
 
     // games: platform enum unchanged.
     expect(validateAttributes(liveDefs("games"), { platform: "ps5" })).toEqual([]);
     expect(validateAttributes(liveDefs("games"), { platform: "dreamcast" }).join("; ")).toContain("platform");
 
-    // music: 'instrument' stays a valid legacy format value even though new
-    // instrument listings are steered to hobbies/instruments by description.
+    // music: 'instrument' stays a valid legacy format value even though the
+    // definition steers new instrument listings to hobbies/instruments.
     expect(validateAttributes(liveDefs("music"), { format: "instrument" })).toEqual([]);
 
     // THI-820 PR 1: legacy computers payloads without new keys stay accepted;
@@ -395,5 +502,35 @@ describe.skipIf(!available)("taxonomy registry content (THI-734 §5.1–5.3)", (
     expect(validateAttributes(liveDefs("camera-accessories"), { type: "tripod", load_kg: 8 })).toEqual([]);
     expect(validateAttributes(liveDefs("camera-accessories"), { filter_size_mm: 77 }).join("; ")).toContain('"type"');
     expect(validateAttributes(liveDefs("camera-accessories"), { type: "drone" }).join("; ")).toContain("type");
+
+    // THI-612 PR-3 leaves: facet enums validate when present; bags carries no
+    // required key; retired legacy keys pass through as undeclared.
+    expect(validateAttributes(liveDefs("bags"), {})).toEqual([]);
+    expect(validateAttributes(liveDefs("bags"), { bag_type: "tote", material: "leather", color: "brown", department: "women" })).toEqual([]);
+    expect(validateAttributes(liveDefs("bags"), { bag_type: "duffel" }).join("; ")).toContain("bag_type");
+    expect(validateAttributes(liveDefs("accessories"), { accessory_type: "watch" })).toEqual([]);
+    expect(validateAttributes(liveDefs("accessories"), { type: "watch" })).toEqual([]); // retired key → undeclared passthrough
+    expect(validateAttributes(liveDefs("accessories"), { accessory_type: "scarf_pin" }).join("; ")).toContain("accessory_type");
+    expect(validateAttributes(liveDefs("beauty"), { kind: "skincare", volume_ml: 50, department: "women" })).toEqual([]);
+    expect(validateAttributes(liveDefs("beauty"), { kind: "nails" }).join("; ")).toContain("kind");
+    expect(validateAttributes(liveDefs("beauty"), { kind: "makeup", volume_ml: "50" }).join("; ")).toContain("volume_ml");
+    expect(validateAttributes(liveDefs("bikes"), { bike_type: "mtb", frame_size: "M", wheel_size_inches: 29 })).toEqual([]);
+    expect(validateAttributes(liveDefs("bikes"), { bike_type: "gravel" }).join("; ")).toContain("bike_type");
+    expect(validateAttributes(liveDefs("pets"), { pet_type: "dog" })).toEqual([]);
+    expect(validateAttributes(liveDefs("pets"), { pet_type: "fish" }).join("; ")).toContain("pet_type");
+    expect(validateAttributes(liveDefs("instruments"), { instrument: "Fender Stratocaster", family: "guitar" })).toEqual([]);
+    expect(validateAttributes(liveDefs("instruments"), { family: "guitar" }).join("; ")).toContain("instrument"); // instrument stays required
+    expect(validateAttributes(liveDefs("instruments"), { instrument: "Strat", family: "vehicle" }).join("; ")).toContain("family");
+    expect(validateAttributes(liveDefs("board-games"), { players: "2-4", language: "en", age_range: "6+" })).toEqual([]);
+    expect(validateAttributes(liveDefs("board-games"), { age_range: 6 }).join("; ")).toContain("age_range");
+    expect(validateAttributes(liveDefs("baby-gear"), { gear_type: "car_seat" })).toEqual([]);
+    expect(validateAttributes(liveDefs("baby-gear"), { gear_type: "bouncer" }).join("; ")).toContain("gear_type");
+    expect(validateAttributes(liveDefs("appliances"), { appliance_type: "kitchen" })).toEqual([]);
+    expect(validateAttributes(liveDefs("appliances"), { appliance_type: "dishwasher" }).join("; ")).toContain("appliance_type");
+    expect(validateAttributes(liveDefs("garden-diy"), { tool_type: "power" })).toEqual([]);
+    expect(validateAttributes(liveDefs("garden-diy"), { tool_type: "chainsaw" }).join("; ")).toContain("tool_type");
+    expect(validateAttributes(liveDefs("outdoor"), { activity: "ski", material: "down" })).toEqual([]);
+    expect(validateAttributes(liveDefs("outdoor"), { activity: "underwater" }).join("; ")).toContain("activity");
+    expect(validateAttributes(liveDefs("furniture"), { material: "oak", color: "brown" })).toEqual([]);
   });
 });

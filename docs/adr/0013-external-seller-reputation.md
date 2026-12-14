@@ -4,6 +4,7 @@
 - **Gate record:** S1 — Security THI-861 REQUEST-CHANGES (R1–R6 incorporated) → re-review + CEO sign-off (THI-863). S3 amendment — Security THI-4069 REQUEST-CHANGES (RC1–RC7 incorporated, amendment log: spec Part II §12) → **Security re-review THI-4089: APPROVE** + **CEO sign-off THI-4090** (2026-12-14).
 - **Numbering note:** drafted as **ADR 0011** with S1 (THI-857); 0011 (availability side table) and 0012 (category taxonomy) were taken in the interim, so this lands as **0013** (spec rev 3, Δ9).
 - **Spec:** [`docs/specs/external-seller-reputation.md`](../specs/external-seller-reputation.md) (rev 3) — the normative design; this ADR is the decision record.
+- **Landing note (de-identification):** the repo content policy forbids internal program ids in `docs/specs/**` (spec-landing policy in AGENTS.md, enforced by `check-company-markers.sh`), so the landed spec file is the approved text with tracker ids and governance choreography replaced by neutral descriptors ("review R1/RC1", "the S2 ticket", "the board-accepted import plan"); technical content is unchanged. This ADR carries the review trail with ids — the sanctioned place to cite it.
 - **Sources:** THI-855 board-accepted plan · THI-857 (S1) · THI-859 (implementation; `s3-deletion-delta` binding input) · THI-4064 (S3 delta) · extends THI-827 (trust & reputation fields in the MCP payload).
 
 ## Context

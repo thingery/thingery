@@ -1,10 +1,10 @@
 # External seller identity & reputation import — technical spec (rev 3)
 
-- **Status:** Rev 3 (2026-12-14) — S1 rev 2 merged with the S3 delta (eBay OAuth verified score). Gate record: S1 rev 1→2 — Security THI-861 REQUEST-CHANGES (R1–R6) incorporated → re-review + CEO sign-off (THI-863); S3 delta — Security THI-4069 REQUEST-CHANGES (RC1–RC7) incorporated (amendment log: Part II §12) → **Security re-review THI-4089: APPROVE** + **CEO sign-off THI-4090** (2026-12-14). Implementation: THI-859 follows Part II §8 exactly; RC1–RC4 are mandatory Security checklist items on PRs 4/6/7/8 (Part II §8 gate column).
+- **Status:** Rev 3 (2026-12-14) — S1 rev 2 merged with the S3 delta (eBay OAuth verified score). Gate record: S1 rev 1→2 — Security round-1 REQUEST-CHANGES (R1–R6) incorporated → re-review + CEO sign-off (2026-11-16); S3 delta — Security REQUEST-CHANGES (RC1–RC7) incorporated (amendment log: Part II §12) → **Security re-review: APPROVE** + **CEO sign-off** (2026-12-14). Implementation: the S3 implementation ticket follows Part II §8 exactly; RC1–RC4 are mandatory Security checklist items on PRs 4/6/7/8 (Part II §8 gate column).
 - **ADR:** `docs/adr/0013-external-seller-reputation.md` — the decision record (drafted as "ADR 0011"; renumbered at landing — 0011/0012 taken in the interim; carries the S3 amendment section).
 - **Layout (read first):** **Part I** = S1 rev 2 verbatim — common machinery + Vinted lane (schema §4.2, state machines §4.3, tier §4.4, MCP emission §4.5, decay §4.6, transfer/unlink §4.7, events §4.8, privacy §4.9, kill switch §4.10, threat model §5, migration §6, tests §7, rollout §8, PR breakdown §9). **Part II** = the approved S3 delta verbatim — eBay lane (architecture boundary §4.0, OAuth connect §4.1, token store §4.1.4, feedback pull §4.2, standing consent §4.3, allowlist amendment §4.4, deletion contract §4.5, core API surface incl. compliance purge + existence probe §4.6, event adaptations §4.7, PR table §8, tests §9, binding-inputs map §11, amendment log §12). Reference rule: bare `§x.y` resolves **within the part it appears in**; cross-part references are always prefixed `S1 §…`. The rev 3 delta map (Δ1–Δ12) is §0 below; S1's own rev 2 map is kept at the head of Part I.
-- **Protected paths touched by downstream PRs:** `db/schema.sql` (Part II §8 PR-2), `src/routes.ts` (Part II §8 PR-4), `src/tools.ts` (S2 payload — untouched in S3, Part II §4.6.7). Per board rule THI-36, each such PR states this spec, the Security verdict, and CEO sign-off in the PR description; S3 PR-4 additionally carries the §8 mandatory RC checklists.
-- **Repo split (THI-565):** schema, MCP payload, sweeps, security events, core routes → public repo (this repo). Verification UX, OAuth connect, token store, pull/refresh sweeps, badge → platform repo (private). No company-side material in this file.
+- **Protected paths touched by downstream PRs:** `db/schema.sql` (Part II §8 PR-2), `src/routes.ts` (Part II §8 PR-4), `src/tools.ts` (S2 payload — untouched in S3, Part II §4.6.7). Per the protected-path rule, each such PR states this spec, the Security verdict, and CEO sign-off in the PR description; S3 PR-4 additionally carries the §8 mandatory RC checklists.
+- **Repo split rule:** schema, MCP payload, sweeps, security events, core routes → public repo (this repo). Verification UX, OAuth connect, token store, pull/refresh sweeps, badge → platform repo (private). No company-side material in this file.
 
 ## 0. Rev 3 delta map (S1 rev 2 → rev 3)
 
@@ -15,20 +15,20 @@
 | Δ3 | Standing-consent auto-refresh: 7-day jittered cadence, pull budget caps, grant-death handling (no new identity states — decay per D4/T6), §4.1.1 fetch hardening adapted (fixed-allowlisted hosts by construction; size/timeout/authn verbatim) | **new** | §4.3 |
 | Δ4 | Kill switch / allowlist: `ebay` becomes a recognized `REPUTATION_PLATFORMS` value (this delta **is** the D5 amendment for eBay); gates tier computation, not just display (R3 unchanged); dormant until S2's payload lands | **amend** | §4.4 |
 | Δ5 | Deletion-delta incorporation (binding, its §2/§5): purge seam implementation, core enforcement route, at-least-once reconciliation sweep, retention carve-out enumeration, token-store erasure, rollback invariant — **same PR chain, ordering-normative** | **new, binding** | §4.5 |
-| Δ6 | **Sequencing decision:** S3 brings the minimal schema itself (S1 §4.2 tables verbatim **+ one additive column**, Δ7) in its own PR chain; S3 does not wait for S2 (THI-858 blocked on THI-827, no ETA); S2 consumes the landed tables with zero migration delta | **decision** | §2 |
+| Δ6 | **Sequencing decision:** S3 brings the minimal schema itself (S1 §4.2 tables verbatim **+ one additive column**, Δ7) in its own PR chain; S3 does not wait for S2 (S2 blocked on the seller-block payload work, no ETA); S2 consumes the landed tables with zero migration delta | **decision** | §2 |
 | Δ7 | Schema: `seller_external_identities` gains `external_ids JSONB NOT NULL DEFAULT '{}'` — additive, idempotent — carrying the deletion-payload identifier space (e.g. `eias_token`) so purge resolution can use eBay's exact keys | **amend (additive only)** | §4.5.2 |
 | Δ8 | Core API routes for identity/snapshot writes (`src/routes.ts`, **protected path**): create-verified (C2/C4/C3 in one txn), refresh (C4), unlink (C5), list-own; platform-side compliance purge relay route (protected) | **new** | §4.6 |
 | Δ9 | Docs landing: S1's docs PR (planned "with first S2 PR", OQ4) moves to **S3 PR-1**, renumbered ADR 0013; single spec file | **amend** | §3 |
 | Δ10 | Security-event adaptation for the OAuth lane: core-observed events unchanged (shapes FINAL per R6, `ExternalPlatform` already includes `"ebay"`); OAuth-specific failure signals are platform-side bounded counters; `geo_mismatch` not emitted for ebay v1 | **amend** | §4.7 |
 | Δ11 | PR breakdown with per-PR Security-review gates and protected-path flags | **new** | §8 |
-| Δ12 | Amendment round (RC1–RC7, THI-4069/THI-4070): sweep re-resolves **all** ebay compliance records + core-restore re-drive (RC1); `pending_verification` in the re-drive set per binding §2.6 (RC2); OAuth session↔state binding pinned (RC3); purge = single serialized transaction deleting all rows of the resolved identity across statuses, ambiguous fallback ⇒ fail (RC4); additive terminal `purge_completed` disposition (RC5); C6 erases the platform token record via a relay-token existence probe (RC6); route-5/`external_ids` hardening pins (RC7) | **amend** | §4.1, §4.1.4, §4.5, §4.6, §9, §11 |
+| Δ12 | Amendment round (RC1–RC7, Security + CEO): sweep re-resolves **all** ebay compliance records + core-restore re-drive (RC1); `pending_verification` in the re-drive set per binding §2.6 (RC2); OAuth session↔state binding pinned (RC3); purge = single serialized transaction deleting all rows of the resolved identity across statuses, ambiguous fallback ⇒ fail (RC4); additive terminal `purge_completed` disposition (RC5); C6 erases the platform token record via a relay-token existence probe (RC6); route-5/`external_ids` hardening pins (RC7) | **amend** | §4.1, §4.1.4, §4.5, §4.6, §9, §11 |
 
 
 ---
 
 ## Part I — S1 rev 2 (2026-11-16)
 
-> Verbatim S1 rev 2 (Security R1–R6 incorporated, THI-861; sign-off THI-863). One change at landing (Δ9): §3 (the decision record) is extracted to `docs/adr/0013-external-seller-reputation.md` — a numbering-preserving stub stands in its place. §9's PR-1/PR-2 rows are superseded by Part II §2 (docs land as S3 PR-1; schema lands in the S3 chain).
+> S1 rev 2 (technical content verbatim; program ids and governance choreography de-identified per the repo spec-landing policy — the review trail with ids lives in [`docs/adr/0013-external-seller-reputation.md`](../adr/0013-external-seller-reputation.md)). One change at landing (Δ9): §3 (the decision record) is extracted to that ADR — a numbering-preserving stub stands in its place. §9's PR-1/PR-2 rows are superseded by Part II §2 (docs land as S3 PR-1; schema lands in the S3 chain).
 
 ## 0. Rev 2 delta map (for the delta re-review)
 
@@ -50,23 +50,23 @@
 
 ## 1. Problem
 
-A seller who imports 40 listings today still looks like a day-zero stranger: the `sellers` table carries no trust signal, and nothing in the MCP payload lets an agent-buyer distinguish a veteran Vinted seller from a fresh account. Their reputation exists — on Vinted/eBay — but we don't carry it over. THI-855 (board-accepted) approved importing external seller reputations **as server-verified badges with bounded trust**. This spec turns that decision into an implementable design: external identity claims, reputation snapshots, a bounded trust ladder, freshness decay, anomaly events, privacy cascades, and a kill switch.
+A seller who imports 40 listings today still looks like a day-zero stranger: the `sellers` table carries no trust signal, and nothing in the MCP payload lets an agent-buyer distinguish a veteran Vinted seller from a fresh account. Their reputation exists — on Vinted/eBay — but we don't carry it over. The board-accepted import plan approved importing external seller reputations **as server-verified badges with bounded trust**. This spec turns that decision into an implementable design: external identity claims, reputation snapshots, a bounded trust ladder, freshness decay, anomaly events, privacy cascades, and a kill switch.
 
 ## 2. Context — what exists (verified 2026-11-16)
 
 - **Public repo** (`thingery/thingery`, this deployment's core):
   - `sellers` has **no trust/verification columns**; `profile` JSONB holds prefs only.
-  - MCP `get_item`/`search_items` emit items via `itemToPublic`; no `seller` block exists (that is THI-827's deliverable, still unimplemented). Both tools are in the `directory` profile (their tool *signatures* must not change).
+  - MCP `get_item`/`search_items` emit items via `itemToPublic`; no `seller` block exists (that is the seller-block payload work's deliverable, still unimplemented). Both tools are in the `directory` profile (their tool *signatures* must not change).
   - `src/security-events.ts`: typed `SecurityEvent` union + `logSecurityEvent` (JSON lines); **schema owned by Security** (docs/security.md §6), event set final at PR review. Standing rule (docs/security.md §3.3, API7): *the server never fetches URLs from user input without SSRF controls*.
   - Config convention: env-driven, fail-closed (`orderFlowConfig()` — absent secret ⇒ feature disabled, never enabled-with-empty; unrecognized values ⇒ loud boot log).
   - Sweeps convention: `orders-sweep.ts`, `intent-sweep.ts` (180-day "any" retention precedent), `oauth-sweep.ts`.
   - Orders: 11-state machine, Stripe separate-charges-and-transfers hold (escrow by construction) — **unaffected by this spec**.
   - ADR numbering: next is **0011**.
-- **Private repo** (`thingery/platform`, `apps/web`) — company side per THI-565:
-  - **Vinted profile-link verification is live in prod**: seller pastes profile URL → `THINGERY-XXXXXXXXXX` = HMAC(secret, site ∥ sellerId ∥ vintedUserId) → seller places it in their Vinted "About" → our server reads the public profile and confirms. Proves control of the external identity; the code is bound to *both* accounts. Guarded by `DailyAllowance` (3 reads/seller/day, 50/day total). **Audit note (THI-861 R1):** this verifier predates the spec — it is audited against §4.1.1 in the S2 platform PRs (Security reviews those PRs).
+- **Private repo** (`thingery/platform`, `apps/web`) — company side per the repo split rule:
+  - **Vinted profile-link verification is live in prod**: seller pastes profile URL → `THINGERY-XXXXXXXXXX` = HMAC(secret, site ∥ sellerId ∥ vintedUserId) → seller places it in their Vinted "About" → our server reads the public profile and confirms. Proves control of the external identity; the code is bound to *both* accounts. Guarded by `DailyAllowance` (3 reads/seller/day, 50/day total). **Audit note (review R1):** this verifier predates the spec — it is audited against §4.1.1 in the S2 platform PRs (Security reviews those PRs).
   - eBay Seller Hub CSV import: no identity proof, and the CSV **does not contain** the feedback score.
-  - `content_provenance` markers (THI-109) — the machine-readable-provenance pattern this spec reuses.
-- **Repo split rule (THI-565):** schema, MCP payload, sweeps, security events → public repo. Verification UX, opt-in checkbox, badge UI, web profile → platform repo. The public ADR/spec must not carry company-side KPI targets or strategy (S4 numbers stay in THI-855/platform).
+  - `content_provenance` markers (the platform's content-provenance work) — the machine-readable-provenance pattern this spec reuses.
+- **Repo split rule:** schema, MCP payload, sweeps, security events → public repo. Verification UX, opt-in checkbox, badge UI, web profile → platform repo. The public ADR/spec must not carry company-side KPI targets or strategy (S4 numbers stay platform-side).
 
 ## 3. Decision record
 
@@ -84,7 +84,7 @@ Extracted at docs landing (rev 3, Δ9): the decision, its seven normative points
 
 The About-code HMAC binds site ∥ Thingery sellerId ∥ external userId — a code minted for one seller is useless to another (F2 property, T1). The score is **parsed from the same server read that confirms the code**, in one operation; there is no path where a score enters without that read (T2). All reads ride the existing `DailyAllowance` caps (T7).
 
-#### 4.1.1 Server-fetch hardening (rev 2, THI-861 R1 — T7, SSRF/API7)
+#### 4.1.1 Server-fetch hardening (rev 2, review R1 — T7, SSRF/API7)
 
 The fetch target derives from a user-submitted URL, so the fetch itself is a trust boundary (docs/security.md §3.3 API7 standing rule). Every verification/refresh read MUST:
 
@@ -96,7 +96,7 @@ The fetch target derives from a user-submitted URL, so the fetch itself is a tru
 - run **only for authenticated sellers** (verification reads are never anonymous);
 - audit note: the live platform-repo verifier predates this rule and is audited against it in the S2 platform PRs (Security reviews those).
 
-#### 4.1.2 Score-parse integrity & id canonicalization (rev 2, THI-861 R2 — T2/T5)
+#### 4.1.2 Score-parse integrity & id canonicalization (rev 2, review R2 — T2/T5)
 
 The About region of a profile page is **attacker-writable** (it must contain our code; nothing stops it also containing `★★★★★ 4.9 (1234) reviews since 2015`). Therefore:
 
@@ -108,7 +108,7 @@ The About region of a profile page is **attacker-writable** (it must contain our
 ### 4.2 Data model (deliverable 2) — public `db/schema.sql`, expand-only
 
 ```sql
--- ADR 0011 / THI-857. Protected path: ships only in a PR that states the
+-- Protected path: ships only in a PR that states the
 -- spec, the Security T1–T8 verdict, and CEO sign-off. Additive, idempotent.
 CREATE TABLE IF NOT EXISTS seller_external_identities (
   id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -136,10 +136,10 @@ CREATE TABLE IF NOT EXISTS seller_external_identities (
 -- constraints are not supported in PG; terminal rows keep the audit slot-free).
 CREATE UNIQUE INDEX IF NOT EXISTS seller_external_identities_live_claim_uniq
   ON seller_external_identities (platform, external_user_id) WHERE status = 'verified';
--- THI-861 A3: at most one live identity per (seller, platform) in v1 — no badge walls.
+-- Review A3: at most one live identity per (seller, platform) in v1 — no badge walls.
 CREATE UNIQUE INDEX IF NOT EXISTS seller_external_identities_one_per_seller_platform
   ON seller_external_identities (seller_id, platform) WHERE status = 'verified';
--- THI-861 A5: cascade + profile reads.
+-- Review A5: cascade + profile reads.
 CREATE INDEX IF NOT EXISTS seller_external_identities_seller_idx
   ON seller_external_identities (seller_id);
 
@@ -159,7 +159,7 @@ CREATE INDEX IF NOT EXISTS reputation_snapshots_identity_idx
   ON reputation_snapshots (identity_id, created_at DESC);
 ```
 
-Notes: `evidence_hash` (identity-level, proves the verification read) and `source_payload_hash` (snapshot-level, proves the parse input) coincide for Vinted v1 — kept distinct because OAuth (S3) separates them. Snapshots are append-only; display reads the latest per identity; sweep prunes to the last `SNAPSHOT_RETENTION` = 10 per identity (OQ3 confirmed, THI-861). Both tables `ON DELETE CASCADE` from `sellers` (T8). Terminal identity rows (`revoked`/`unlinked`) are pruned with their snapshots 180 days after going terminal (§4.9, R5).
+Notes: `evidence_hash` (identity-level, proves the verification read) and `source_payload_hash` (snapshot-level, proves the parse input) coincide for Vinted v1 — kept distinct because OAuth (S3) separates them. Snapshots are append-only; display reads the latest per identity; sweep prunes to the last `SNAPSHOT_RETENTION` = 10 per identity (OQ3 confirmed in review). Both tables `ON DELETE CASCADE` from `sellers` (T8). Terminal identity rows (`revoked`/`unlinked`) are pruned with their snapshots 180 days after going terminal (§4.9, R5).
 
 ### 4.3 State machines (explicit; illegal transitions throw, never undefined)
 
@@ -195,9 +195,9 @@ Tier is **computed at read time**. Constants (CEO confirms at sign-off — OQ1):
 
 **Kill-switch gating (rev 2, R3):** tier computation MUST exclude external identities entirely when `REPUTATION_DISPLAY=off`, and exclude per-platform-off identities individually — a display pause **degrades the tier to computed-without-imports**, so `trust_tier` can never leak import status while the switch is pulled.
 
-### 4.5 MCP `seller` block (deliverable 3) — extends THI-827, additive only
+### 4.5 MCP `seller` block (deliverable 3) — extends the seller-block payload spec, additive only
 
-Added to `get_item` and `search_items` item objects (field-name alignment with THI-827 at its landing):
+Added to `get_item` and `search_items` item objects (field-name alignment with the seller-block payload spec at its landing):
 
 ```json
 "seller": {
@@ -221,7 +221,7 @@ Added to `get_item` and `search_items` item objects (field-name alignment with T
 }
 ```
 
-**Emission rules:** an entry appears only if identity `status='verified'` AND `badge_opt_in` AND a fresh, eligibility-passing (§4.4) snapshot exists AND the platform is in the display allowlist (§4.10). Otherwise the entry is omitted; `external_reputation` is absent (not `[]`/null) when no entry qualifies. **No tool input/signature changes** — output keys only; the `directory` profile is unaffected (API evolution lens). `expires_at = captured_at + 90d` lets agents make their own staleness call. Internal fields (`member_since`, `listings_count`, `completed_orders`, `trust_tier`) are THI-827's; this spec reserves their names and supplies `external_reputation[]` + the bounded `trust_tier` semantics of §4.4.
+**Emission rules:** an entry appears only if identity `status='verified'` AND `badge_opt_in` AND a fresh, eligibility-passing (§4.4) snapshot exists AND the platform is in the display allowlist (§4.10). Otherwise the entry is omitted; `external_reputation` is absent (not `[]`/null) when no entry qualifies. **No tool input/signature changes** — output keys only; the `directory` profile is unaffected (API evolution lens). `expires_at = captured_at + 90d` lets agents make their own staleness call. Internal fields (`member_since`, `listings_count`, `completed_orders`, `trust_tier`) are the seller-block payload spec's; this spec reserves their names and supplies `external_reputation[]` + the bounded `trust_tier` semantics of §4.4.
 
 **Untrusted-display rules (rev 2, A1 + OQ2 ruling):** the claim is anchored on `profile_url` (stable id embedded), never on `handle` — handles are attacker-renameable after verification. `profile_url` is stored canonical (allowlist-validated, https, no tracking params) and **re-derived/re-validated from `(platform, external_user_id)` at emission**, so a stale stored URL cannot drift into a redirector/tracker after a rename. `handle` is user-influenced text under the LLM01 lens: length-capped, emitted as data, never concatenated into prompts or instructions. Handle-change-on-refresh is noted as a future soft anomaly (not v1).
 
@@ -233,9 +233,9 @@ Added to `get_item` and `search_items` item objects (field-name alignment with T
 
 Transfer (C3): seller B takes over an identity claimed by A only through B's **own successful confirm read** — the HMAC contains B's sellerId, so A's code can never serve B (T1). On B's confirm, one transaction: `UPDATE` A → `revoked` **then** `INSERT` B → `verified`; the partial unique index is satisfied at statement time because A's row left the live set first (R4 mechanics — this is exactly why `UPDATE`-before-`INSERT` ordering is normative). The `external_identity_transfer` event carries both seller ids. Concurrent B1/B2 takeovers resolve by the partial unique — first `INSERT` wins, loser gets typed `claim_conflict` and retries through a fresh read. Unlink (C5) frees the identity immediately for any claimant, again via fresh verification. No transfer window, no grace period: the claim follows the latest successful verification, by construction.
 
-### 4.8 Anomaly & audit events (deliverable 7) — shapes FINAL per THI-861 R6
+### 4.8 Anomaly & audit events (deliverable 7) — shapes FINAL per review R6
 
-Schema owned by Security (docs/security.md §6); these shapes are the spec's contract with S2, ruled final at THI-861:
+Schema owned by Security (docs/security.md §6); these shapes are the spec's contract with S2, ruled final in review:
 
 ```ts
 export type ExternalPlatform = "vinted" | "ebay"; // extended per spec amendment only
@@ -250,13 +250,13 @@ export type ExternalIdentitySignal = "velocity" | "geo_mismatch" | "repeated_con
 
 Rulings applied (R6): no single-valued `outcome` field; `platform`/`signal` are compile-time literal unions (a request-derived platform string must not typecheck — `SecurityEventRoute` mechanism); `ctx.sellerId` = the acting seller, set to `to_seller_id` on transfer (both explicit id fields kept — `label_bought_orphan` two-id precedent); **never logged**: handle, `external_user_id`, `profile_url`, country codes, page content, or the issued code — ids and slugs only; `logSecurityEvent` gains exactly one per-type field spread per new type — no generic spread, no object passthrough.
 
-Signal definitions (velocity constants tunable, ride `DailyAllowance` telemetry): **velocity** — > 2 claim attempts per seller per day or > 5 verification reads per hour; **geo_mismatch** — session IP country at verification ≠ external profile country from the read page (slug logged only; `ip` is the standard ctx field); **repeated_confirm_failure** — ≥ 3 failed confirm reads by one seller for one identity (impersonation probe, T1). Flagged cases surface in the existing ops queue path (THI-112 consumers); no new queue in v1.
+Signal definitions (velocity constants tunable, ride `DailyAllowance` telemetry): **velocity** — > 2 claim attempts per seller per day or > 5 verification reads per hour; **geo_mismatch** — session IP country at verification ≠ external profile country from the read page (slug logged only; `ip` is the standard ctx field); **repeated_confirm_failure** — ≥ 3 failed confirm reads by one seller for one identity (impersonation probe, T1). Flagged cases surface in the existing ops queue path (existing ops-queue consumers); no new queue in v1.
 
 ### 4.9 Privacy / GDPR (deliverable 8)
 
 Stored facts: platform, external user id + handle + canonical profile URL (all public-by-source), numeric snapshot fields, timestamps, sha256 hashes. **Never stored:** raw source pages, contact data, reviews text, buyer-side history. Lawful basis: the seller's explicit link + opt-in (consent), revocable by unlink (C5) or account deletion (C6, immediate full cascade). **Retention (rev 2, R5):** terminal rows (`revoked`/`unlinked`) and their snapshots are pruned 180 days after going terminal (aligned with the 180-day "any" precedent in `intent-sweep.ts`); the ids-only security events remain the durable audit trail — consent withdrawal therefore ends display immediately and erases the third-party-derived data on a bounded schedule, and account deletion erases it immediately.
 
-### 4.10 Kill switch (deliverable 9) — rev 2 semantics per THI-861 R3
+### 4.10 Kill switch (deliverable 9) — rev 2 semantics per review R3
 
 `reputationConfig()` in `src/config.ts`, fail-closed like `orderFlowConfig()`:
 
@@ -280,7 +280,7 @@ Semantics: pause **hides** badges and `external_reputation[]` everywhere (payloa
 
 **Backstop (unchanged):** the Stripe hold protects every stripe-mode order regardless of badge — even a perfect impersonation yields the buyer an escrowed order, never an unprotected payment.
 
-**Residual risk, accepted with eyes open (per THI-861):** About-code phishing of the profile owner (inherent to the verification-code class; payoff capped at `verified_import`; recoverable by the real owner's verification, which force-transfers + emits the event); bought external accounts (bounded by design); handle staleness/rename ≤ 90d (§4.5 anchors claims on `profile_url`).
+**Residual risk, accepted with eyes open (per review):** About-code phishing of the profile owner (inherent to the verification-code class; payoff capped at `verified_import`; recoverable by the real owner's verification, which force-transfers + emits the event); bought external accounts (bounded by design); handle staleness/rename ≤ 90d (§4.5 anchors claims on `profile_url`).
 
 ## 6. Migration plan (expand-contract)
 
@@ -297,8 +297,8 @@ Platform repo (e2e): verify → badge → MCP payload round-trip; About-code inv
 
 1. S2 public PRs land dark (`REPUTATION_DISPLAY` off, allowlist empty): schema → config → payload → sweep.
 2. Platform PRs land: capture-in-read, opt-in, badge UI, unlink/transfer UX, verifier §4.1.1 audit.
-3. Staging e2e (§7) green ⇒ flip `REPUTATION_DISPLAY=on` + `REPUTATION_PLATFORMS=vinted` on thingery.dev (DevOps, agent authority THI-705; no human gate).
-4. S4 watch begins (attach rate, lift, anomaly rate, freshness — thresholds in THI-855 §10, tracked platform-side).
+3. Staging e2e (§7) green ⇒ flip `REPUTATION_DISPLAY=on` + `REPUTATION_PLATFORMS=vinted` on thingery.dev (DevOps agent authority; no human gate).
+4. S4 watch begins (attach rate, lift, anomaly rate, freshness — thresholds tracked platform-side).
 Rollback at any step: flag off / platform out of allowlist (same day, by design). Blast radius: registry-listed self-host installs get dormant tables + a default-off flag — zero behavior change until an operator opts in; npm consumers and live sessions see only additive output keys.
 
 ## 9. Implementation breakdown (PR-sized, feeds S2/S3 tickets)
@@ -308,7 +308,7 @@ Rollback at any step: flag off / platform out of allowlist (same day, by design)
 | 1 | public | docs: ADR 0011 + spec | this document into `docs/adr/` + `docs/specs/` | docs-only; no code |
 | 2 | public | schema: identity + snapshot tables | §4.2 DDL + three indexes | **protected path** — PR states spec, Security verdict, CEO sign-off |
 | 3 | public | config: kill switch | `reputationConfig()` (allowlist semantics, loud-invalid boot log) + tests | fail-closed defaults |
-| 4 | public | MCP payload: seller block + `external_reputation[]` | §4.5 emission + tier gating rules + tests | lands with THI-827 block; additive |
+| 4 | public | MCP payload: seller block + `external_reputation[]` | §4.5 emission + tier gating rules + tests | lands with the seller block; additive |
 | 5 | public | sweep: retention + anomaly emit | snapshot pruning (K=10), **terminal-row 180-day sweep (R5)**, event wiring | rides sweeps convention |
 | 6 | platform | capture-in-read + opt-in + **verifier §4.1.1 audit** | score parse per §4.1.2; D6 checkbox; SSRF hardening audit | one read = verify + snapshot; Security-reviewed |
 | 7 | platform | badge UI | profile + listing strip | theme-token compliant |
@@ -320,12 +320,12 @@ S3 (later, own spec delta): eBay OAuth connect, Feedback API pull, standing-cons
 ## 10. Open questions
 
 1. **Tier + eligibility constants** — `ESTABLISHED_COMPLETED_ORDERS=5`, `TRUSTED_COMPLETED_ORDERS=20` (stripe-mode, zero unresolved disputes), `IMPORT_ELIGIBILITY_MIN_REVIEWS=3` (rev 2, A2 — product default adopted per Security's advisory). CEO confirms at sign-off; constants, not architecture.
-2. ~~`profile_url` in MCP exposure~~ **Answered (THI-861):** include — canonical, allowlist-validated at capture, re-derived/re-validated at emission (§4.5).
-3. ~~Snapshot retention~~ **Answered (THI-861):** K=10 confirmed; terminal rows swept at 180d (§4.9).
+2. ~~`profile_url` in MCP exposure~~ **Answered in review:** include — canonical, allowlist-validated at capture, re-derived/re-validated at emission (§4.5).
+3. ~~Snapshot retention~~ **Answered in review:** K=10 confirmed; terminal rows swept at 180d (§4.9).
 4. **Docs landing** — ADR/spec markdown rides S2 PR-1 (default) vs a standalone S1 docs-only PR.
 5. **Display copy for already-`established` sellers with imports** — badge shows, tier unchanged; exact wording is platform UX work.
 
-## Appendix — board decisions D1–D6 compliance map
+## Appendix — D1–D6 compliance map
 
 | Decision | Where |
 |---|---|
@@ -340,28 +340,28 @@ S3 (later, own spec delta): eBay OAuth connect, Feedback API pull, standing-cons
 
 ## Part II — S3 delta: eBay OAuth verified score (2026-12-14, amended rev — approved)
 
-> The approved delta verbatim (Security THI-4069 RC1–RC7 incorporated; THI-4089 APPROVE; THI-4090 sign-off). §-references below resolve within Part II; `S1 §…` references resolve within Part I. Binding input: THI-859 `s3-deletion-delta` (rev `c1dc0c10`), compliance map in §11.
+> The approved delta (technical content verbatim; program ids and governance choreography de-identified per the repo spec-landing policy — the review trail with ids lives in `docs/adr/0013-external-seller-reputation.md`). §-references below resolve within Part II; `S1 §…` references resolve within Part I. Binding input: the `s3-deletion-delta` deletion contract (rev `c1dc0c10`), compliance map in §11.
 
 ## 1. Problem
 
-The S1 spec defined the eBay lane as **official OAuth/API only** and deferred it to "S3, own spec delta" (S1 §9). The credential chain is now live (THI-864): eBay app registered, secrets provisioned, the Marketplace Account Deletion endpoint is in prod **with an active subscription** — eBay is already entitled to notify us about any eBay user's deletion. Today the purge seam honestly records `no_identity_linkage` because nothing links an eBay account to Thingery data. The moment S3 lands identity linkage, that stops being true — and the binding deletion delta (THI-859 `s3-deletion-delta`) makes linkage-without-purge a compliance violation, not a follow-up. This delta turns the OAuth lane into an implementable design: connect flow, feedback capture into the S1 snapshot model, standing-consent refresh within the S1 decay/kill-switch machinery, and the deletion contract incorporated as binding scope.
+The S1 spec defined the eBay lane as **official OAuth/API only** and deferred it to "S3, own spec delta" (S1 §9). The credential chain is now live (verified at provisioning): eBay app registered, secrets provisioned, the Marketplace Account Deletion endpoint is in prod **with an active subscription** — eBay is already entitled to notify us about any eBay user's deletion. Today the purge seam honestly records `no_identity_linkage` because nothing links an eBay account to Thingery data. The moment S3 lands identity linkage, that stops being true — and the binding deletion contract (`s3-deletion-delta`) makes linkage-without-purge a compliance violation, not a follow-up. This delta turns the OAuth lane into an implementable design: connect flow, feedback capture into the S1 snapshot model, standing-consent refresh within the S1 decay/kill-switch machinery, and the deletion contract incorporated as binding scope.
 
-## 2. Sequencing decision (explicit, resolves the THI-858 blocker)
+## 2. Sequencing decision (explicit, resolves the S2 sequencing blocker)
 
 **S3 brings the minimal schema itself.** S3's first PR chain lands the S1 §4.2 DDL verbatim (both tables, three indexes) plus the one additive column (Δ7), the `reputationConfig()` kill switch, the core identity routes, the sweeps, and the eBay-specific platform work. Alternatives rejected:
 
-- **Sequence S3 after S2** — THI-858 is blocked on THI-827 P3-3 (payload work) with no ETA, while the deletion-endpoint subscription is live **today**. Every day without linkage, a notified eBay user's purge is a recorded no-op with nothing to purge — acceptable only because nothing exists to purge; the credential chain being ready makes indefinite deferral pointless. Rejected.
+- **Sequence S3 after S2** — S2 is blocked on the seller-block payload work (P3-3) with no ETA, while the deletion-endpoint subscription is live **today**. Every day without linkage, a notified eBay user's purge is a recorded no-op with nothing to purge — acceptable only because nothing exists to purge; the credential chain being ready makes indefinite deferral pointless. Rejected.
 - **S3 invents a smaller "linkage-only" schema and lets S2 migrate it** — two schemas for one data model is drift by construction. S1 §4.2 was written for exactly this; landing it verbatim once is the simpler path. Rejected.
 - **S3 rides S2's PR chain in re-order** — same blocker as the first alternative, plus it would let the platform repo grow eBay OAuth surface with nowhere to persist verdicts. Rejected.
 
-**Consequence for S2 (THI-858, amend its plan):** S2's PR-1 (docs) and PR-2 (schema) are superseded — docs land as S3 PR-1 (§3), schema lands in the S3 chain. S2 starts at capture/payload/badge and consumes the existing tables with **zero migration delta**. THI-858 stays blocked on THI-827 for its own scope; nothing in this delta unblocks it.
+**Consequence for the S2 ticket (amend its plan):** S2's PR-1 (docs) and PR-2 (schema) are superseded — docs land as S3 PR-1 (§3), schema lands in the S3 chain. S2 starts at capture/payload/badge and consumes the existing tables with **zero migration delta**. S2 stays blocked on the payload work for its own scope; nothing in this delta unblocks it.
 
 ## 3. Where the spec lives (docs layout)
 
 - **Public repo**, one spec file: `docs/specs/external-seller-reputation.md` — the S1 rev 2 content **merged with this delta** (rev 3), with the rev 3 delta map (§0 here) at the top. One file, one review surface, no cross-file drift; Security reviews this delta standalone, then the merged file lands verbatim.
 - **Public repo**, one ADR: `docs/adr/0013-external-seller-reputation.md` — the S1 ADR content (originally drafted as "ADR 0011"; renumbered — 0011/0012 taken in the interim; the ADR records the renumber) **plus an "Amendment (S3, 2026-12-14)" section** naming the S3 decision and its rejected alternatives (§2, §4.1, §4.3 rejected lists).
-- **Landing (supersedes S1 OQ4):** the docs land as **S3 PR-1 (docs-only, public repo)** after both sign-offs, carrying the verdicts in the PR description. Commit author per the attribution policy: root issue THI-855 was created by Isaac Rallo → `Isaac Rallo <isaac.rallo@gmail.com>` as author, agent as committer.
-- Public repo only — no company-side material (adoption targets, KPI thresholds, ops coordinates) enters the spec file (THI-565 split rule).
+- **Landing (supersedes S1 OQ4):** the docs land as **S3 PR-1 (docs-only, public repo)** after both sign-offs, carrying the verdicts in the PR description. Commit author per the attribution policy: the root import-plan issue was created by Isaac Rallo → `Isaac Rallo <isaac.rallo@gmail.com>` as author, agent as committer.
+- Public repo only — no company-side material (adoption targets, KPI thresholds, ops coordinates) enters the spec file (the repo split rule).
 
 ## 4. Design
 
@@ -373,11 +373,11 @@ The S1 spec defined the eBay lane as **official OAuth/API only** and deferred it
 
 ### 4.1 OAuth connect flow (Δ1) — user-context authorization-code grant
 
-**Env (fail-closed, `apps/web/src/server/env.ts` zod posture, THI-4033 precedent):** the locked four are reused as-is, never renamed or re-meaned (binding delta §3). S3 adds exactly:
+**Env (fail-closed, `apps/web/src/server/env.ts` zod posture, the platform env precedent):** the locked four are reused as-is, never renamed or re-meaned (binding delta §3). S3 adds exactly:
 
-- `EBAY_OAUTH_REDIRECT_URI` — must equal `https://thingery.dev/api/ebay/oauth/callback` in prod (allowlisted at eBay per THI-864); validated at boot: scheme https, host exact-match against the deploy domain config; mismatch ⇒ loud boot error, feature disabled.
+- `EBAY_OAUTH_REDIRECT_URI` — must equal `https://thingery.dev/api/ebay/oauth/callback` in prod (allowlisted at eBay at credential provisioning); validated at boot: scheme https, host exact-match against the deploy domain config; mismatch ⇒ loud boot error, feature disabled.
 - `EBAY_RU_NAME` — eBay's Redirect-URL name (eBay's OAuth uses the RuName, not the raw URI, as the `redirect_uri` parameter value).
-- `EBAY_OAUTH_TOKEN_KEY` — base64 key for envelope encryption of stored tokens (§4.1.4). Absent ⇒ connect disabled **plus a loud boot log** (THI-4033 pattern; variable names only, never values).
+- `EBAY_OAUTH_TOKEN_KEY` — base64 key for envelope encryption of stored tokens (§4.1.4). Absent ⇒ connect disabled **plus a loud boot log** (same pattern; variable names only, never values).
 
 Any of the OAuth envs missing/invalid ⇒ the connect surface answers `503 not_armed` and no authorize redirect is ever produced. Absence never means enabled-with-empty.
 
@@ -400,7 +400,7 @@ Any of the OAuth envs missing/invalid ⇒ the connect surface answers `503 not_a
 
 ### 4.1.4 Token storage & encryption at rest
 
-- Envelope encryption: AES-256-GCM, key from `EBAY_OAUTH_TOKEN_KEY`, key lives only in the VPS `.env` / Paperclip Secrets (never in repo, logs, or compliance store). Each record: ciphertext + nonce + `created_at`; AAD binds `(seller_id, platform)` so a ciphertext cannot be replayed to another seller's context.
+- Envelope encryption: AES-256-GCM, key from `EBAY_OAUTH_TOKEN_KEY`, key lives only in the VPS `.env` / the platform secret store (never in repo, logs, or compliance store). Each record: ciphertext + nonce + `created_at`; AAD binds `(seller_id, platform)` so a ciphertext cannot be replayed to another seller's context.
 - Records keyed `(seller_id, platform='ebay')`; re-connect replaces the grant atomically (write-new-then-delete-old), so a crash leaves at most one orphaned ciphertext (swept by the platform retention sweep).
 - **Backup posture (binding delta §2.4 re-verified for the NEW store):** the token store is **excluded from nightly backups** entirely — it is secret material with no irreplaceable content (loss ⇒ sellers re-connect; purge erasure is therefore trivially total: delete the record and no restore path can resurrect it). This satisfies "a purged user cannot be resurrected by any restore path" for the new store by construction; the PR ships a test proving the backup job's exclusion list contains the store.
 - Purge (§4.5) deletes the seller's token record **first**, then the identity rows — grant erasure precedes data erasure.
@@ -453,9 +453,9 @@ If (1) cannot supply all mapped fields, (2) is used — no hybrid, no second liv
 - `reputationConfig()` (public `src/config.ts`, fail-closed `orderFlowConfig()` pattern) recognizes **`ebay`** as a valid `REPUTATION_PLATFORMS` value as of this delta — this delta **is** the D5 amendment that grows the platform registry for eBay (allowlist growth = the amendment mechanism; anything not named here stays dark by construction).
 - Default posture unchanged: `REPUTATION_DISPLAY` default **off**, allowlist default **empty** — self-hosters get dormant tables + zero behavior change until they opt in (S1 blast radius unchanged).
 - Semantics unchanged (R3): naming `ebay` in the allowlist, with display on, makes eBay identities **tier-eligible** (`verified_import` ceiling, floor ≥3 reviews) — the switch gates tier computation, not just display; pausing degrades tier to computed-without-imports, no import-status leakage.
-- **Dormancy until S2:** tier computation and `external_reputation[]` emission live in THI-827/THI-858's payload work, so on thingery.dev the `ebay` allowlist entry is **dormant until S2 lands** — S3 ships capture dark. This is the S1 "land dark" rollout pattern (S1 §8) applied to the eBay lane; it changes nothing about what S2 ships later.
+- **Dormancy until S2:** tier computation and `external_reputation[]` emission live in the S2 payload work, so on thingery.dev the `ebay` allowlist entry is **dormant until S2 lands** — S3 ships capture dark. This is the S1 "land dark" rollout pattern (S1 §8) applied to the eBay lane; it changes nothing about what S2 ships later.
 
-### 4.5 Deletion handling (Δ5) — binding incorporation of THI-859 `s3-deletion-delta`
+### 4.5 Deletion handling (Δ5) — binding incorporation of the `s3-deletion-delta` deletion contract
 
 The binding delta governs (precedence clause honored; nothing below amends it — this section implements it and pins the split across services). The seam stays `apps/web/src/features/ebay-compliance/server/purge.ts` (`purgeEbayUserData`); its body becomes real at S3. Because the platform app cannot touch the core DB, the hard delete of core-owned rows executes in **core** behind a dedicated route, and the platform seam drives it (§4.6.3). State machine per binding delta §5.1, extended with one **additive terminal disposition** (RC5; binding §4 permits additive compliance-schema change): `purge_started → {purge_completed | no_identity_linkage | purge_failed}`. `purge_completed` is recorded when the purge executed fully (zero-eBay-row invariant holds) — without it, every completed purge would be re-driven forever and binding §2.5 ("disposition columns always reflect the latest outcome") would be unmeetable for success. Disposition columns always reflect the latest outcome, redelivery-safe (compliance store keyed on `notification_id`, `received_count` upserts).
 
@@ -464,7 +464,7 @@ The binding delta governs (precedence clause honored; nothing below amends it �
 **4.5.2 What is hard-deleted (no flags, no tombstones, no anonymized shells):**
 1. the OAuth token record (first — grant erasure precedes data erasure, §4.1.4);
 2. **all** `seller_external_identities` rows of the resolved external identity (platform=`ebay`) **across every status** (`verified` | `revoked` | `unlinked`) — after a C3 transfer the `revoked` (A) and `verified` (B) rows share the same `external_user_id`/username, and deleting only the live row would strand the revoked row and its snapshots as the deleted user's data (RC4); snapshots cascade per row (S1 schema `ON DELETE CASCADE`);
-3. every eBay-imported item row of that seller (THI-594 provenance marker) and their photo files from the store volume (erasure-integrity pattern, THI-1582 §5b — deleted files cannot survive in any snapshot/restore);
+3. every eBay-imported item row of that seller (platform content-provenance marker) and their photo files from the store volume (erasure-integrity pattern, platform ops runbook §5b — deleted files cannot survive in any snapshot/restore);
 4. all `reputation_snapshots` of the identity (via cascade, listed here for test enumeration).
 
 **4.5.3 Retention carve-out — enumerated, legal basis named (binding delta §2.3: "a retention claim without a named legal basis is not a carve-out"):**
@@ -486,7 +486,7 @@ SELECT count(*) FROM seller_external_identities WHERE platform = 'ebay';
 -- must be 0 for any DROP/revert of the S3 schema or the purge route
 ```
 
-This query ships in the migration header comment, the platform runbook (`docs/deploy-web.md` §THI-4033 extension), and as a test fixture. The runbook gains a **restore-recovery step (RC1, normative): after any core restore from backup, run the reconciliation sweep (§4.5.4) to completion before eBay connect traffic resumes** — the sweep re-drives any purged data the restore resurrected; re-verify the §4.5.5 query = 0. Rollback of connect/refresh is env-removal (fail-closed, §4.1); the purge path itself **never** rolls back — it must remain live as long as the eBay deletion subscription exists, even if every other S3 feature is disabled.
+This query ships in the migration header comment, the platform runbook (the platform runbook's purge-seam extension), and as a test fixture. The runbook gains a **restore-recovery step (RC1, normative): after any core restore from backup, run the reconciliation sweep (§4.5.4) to completion before eBay connect traffic resumes** — the sweep re-drives any purged data the restore resurrected; re-verify the §4.5.5 query = 0. Rollback of connect/refresh is env-removal (fail-closed, §4.1); the purge path itself **never** rolls back — it must remain live as long as the eBay deletion subscription exists, even if every other S3 feature is disabled.
 
 ### 4.6 Core API surface (Δ8) — protected `src/routes.ts`
 
@@ -498,7 +498,7 @@ All routes session-authenticated (`sellerFromSession`), rate-limited per the not
 4. `GET /api/me/external-identities` — caller's own rows + latest snapshot summaries (platform settings UX).
 5. `POST /api/ebay-compliance/purge` — **not session-authenticated**: bearer `EBAY_COMPLIANCE_RELAY_TOKEN` (new env on **both** services; a new secret value — the locked four are not re-meaned; absent on core ⇒ 503, absent on platform ⇒ purges record `purge_failed` and the sweep retries — fail-closed in both directions). Body: the three deletion-payload identifiers + notification id. Executes §4.5.2–4.5.3 in core as **one transaction — resolution, all deletes, and the §4.5.3 overwrites together (RC4) — serialized against the identity routes (route-1/route-2 writers take the same lock; a concurrent connect/refresh either precedes or follows a purge, never interleaves)**; returns counters only. **Hardening pins (RC7):** relay token compared constant-time; token provisioned with ≥ 32 random bytes of entropy (provisioning note in the runbook); zod bounds on all three deletion-payload identifiers + notification id (type string, length caps). Rate-limit: tiny per-token limiter (redeliveries only) + `logSecurityEvent` per invocation (counters, never identifiers).
 6. `POST /api/ebay-compliance/seller-exists` — **RC6 mechanism**, same trust family as route 5 (not session-authenticated): bearer `EBAY_COMPLIANCE_RELAY_TOKEN`, fail-closed identical (absent on core ⇒ 503). Body `{seller_ids: string[]}` (zod: ≤ 100 ids, length caps). Response: which seller ids exist — booleans keyed by caller-supplied ids only, no other data; consumed **only** by the platform reconciliation sweep to erase token records of deleted sellers (§4.1.4, RC6). Shares route 5's tiny per-token limiter + counters-only `logSecurityEvent`.
-7. **No MCP change:** `src/tools.ts` untouched in S3 — `external_reputation[]` emission is THI-827/THI-858 scope (S1 §4.5 emission rules will read these tables unchanged).
+7. **No MCP change:** `src/tools.ts` untouched in S3 — `external_reputation[]` emission is S2 scope (S1 §4.5 emission rules will read these tables unchanged).
 
 **Public-repo sweeps (rides sweeps convention, `src/index.ts` boot + hourly pattern):** snapshot retention (K=10 per identity) + terminal-row 180-day sweep (R5) + grant-staleness sweep (identities whose latest snapshot is >90 days old need nothing core-side — decay is derived — but the sweep re-emits nothing; listed to fix expectations: **core sweeps are retention-only**; refresh scheduling is platform-side §4.3).
 
@@ -539,7 +539,7 @@ New residual risks, accepted with eyes open: platform service compromise could f
 ## 7. Migration plan (expand-contract) & rollout
 
 - **Expand only:** fresh tables + one additive column (idempotent), new envs, new routes, new platform feature. No rename, no contract step, nothing removed. Fresh and existing databases converge on apply; no data backfill (identity rows are born from connects, never migrated).
-- **Deploy order (runbook, DevOps agent authority THI-705):** ① docs PR (post-sign-off) → ② public chain: schema → config → routes (protected-path PRs state spec + Security verdict + CEO sign-off) → sweeps → ③ provision `EBAY_COMPLIANCE_RELAY_TOKEN` core-side → ④ platform: purge seam + reconciliation sweep → ⑤ platform: connect (OAuth envs verified) → ⑥ platform: pull/refresh sweep → ⑦ S2 (THI-858) later flips display. **Steps ④–⑤ are ordering-normative** (zero-eBay-row invariant, binding delta §5.3): the runbook's go/no-go check is the §4.5.5 query = 0 before connect ships.
+- **Deploy order (runbook, DevOps agent authority):** ① docs PR (post-sign-off) → ② public chain: schema → config → routes (protected-path PRs state spec + Security verdict + CEO sign-off) → sweeps → ③ provision `EBAY_COMPLIANCE_RELAY_TOKEN` core-side → ④ platform: purge seam + reconciliation sweep → ⑤ platform: connect (OAuth envs verified) → ⑥ platform: pull/refresh sweep → ⑦ S2 later flips display. **Steps ④–⑤ are ordering-normative** (zero-eBay-row invariant, binding delta §5.3): the runbook's go/no-go check is the §4.5.5 query = 0 before connect ships.
 - **Rollback levers:** connect/refresh ⇒ env removal (fail-closed 503, §4.1); display/tier (post-S2) ⇒ `REPUTATION_DISPLAY=off` / `ebay` out of allowlist; schema revert ⇒ only while the §4.5.5 query is 0; **purge path never rolls back** while the subscription exists.
 - **Restore recovery (RC1, runbook-normative):** after any core restore from backup, the reconciliation sweep (§4.5.4) runs to completion before eBay connect traffic resumes; zero-eBay-row invariant re-verified with the §4.5.5 query.
 - Blast radius: registry-listed self-hosters — dormant tables + default-off flag, zero behavior until opted in; npm consumers — additive schema file, no API change; live sessions — new routes only, no existing route touched; thingery.dev — capture dark until S2 (§4.4).
@@ -558,13 +558,13 @@ New residual risks, accepted with eyes open: platform service compromise could f
 | 8 | platform | Feedback pull + standing-consent refresh | pinned endpoint fixture (snapshot read), §4.2 mapping, §4.3 sweep/caps/grant-death, C4/C3 via core routes | Security reviews the pull path with PR 7's fixture; **mandatory checklist: RC1/RC4 race tests (refresh/connect vs purge)** |
 | 9 | platform | e2e round-trip | connect → snapshot → (mocked) decay → unlink → deletion notification → purge → counters; redelivery idempotency; grant-death pause | S3 acceptance |
 
-PRs 2–5 are each < ~300 lines; PRs 6–8 are each one purpose; none mixes repos. THI-859's implementation follows this table exactly.
+PRs 2–5 are each < ~300 lines; PRs 6–8 are each one purpose; none mixes repos. The S3 implementation ticket follows this table exactly.
 
 ## 9. Test plan (summary; per-PR specifics in the table)
 
 Core: schema idempotency (fresh + legacy apply); Δ7 column default; partial-unique races incl. concurrent C3 (one winner, typed `claim_conflict`); C2/C3/C4 transaction atomicity; unlink cascade + 180-day sweep; K=10 pruning; tier-gating unchanged tests from S1 §7 (they now acquire real ebay rows to exercise); `reputationConfig` fail-closed + `ebay` valid + loud-invalid; **purge route**: exact-match resolution order (userId → username → `external_ids.eias_token`), hard-delete enumeration (no tombstones survive any table), carve-out leaves only §4.5.3 classes with identifiers overwritten, redelivery idempotent, missing relay token ⇒ 503 fail-closed, counters-only responses; rollback invariant query returns 0 on fresh DB; **amendment tests:** purge deletes revoked+live rows of the resolved identity (C3 history in scope); ambiguous fallback key ⇒ `purge_failed` + ops alert, nothing deleted; concurrent connect/refresh vs purge race — serialization holds (RC4); completed purge records `purge_completed` and is not re-driven as failed (RC5); **core-restore recovery (RC1): restore pre-purge backup → sweep re-drive → zero ebay rows, §4.5.3 overwrites re-applied**; stale `pending_verification` re-driven (RC2); relay token compared constant-time, sub-32-byte-entropy provisioning rejected, identifier zod bounds enforced, `external_ids` polluted-key write rejected (RC7). Platform: env matrix fail-closed (each var absent ⇒ 503 + loud log); O2 validation order (bad host, reused/expired/foreign `state`, eBay error param); single-use state concurrency; token store: ciphertext-only at rest (no plaintext in file snapshots), AAD binding (ciphertext not replayable across sellers), backup-exclusion; pull: fixture-based mapping (§4.2 table), budget caps, 7-day jitter floor, token-refresh-on-demand, 3-failure pause ⇒ decay continues; **deletion e2e** per binding delta §5.2 (purge hard-deletes items+files+identity+snapshots+token; no-linkage path records disposition; verification failure never purges); **amendment tests (platform):** callback replayed under a foreign session ⇒ reject + `external_oauth_anomaly`, no persistence (RC3); C6 seller deletion → sweep existence probe → token record erased; probe failure ⇒ record kept and retried (RC6); restore-recovery sweep e2e (batched re-resolve-all, counters-only).
 
-## 10. Open questions — **CONFIRMED by CEO at THI-4070 (2026-12-14): all four confirmed, none reopen**
+## 10. Open questions — **CONFIRMED by the CEO at the amendment round (2026-12-14): all four confirmed, none reopen**
 
 Verdict: 7-day cadence ✅ · 120 pulls/hour ✅ · AES-256-GCM posture binding, mechanism substitutable by Security ✅ · REST-first endpoint pin with fixture test ✅ — the amendment round does not re-route these.
 
@@ -573,7 +573,7 @@ Verdict: 7-day cadence ✅ · 120 pulls/hour ✅ · AES-256-GCM posture binding,
 3. Endpoint pin: REST-first, Trading `GetUser` fallback (§4.2) — implementation fixture decides; scope string reviewed in PR 7/8.
 4. `member_since` for ebay: populate only if the pinned endpoint supplies it (§4.2) — expected NULL v1.
 
-## 11. Binding-inputs compliance map (THI-859 `s3-deletion-delta` §2/§5 → this delta)
+## 11. Binding-inputs compliance map (`s3-deletion-delta` §2/§5 → this delta)
 
 | Binding requirement | Where honored |
 |---|---|
@@ -594,7 +594,7 @@ Verdict: 7-day cadence ✅ · 120 pulls/hour ✅ · AES-256-GCM posture binding,
 
 ## 12. Amendment log
 
-**Round 1 (2026-12-14):** gate verdicts on the first rev — Security THI-4069 **REQUEST-CHANGES** (RC1–RC7, each with class/evidence/blast-radius/fix), CEO THI-4070 **amendments requested** (adopted RC1–RC7 as its list; §10 constants confirmed, none reopen; "no redesign" — fail-closed env posture, tokens-never-transit-core, single-use server-side state, purge-seam-before-connect ordering §7 ④→⑤, rollback invariant, unbacked token store all confirmed sound). This rev incorporates:
+**Round 1 (2026-12-14):** gate verdicts on the first rev — Security **REQUEST-CHANGES** (RC1–RC7, each with class/evidence/blast-radius/fix), CEO **amendments requested** (adopted RC1–RC7 as its list; §10 constants confirmed, none reopen; "no redesign" — fail-closed env posture, tokens-never-transit-core, single-use server-side state, purge-seam-before-connect ordering §7 ④→⑤, rollback invariant, unbacked token store all confirmed sound). This rev incorporates:
 
 | RC | Where amended |
 |---|---|
@@ -606,4 +606,4 @@ Verdict: 7-day cadence ✅ · 120 pulls/hour ✅ · AES-256-GCM posture binding,
 | RC6 C6 erases platform token record | §4.1.4 (mechanism: §4.6.6 existence probe), §4.6.6 (new route), §6 T8, §9 |
 | RC7 hardening pins | §4.6.1 (`external_ids` shape), §4.6.5 (constant-time / entropy / zod), §9, §8 checklist |
 
-Per THI-4070: RC1–RC4 are mandatory Security checklist items on PR reviews (PRs 4, 6, 7, 8 — §8 gate column updated). R6 constraints honored: no core event-shape change (O2(d) is a platform-side bounded counter), Vinted lane untouched, tier bounds untouched.
+Per the CEO amendment: RC1–RC4 are mandatory Security checklist items on PR reviews (PRs 4, 6, 7, 8 — §8 gate column updated). R6 constraints honored: no core event-shape change (O2(d) is a platform-side bounded counter), Vinted lane untouched, tier bounds untouched.

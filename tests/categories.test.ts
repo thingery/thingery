@@ -170,7 +170,7 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
 
   // --- expansion (D2) + closure (§5.6) -------------------------------------
 
-  it("categoryFilterNames: department expands to dept + children (dept first), leaf to itself, unknown passes through", async () => {
+  it("categoryFilterNames: slug expands to its full subtree (self first, then descendants by depth), leaf to itself, unknown matches nothing (THI-612 PR-2)", async () => {
     expect(await categoryFilterNames("thi734dept")).toEqual([
       "thi734dept",
       "clothing",
@@ -179,7 +179,9 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
     ]);
     expect(await categoryFilterNames("sneakers")).toEqual(["sneakers"]);
     expect(await categoryFilterNames("other")).toEqual(["other"]);
-    expect(await categoryFilterNames("thi734nope")).toEqual(["thi734nope"]);
+    // PR-2: unknown input returns [] (matches nothing) — the tool layer
+    // rejects it with typed unknown_category before the filter ever runs.
+    expect(await categoryFilterNames("thi734nope")).toEqual([]);
   });
 
   it("categoryClosureForItem: leaf → leaf+parent, department-assigned → itself, parentless → itself", async () => {

@@ -110,6 +110,29 @@ jobs:
           set -euo pipefail
           docker build --target runtime --tag thi2333-runtime-gate:ci .
           docker image inspect thi2333-runtime-gate:ci > /dev/null
+      # THI-3902: the runtime stage once shipped scripts/ without src/, so every
+      # documented operator script (deploy-vps.md §3.1 backfill:embeddings,
+      # §5.8 backfill:address-default, db:*, seed) died at import time with
+      # ERR_MODULE_NOT_FOUND for /app/src/db.js — image-inspect gates cannot see
+      # module-graph breakage. This smoke executes the documented dry-run forms
+      # inside the exact image built above. No DB service is spun up: with
+      # nothing listening on the container's default localhost:5432 both scripts
+      # must fail at the DB layer (ECONNREFUSED), which proves the tsx module
+      # graph resolved; any ERR_MODULE_NOT_FOUND in the output is this exact
+      # regression and fails the PR. Backfill-embeddings' credential gate exits 1
+      # with its own message — also a resolved module graph, also passes. Only
+      # literal strings below (repo CI-interpolation guard).
+      - name: Smoke operator scripts in the built runtime image (THI-3902)
+        run: |
+          set -euo pipefail
+          for entry in backfill:embeddings backfill:address-default; do
+            out=$(docker run --rm thi2333-runtime-gate:ci npm run "$entry" -- --dry-run 2>&1) || true
+            printf -- '--- %s ---\n%s\n' "$entry" "$out"
+            if printf '%s\n' "$out" | grep -q 'ERR_MODULE_NOT_FOUND'; then
+              echo "::error::runtime image cannot run operator scripts (broken module graph, THI-3902 regression)"
+              exit 1
+            fi
+          done
 
   # Workflow script-injection guard (THI-2220): GitHub Actions substitutes
   # expressions into run:/script: strings before the shell sees them, so any

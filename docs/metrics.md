@@ -117,6 +117,13 @@ The daily snapshot files store aggregate counts only (no identifiers).
 Retention of snapshots: manual/undefined — they are a handful of KB per day;
 clean up when stale.
 
+Durable tool-call rollups (THI-723, next section) join the daily snapshots as
+the durable record: per-day counts plus first/last timestamps keyed by
+pseudonymous seller UUID (or null) — the same fields the transient stdout
+lines already carry, nothing more — under `$THINGERY_METRICS_DIR/rollups/`,
+excluded from offsite backups like the snapshots. The posture is unchanged:
+**no user-level data off the VPS**.
+
 Availability-sync stores (THI-3122): `item_availability`, `shop_sync_state`,
 `sync_runs`, `availability_events` carry shop/item UUIDs, timestamps, tier
 numbers and HTTP/parse outcomes (counts, truncated fetch results) only —
@@ -168,6 +175,74 @@ ISO week (Mon 00:00 UTC, UTC-explicit), total + per-tool breakdown.
 - **`fixture_exclusion: disabled_db_unavailable`** in a snapshot means the DB
   was unreachable when it was generated: the organic headline then includes
   fixture calls — regenerate once the DB is back.
+
+## Durable tool-call rollups (THI-723)
+
+Raw `tool_call` / `tool_result` lines are transient: the Docker json-file log
+is per-container (every deploy recreate starts an empty one) and the journal
+vacuums. `scripts/metrics-rollup.sh` turns one UTC day of those lines — the
+union of the `docker compose logs` window and any pre-deploy **drain files**
+(`$THINGERY_METRICS_DIR/drains/pre-deploy-*.jsonl`, written by a deploy-time
+hook right before a container recreate, often the only surviving copy of the
+outgoing container's lines) — into a small durable JSONL file per day:
+
+    $THINGERY_METRICS_DIR/rollups/tool-calls-YYYY-MM-DD.jsonl
+
+with one line per (utc-day × type × tool × credential × sellerId-or-null):
+
+```json
+{"date":"2026-11-13","type":"tool_call","tool":"search_items","credential":"none","sellerId":null,"calls":22,"first_ts":"2026-11-13T00:19:31.120Z","last_ts":"2026-11-13T07:58:02.004Z"}
+```
+
+- `page_view` lines are **excluded** on purpose: the weekly set needs no
+  per-view events, and exclusion keeps the listing UUID out of the durable
+  record (privacy note above).
+- `tool_result` lines carry no credential field, so their rollups report
+  `"credential":null`.
+- `first_ts` / `last_ts` keep millisecond precision, so per-seller first-use
+  timestamps join exactly against grant/listing tables.
+- **Consumers must ignore unknown fields** — the format evolves additively
+  only.
+
+Every file ends with a **coverage trailer** — explicit state, no silent gaps:
+
+```json
+{"date":"2026-11-13","coverage":"full","sources":["logs","drain"],"generated_at":"2026-11-14T00:20:03Z"}
+```
+
+`coverage` is `full` only when the union of the sources' capture windows
+spans the entire UTC day: the log window runs from the running container's
+start to now, a drain covers from its own (filename) timestamp to the next
+drain's. Anything less — a deploy that skipped the drain hook, pruned drains,
+manual restarts — is `partial` and **must surface in weekly reports**.
+Replay mode has no capture metadata, so its proven span is the range of `ts`
+values present in the replayed file: `full` only when events sit on both day
+edges (00:00:00.000Z and 23:59:59.999Z).
+
+**Re-run safe (idempotent):** regenerating a day atomically replaces that
+day's file (write-temp + rename), and the input union is deduped by line
+equality (`sort -u`), so a line present in both a drain and live logs counts
+once. The flip side: re-running a day after its sources are gone rewrites
+the file from whatever still exists — which is exactly what the trailer then
+reports, so prune drains only after the rollup ran (the script prunes drains
+older than 48 h itself, after reading them).
+
+Modes (run on the metrics host from the compose stack directory; cron daily
+00:20 UTC per deploy-vps.md §6b, right after the 00:10 snapshot — that one
+cron line also does the drain prune):
+
+```bash
+scripts/metrics-rollup.sh                     # yesterday (UTC)
+scripts/metrics-rollup.sh --date 2026-11-13   # recompute a given UTC day
+scripts/metrics-rollup.sh --from-file FILE    # replay/test mode: no docker
+```
+
+`THINGERY_METRICS_DIR` (default `./metrics`) is the metrics root: rollups in
+`rollups/`, drains read from `drains/`; `COMPOSE_FILE` selects the compose
+file for the log read (default `docker-compose.prod.yml`). The weekly
+activation funnel (definitions below) consumes the rollup files for closed
+days plus the live-log tail for the current not-yet-rolled day; raw lines
+are no longer load-bearing for it.
 
 ## Definitions (the weekly report)
 

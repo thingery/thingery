@@ -28,6 +28,15 @@ COPY --from=build /app/dist ./dist
 # in docs/deploy-vps.md §3.1) runs in the shipped container via tsx, so
 # scripts/ ships and tsx is a runtime dependency, not dev-only.
 COPY scripts ./scripts
+# The operator scripts import the app's own modules (scripts/backfill-*.ts
+# -> ../src/db.js, ../src/embed.js, ...). tsx maps those .js specifiers back
+# to src/*.ts, so src/ must ship too: without it every documented
+# `npm run backfill:*` / db:* exec dies at import with ERR_MODULE_NOT_FOUND
+# for /app/src/db.js even though /app/dist/db.js exists (THI-3902 — dist/
+# cannot satisfy the specifier, the import path is literally ../src/db.js).
+# ~2 MB of TS source is the price of keeping the documented runbook forms
+# working verbatim; CI runs the dry-run smoke in ci.yml docker-runtime.
+COPY --from=build /app/src ./src
 # Build metadata baked in at deploy time (THI-68). The runtime image has no
 # .git, so these args are the only commit source. Defaults to "unknown" when
 # built without args (local builds) rather than guessing at runtime.

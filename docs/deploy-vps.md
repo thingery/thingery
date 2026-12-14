@@ -19,9 +19,9 @@ Total time: ~15 minutes.
 > falls through to the legacy `app` container and the website goes down
 > (2026-11-26 outages THI-1536 and its same-day recurrence, identical
 > signature, both triggered by a documented rotation step following this
-> plain form). The overlay file and its runbook live in the private platform
-> repo: `deploy/deploy-web.md` in `thingery/platform` (path reference only —
-> do not copy platform material here). Self-hosters without the platform web
+> plain form). The overlay file and its runbook are internal to the
+> thingery.dev deployment (company-private infrastructure; not reproduced
+> here). Self-hosters without the platform web
 > layer: the plain form in the fresh-install section below is correct for you.
 
 ## 1. VPS initialization
@@ -83,8 +83,8 @@ docker compose -f docker-compose.prod.yml exec -T db psql -U thingery -d thinger
 **Flagship VPS note:** the section above is the fresh self-host install. On
 thingery.dev the stack runs behind the platform web overlay — on that machine
 append `-f /opt/thingery-web/docker-compose.web.yml` to every command above
-(see the warning at the top; runbook: `deploy/deploy-web.md` in the private
-`thingery/platform` repo). The plain form here is only for installs without
+(see the warning at the top; the web-overlay runbook is internal ops
+documentation). The plain form here is only for installs without
 the platform web layer.
 
 Verify:
@@ -852,8 +852,8 @@ CONF
    `thingery-web-drift-check` cron (every 5 minutes on the VPS root crontab since
    THI-2302; formerly nightly-only at 04:17 UTC) is the standing watchdog for the same
    signature between deploys, and since THI-2305 its first-occurrence alerts and
-   recovery notices also POST to the ops alert webhook (runbook in the private
-   platform repo) instead of landing in the log only.
+   recovery notices also POST to the ops alert webhook (runbook: internal ops
+   documentation) instead of landing in the log only.
 
    **Build serialization semantics (THI-3067).** `flock -w 900` waits up to **15 minutes** for a
    concurrent build (a manual engine run or another deploy's build) to finish, then proceeds with
@@ -861,9 +861,9 @@ CONF
    fails visibly — nothing half-built, no lock left held; retry with a `workflow_dispatch` (or
    re-push). Deploys that don't build (everything except the `up -d --build` step) are never
    serialized — container lifecycle never queues behind the lock, keeping the blast radius at
-   build-step timing only. The same lock file is used by the platform repo's web build engine
-   (`/usr/local/bin/thingery-build-web.sh`, docs/deploy-web.md "Build serialization" in the
-   private repo), which also degrades to `/dev/null` with a warning if the file is missing.
+   build-step timing only. The same lock file is used by the thingery.dev web build engine
+   (`/usr/local/bin/thingery-build-web.sh`; see its "Build serialization" note in the
+   internal ops documentation), which also degrades to `/dev/null` with a warning if the file is missing.
    Rollback: revert the wrapper's lock lines (the `build_lock=` guard and the `flock -w 900`
    invocation) — the §5 restore path above is unchanged; the tmpfiles conf can stay (it only
    maintains an empty file). Verify serialization live: start a long build, fire a second deploy
@@ -1183,7 +1183,7 @@ payments and real Connect payouts. Flip only when ALL of the following hold:
    family rotates independently; never configure the two families with the
    same value — same-value misconfiguration turns connect-class deliveries
    into loud `400`s (desired fail-closed). The rehearsal step covering the
-   binding is `stripe-live-rehearsal.md` in thingery/platform. The v2
+   binding is in the internal payments rehearsal checklist. The v2
    endpoint verifies the same way against
    `STRIPE_EVENT_DESTINATION_SECRET` (+ `_PREVIOUS`) using the SDK's v2
    `parseEventNotification`; unset destination secret ⇒ the v2 endpoint
@@ -1213,7 +1213,7 @@ recipient accounts (THI-1681) when `stripe_balance.stripe_transfers` is active �
 without the respective registration, a seller who finishes onboarding never
 becomes payout-ready. Confirm one seller onboarding (flag flips in `sellers`)
 before declaring live mode operational; the test-mode rehearsal step with its
-evidence checklist is `stripe-live-rehearsal.md` in thingery/platform (THI-571).
+evidence checklist is in the internal payments rehearsal checklist (THI-571).
 
 **Payout verification (platform-covered fees, THI-2130; A1 settlement, THI-2479).** The platform covers
 the Stripe processing fee (ADR 0003 amendment 2): the seller transfer is the
@@ -1945,6 +1945,103 @@ delete (policy rule 4).
 existing snapshots stay. The script only reads containers/DB and writes under
 `metrics/`; it never mutates app or Caddy state.
 
+### 6b-1. Durable tool-call rollups + pre-deploy drain prune (THI-723)
+
+Docker logs are transient: every deploy recreates the app container and its
+log window dies with it, so the weekly per-seller funnel (docs/metrics.md
+"Durable tool-call rollups") reads rollups instead of raw logs.
+`scripts/metrics-rollup.sh` regenerates one UTC day's rollup idempotently
+(`metrics/rollups/tool-calls-YYYY-MM-DD.jsonl`, aggregate counts + first/last
+timestamps per (type × tool × credential × seller) — no more than the stdout
+lines already carry) from the union of
+
+- the running app container's `docker compose logs` window, and
+- `metrics/drains/pre-deploy-<UTC-timestamp>.jsonl` files written by an
+  optional drain hook in your deploy wrapper (§5.0) right before a
+  container recreate; fail-open — a drain failure never blocks a deploy
+  (hook install below).
+
+Every rollup ends with a coverage trailer (`"coverage":"full"|"partial"`,
+`"sources":["logs","drain"]`): `full` iff the sources' capture windows span
+the whole UTC day. `partial` days must surface in weekly reports — no silent
+gaps. The same run prunes `metrics/drains/` files older than 48 h (the hook
+has usually been consumed by two rollups by then).
+
+Install once from the repo checkout at `/opt/thingery` (the script runs in
+place, same posture as §6b; the script must be executable in the checkout —
+`chmod +x scripts/metrics-rollup.sh` if your checkout lost the mode):
+
+```bash
+sudo tee /etc/cron.d/thingery-metrics-rollup >/dev/null <<'CRON'
+# THI-723: durable daily tool-call rollup (00:20 UTC, after the 00:10
+# snapshot). Reads live app logs + pre-deploy drain files, writes
+# metrics/rollups/, and the same run prunes drains/ files older than 48 h.
+20 0 * * * deploy cd /opt/thingery && scripts/metrics-rollup.sh >> /var/log/thingery-metrics-rollup.log 2>&1
+CRON
+sudo chmod 644 /etc/cron.d/thingery-metrics-rollup
+sudo touch /var/log/thingery-metrics-rollup.log && sudo chown deploy:deploy /var/log/thingery-metrics-rollup.log
+```
+
+The cron's `cd /opt/thingery` makes `THINGERY_METRICS_DIR` (default `./metrics`)
+resolve to `/opt/thingery/metrics`; rollups land in `metrics/rollups/`, drains
+are read from and pruned in `metrics/drains/`. `jq` is required (§6b
+dependency).
+
+**Drain hook (optional, one-time):** without it rollups honestly stay
+`coverage:"partial"` / `"sources":["logs"]` across every deploy — the
+pre-recreate log window is unrecoverable. To capture it, add this fail-open
+snippet to the deploy wrapper (`/usr/local/bin/thingery-deploy.sh`, §5.0)
+immediately before the app-container recreate step (the first
+`$compose up -d` / `up -d --build` arm):
+
+```bash
+# THI-723 optional drain hook: capture the outgoing app container's log
+# window before the recreate kills it. Fail-open: a drain failure must
+# never block a deploy.
+drain_dir=/opt/thingery/metrics/drains
+mkdir -p "$drain_dir" 2>/dev/null || true
+$compose logs --no-log-prefix app \
+  > "$drain_dir/pre-deploy-$(date -u +%Y%m%dT%H%M%SZ).jsonl" 2>/dev/null \
+  || echo "thingery-deploy: metrics drain failed (fail-open, THI-723)" >&2
+```
+
+`$compose` is the wrapper's `docker compose …` invocation from §5.0. The
+filename timestamp must stay in the `YYYYMMDDTHHMMSSZ` UTC form — the
+rollup derives the drain's capture window from the name.
+
+**Verify:** run one day manually and check the trailer + reconciliation:
+
+```bash
+cd /opt/thingery && scripts/metrics-rollup.sh                 # yesterday (UTC)
+cat metrics/rollups/tool-calls-*.jsonl | tail -1 | jq .       # coverage trailer
+scripts/metrics-rollup.sh --date <day> && sha256sum <(head -n -1 metrics/rollups/tool-calls-<day>.jsonl)
+scripts/metrics-rollup.sh --date <day> && sha256sum <(head -n -1 metrics/rollups/tool-calls-<day>.jsonl)   # identical (idempotent overwrite)
+```
+
+The rerun hashes cover the body only — `head -n -1` drops the coverage
+trailer, whose `generated_at` field is the wall-clock write time and
+legitimately differs between runs (the old whole-file hash could never
+match). Everything else is byte-identical on rerun: the body buckets and
+the trailer's `coverage`/`sources`, written by atomic temp-file rename.
+
+- Per-tool totals must reconcile with the same day's stdout lines (same
+  source): count `tool_call`/`tool_result` objects in the surviving sources
+  and compare. The §6b daily snapshot is a *sanity* reference only — it
+  aggregates a shifted 24 h window from a different app-log source, so totals
+  match in pattern, not exactly.
+- After a real deploy, a `pre-deploy-*.jsonl` file appears under
+  `metrics/drains/`; the next 00:20 UTC run covers the pre-deploy hours and
+  the file is pruned after 48 h.
+- `coverage:"partial"` with `"sources":["logs"]` is the honest post-recreate
+  state when drains are missing (pre-recreate hours unrecoverable) — install
+  or fix the drain hook (snippet above), don't reprocess.
+
+**Rollback:** `sudo rm /etc/cron.d/thingery-metrics-rollup` — rollups stop and
+drains stop being pruned; existing rollup/drain files are inert data (the
+weekly routine falls back to `docker logs`). Remove the drain hook from the
+deploy wrapper separately if you want deploys to stop draining (they are
+fail-open and harmless on their own).
+
 ### 6b-2. Weekly MCP tool-call counter (KPI §11, THI-2043)
 
 `scripts/weekly-tool-calls.sh` counts MCP tool calls served per ISO week
@@ -2197,7 +2294,7 @@ method, path, status, and User-Agent as one JSON line.
   so the 200M cap is roughly a month of headroom), and the journal is capped by
   the installed drop-in
   `/etc/systemd/journald.conf.d/thingery.conf` (`SystemMaxUse=200M`; install
-  step in the platform deploy docs) — without it the default is ≤10% of the
+  step in the internal deploy documentation) — without it the default is ≤10% of the
   filesystem, stopping at 15% free. `journalctl --disk-usage` shows the total,
   `sudo journalctl --vacuum-size=500M`
   shrinks it on demand. Note journald applies rate limiting (~10k messages/30s);

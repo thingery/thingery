@@ -111,6 +111,15 @@ may change without a major version bump.
 
 ### Changed
 
+- **Category search filters match the whole subtree (THI-612 PR-2).** A
+  `category` filter on `search_items`/`search_wanted` now matches the slug
+  plus every descendant, so `fashion` reaches `sneakers` again after PR-1's
+  re-parenting (fashion → shoes → sneakers); leaf filters (`sneakers`) are
+  unchanged, aliases resolve as before, and unknown slugs still return the
+  same typed `unknown_category` error. `describe_category`'s category list
+  (every `listCategories` consumer) now reports parents' rolled-up
+  active-listing counts (own + subtree); leaves keep their own counts.
+
 - **Category tree moves to the approved shallow shape (THI-612 PR-1, ADR
   0012).** `sneakers` is now a child of `shoes` (the one sanctioned depth-3
   edge, `fashion → shoes → sneakers`) and `games` moved from `electronics`

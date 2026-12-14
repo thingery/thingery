@@ -19,7 +19,7 @@ Find what buyers are looking for: search the public wanted board's active posts 
   Free-text query, e.g. 'road bike 56cm'. Up to 400 characters.
 </ParamField>
 <ParamField body="category" type="string">
-  Category slug or department — a department matches itself plus its children; aliases resolve. See describe_category. Up to 40 characters.
+  Category slug — matches itself plus its entire subtree (a department reaches every leaf beneath it); aliases resolve. See describe_category. Up to 40 characters.
 </ParamField>
 <ParamField body="condition" type="string">
   One of `new`, `like_new`, `good`, `fair`, `poor`.

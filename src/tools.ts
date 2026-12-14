@@ -1110,7 +1110,7 @@ export function registerTools(
       inputSchema: {
         q: z.string().max(400).optional().describe("Free-text query, e.g. 'road bike 56cm'"),
         category: z.string().min(2).max(40).optional()
-          .describe("Category slug or department — a department matches itself plus its children; aliases resolve. See describe_category"),
+          .describe("Category slug — matches itself plus its entire subtree (a department reaches every leaf beneath it); aliases resolve. See describe_category"),
         condition: z.enum(CONDITIONS).optional(),
         currency: z.string().length(3).optional().describe("ISO 4217 code; omit for every currency"),
         budget_max_cents_gte: z.number().int().min(0).optional()
@@ -1333,7 +1333,7 @@ export function registerTools(
       inputSchema: {
         q: z.string().max(400).optional().describe("Free-text query, e.g. 'running shoes size 43'"),
         category: z.string().min(2).max(40).optional()
-          .describe("Category slug or department — a department matches itself plus its children; aliases (e.g. trainers) resolve. See describe_category"),
+          .describe("Category slug — matches itself plus its entire subtree (a department reaches every leaf beneath it); aliases (e.g. trainers) resolve. See describe_category"),
         condition: z.enum(CONDITIONS).optional(),
         conditions: z.array(z.enum(CONDITIONS)).min(1).max(CONDITIONS.length).optional()
           .describe("Match any of these conditions (values as for condition), e.g. [\"new\", \"like_new\"]. If condition is also set, it is added to this list."),

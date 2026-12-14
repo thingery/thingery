@@ -601,10 +601,11 @@ export async function searchWanted(
   };
 
   if (filters.category) {
-    // THI-734 (D2/D4): same resolve+expand as searchItems — alias → canonical,
-    // department → dept+children. Unknown input matches nothing (the MCP tool
-    // layer produces the typed unknown_category error; the /wanted board keeps
-    // today's empty-result behavior).
+    // THI-734 (D2/D4) + THI-612 PR-2: same resolve+subtree-expand as
+    // searchItems (via categoryFilterNames → getCategoryWithDescendants) —
+    // alias → canonical, slug → slug ∪ descendants. Unknown input matches
+    // nothing (the MCP tool layer produces the typed unknown_category error;
+    // the /wanted board keeps today's empty-result behavior).
     const resolved = await resolveCategory(filters.category);
     const names = resolved ? await categoryFilterNames(resolved.canonical) : [];
     where.push(`w.category = ANY(${add(names)}::text[])`);

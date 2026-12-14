@@ -31,7 +31,7 @@ Find used and second-hand items for sale: search the marketplace's active listin
   Free-text query, e.g. 'running shoes size 43'. Up to 400 characters.
 </ParamField>
 <ParamField body="category" type="string">
-  Category slug or department — a department matches itself plus its children; aliases (e.g. trainers) resolve. See describe_category. Up to 40 characters.
+  Category slug — matches itself plus its entire subtree (a department reaches every leaf beneath it); aliases (e.g. trainers) resolve. See describe_category. Up to 40 characters.
 </ParamField>
 <ParamField body="condition" type="string">
   One of `new`, `like_new`, `good`, `fair`, `poor`.

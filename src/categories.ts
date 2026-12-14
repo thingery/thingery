@@ -49,8 +49,9 @@ export async function categoryFilterNames(canonical: string): Promise<string[]> 
 
 /** THI-612 PR-1: full subtree of a canonical slug — the slug itself plus
  *  every descendant, deepest-last (ordered by depth, then name, so output is
- *  deterministic). WITH RECURSIVE walk; the registry stays ≤ 36 rows by
- *  design (spec §3.1), so the walk is bounded and cheap. The path guard
+ *  deterministic). WITH RECURSIVE walk; the registry stays small by design
+ *  (39 rows after THI-612 PR-3's leaf additions, spec §3.1 two-level bound),
+ *  so the walk is bounded and cheap. The path guard
  *  makes it cycle-proof even under a bad seed edit (a cycle would loop a
  *  plain recursive UNION forever). PR-2 wires search filters to this;
  *  nothing calls it on a hot path yet. Cached in-process like today's

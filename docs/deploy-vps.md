@@ -1992,9 +1992,15 @@ dependency).
 ```bash
 cd /opt/thingery && scripts/metrics-rollup.sh                 # yesterday (UTC)
 cat metrics/rollups/tool-calls-*.jsonl | tail -1 | jq .       # coverage trailer
-scripts/metrics-rollup.sh --date <day> && sha256sum metrics/rollups/tool-calls-<day>.jsonl
-scripts/metrics-rollup.sh --date <day> && sha256sum metrics/rollups/tool-calls-<day>.jsonl   # identical (idempotent overwrite)
+scripts/metrics-rollup.sh --date <day> && sha256sum <(head -n -1 metrics/rollups/tool-calls-<day>.jsonl)
+scripts/metrics-rollup.sh --date <day> && sha256sum <(head -n -1 metrics/rollups/tool-calls-<day>.jsonl)   # identical (idempotent overwrite)
 ```
+
+The rerun hashes cover the body only — `head -n -1` drops the coverage
+trailer, whose `generated_at` field is the wall-clock write time and
+legitimately differs between runs (the old whole-file hash could never
+match). Everything else is byte-identical on rerun: the body buckets and
+the trailer's `coverage`/`sources`, written by atomic temp-file rename.
 
 - Per-tool totals must reconcile with the same day's stdout lines (same
   source): count `tool_call`/`tool_result` objects in the surviving sources

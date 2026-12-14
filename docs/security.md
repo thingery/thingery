@@ -451,15 +451,27 @@ phishing concerns — threat-model them before building, not after.
   discovery** (2026-12-08, THI-3372/THI-3373): GitHub `review_requested` events for the
   reviewer arm are consumed by nothing — approvals fire only when a Security-side review
   task exists, so a PR can sit pending invisibly (observed on PRs #584/#585, 2026-12-08).
-  A standing sweep (every 4h UTC) lists open PRs with
-  `thingery-review-machine` in requested reviewers and zero submitted machine reviews,
-  dedupes on PR + head SHA — coverage is a LIVE Security review task OR a DONE task
+  A standing sweep (every ~2–4h UTC) lists open PRs with
+  `thingery-review-machine` in requested reviewers and no rule-v2-valid machine approval at
+  the live head (rev 2026-12-13, THI-3921 — was "zero submitted machine reviews": a single
+  stale approval used to suppress discovery forever and permanently strand an approved PR
+  after an update-merge push). An existing machine APPROVED review covers the PR only when
+  it is valid at the live head under the same rule the deploy gate enforces (S2: body pin ==
+  live head, AND S1: submitted_at >= earliest check-run started_at at that head; no check
+  runs at the head = unverifiable = uncovered; `review.commit_id` is never consulted —
+  GitHub repaints it onto the pushed head while keeping the original submitted_at,
+  THI-2309/THI-3057). A pin-stale or freshness-stale approval therefore re-enters the queue
+  and gets FRESH coverage (a new review, a new submitted_at) through the normal task-gated
+  chain; the gate itself is never relaxed. Dedupe on PR + head SHA — coverage is a LIVE
+  Security review task OR a DONE task
   pinning the same repo + PR + full head with a final verdict (a completed verdict at
   the current head IS coverage: fresh work opens only at a NEW head, which the
   moved-head rule already handles; amended 2026-12-11, THI-3673, after THI-3662's
-  completed platform#302 verdict was re-opened as duplicate THI-3671), opens one Security
-  review task per uncovered PR (bounded at 3 per pass), and never merges — discovery only;
-  verdicts stay task-gated. **Stale gate-run gotcha** (2026-12-11, THI-3678, observed
+  completed platform#302 verdict was re-opened as duplicate THI-3671; amended 2026-12-13,
+  THI-3921, after thingery PR #629 stranded approved-but-uncovered at head fcf5460c: the
+  heal sweep's detector gained the same S1 arm so both detectors mirror the gate), opens one
+  Security review task per uncovered PR (bounded at 3 per pass), and never merges —
+  discovery only; verdicts stay task-gated. **Stale gate-run gotcha** (2026-12-11, THI-3678, observed
   landing PR #610): when a review lands AFTER a PR's initial CI run, the gate-coverage run
   triggered by the pre-approval push stays FAILURE at the exact head (exit 3: no approval
   covered the head at run time) and keeps counting against branch protection until that

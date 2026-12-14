@@ -866,3 +866,38 @@ not pickup latency.
 
 **Observation.** A 48-hour discovery-latency observation (open → registered → task → approved)
 runs from 2026-12-10 on THI-3548; its report closes the follow-up.
+
+## Amendment 2026-12-13 — queue-sweep discovery keys on rule-v2 coverage, not review existence (THI-3921)
+
+**Context.** thingery PR #629 (2026-12-13) stranded permanently while reading APPROVED. Timeline:
+the queue sweep's machine approval landed at 17:18:48Z; an update-merge push moved the head to
+`fcf5460c` ~18:23Z; GitHub repainted the standing approval's `commit_id` onto the new head while
+preserving `submitted_at` (known repaint behavior, THI-2309/THI-3057). The gate refused coverage
+correctly (exact-head rule: a 17:18Z approval cannot cover checks that started 18:23Z), but the
+4-hour queue sweep skipped the PR because its discovery predicate — "zero submitted machine
+reviews" — treated any existing machine review as coverage; the heal sweep's repaint detector
+skipped it on the repainted `commit_id`; the author-side re-request stayed pending; executor-side
+dismissal is impossible outside the reviewer identity. No active routine could mint fresh
+coverage: the PR was unmergeable until abandoned (successor re-cut).
+
+**Decision.** Discovery predicates across the review-machine sweeps now mirror the deploy gate's
+validity rule (ADR 0009 rule v2, THI-2385) instead of review existence:
+
+- **Queue sweep (THI-3921 rev 11):** a PR with a pending machine review request is queue-pending
+  unless the latest machine APPROVED review is valid at the live head — S2 body pin == live head
+  AND S1 `submitted_at` >= earliest check-run `started_at` at that head (no runs = unverifiable =
+  uncovered, fail-closed). `review.commit_id` is never consulted (repaintable).
+- **Heal sweep D3 (rev 11):** the stale-machine-approval detector gains the S1 arm alongside the
+  S2 body-pin check, so the hourly detector and the queue sweep share one predicate.
+
+Effect: an approved-but-uncovered PR re-enters the normal task-gated chain and receives a FRESH
+decisional review (new review, new `submitted_at`, head-pinned via `review-submit.mjs`). The gate
+is untouched: no change to `dismiss_stale_reviews`, branch protection, THI-2385 exact-head
+semantics, or any gated module. A stale approval is repaired by minting new coverage, never by
+re-dating the old one. Rejected alternative: an event-driven "drift-guard" that posts a fresh
+review on every head change — rejected on the 2026-12-07 cost stand-down grounds (THI-3373) and
+because a push-triggered approval would race CI starts (the fresh `submitted_at` must still
+postdate the head's check runs; cadence sweeps handle this naturally by operating after checks
+exist). Residual: discovery latency stays cadence-bound (~2–4h); first check-run timing at a
+just-pushed head can briefly read S1-uncovered — harmless over-detection, one extra review task
+per stranding, deduped per head.

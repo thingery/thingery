@@ -33,18 +33,18 @@ export async function resolveCategory(raw: string): Promise<ResolvedCategory | n
   return hit ? { canonical: hit.name, viaAlias: hit.name !== name } : null;
 }
 
-/** Filter names for a canonical slug (D2): a department expands to itself +
- *  direct children — one level, no recursion (the two-level invariant makes
- *  it unnecessary). A leaf (or 'other') filters itself. Unknown input returns
- *  [input] unchanged so callers that pre-validated keep working; callers that
- *  must reject unknown input do so with resolveCategory first. */
+/** Filter names for a canonical slug (D2, THI-612 PR-2): the slug expands to
+ *  its full subtree — itself plus every descendant, depth-independent (the
+ *  sanctioned depth-3 edge fashion → shoes → sneakers must stay reachable
+ *  from 'fashion'; a one-level expansion silently dropped it). A leaf (or
+ *  'other') filters exactly itself. Unknown input returns [] (matches
+ *  nothing); callers that must reject unknown input do so with
+ *  resolveCategory first — both call sites (searchItems/searchWanted) do.
+ *  Delegates to getCategoryWithDescendants so filter matching and every
+ *  other subtree consumer share one walk (and one cycle guard). */
 export async function categoryFilterNames(canonical: string): Promise<string[]> {
-  const { rows } = await pool.query<{ name: string }>(
-    `SELECT name FROM categories WHERE name = $1 OR parent = $1
-     ORDER BY (name = $1) DESC, name`,
-    [canonical],
-  );
-  return rows.length > 0 ? rows.map((r) => r.name) : [canonical];
+  const rows = await getCategoryWithDescendants(canonical);
+  return rows.map((r) => r.name);
 }
 
 /** THI-612 PR-1: full subtree of a canonical slug — the slug itself plus
@@ -126,7 +126,7 @@ export function describeCategoryNote(input: {
     "(types, required, enums). Listings may also carry undeclared keys: they pass through " +
     "unvalidated, and search_items attribute filters match any key, declared or not." +
     (input.hasChildren
-      ? " This category is a department: it is a valid category in its own right (leaf unspecified), and searching it also matches its children listed above."
+      ? " This category is a department: it is a valid category in its own right (leaf unspecified), and searching it also matches its entire subtree (every descendant, not just the children listed above)."
       : "") +
     (input.hasUndeclared
       ? " undeclared_in_use lists undeclared keys observed on active listings (item and " +

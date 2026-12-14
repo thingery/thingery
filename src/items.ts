@@ -463,10 +463,28 @@ export function visibleInFeeds(item: Pick<ItemRow, "status" | "photo_required" |
 }
 
 export async function listCategories(): Promise<Array<Pick<CategoryRow, "name" | "description" | "parent"> & { listing_count: number }>> {
+  // THI-612 PR-2: parents report the rolled-up active-listing count of their
+  // whole subtree (own + every descendant, depth-independent — a fashion item
+  // assigned to the department itself, its shoes children, or the depth-3
+  // sneakers grandchild all count once); leaves report their own count. The
+  // recursive edges CTE is the ancestor→descendant closure of the registry
+  // (each category is its own ancestor, so the plain LEFT JOIN below counts
+  // every item exactly once). Same path guard as getCategoryWithDescendants:
+  // cycle-proof under a bad seed edit. Ordering rule unchanged
+  // (count DESC, name ASC) so consumers see a stable list.
   const { rows } = await pool.query(
-    `SELECT c.name, c.description, c.parent, COUNT(i.id)::int AS listing_count
+    `WITH RECURSIVE edges AS (
+       SELECT name AS ancestor, name AS descendant, ARRAY[name] AS path
+       FROM categories
+       UNION ALL
+       SELECT e.ancestor, c.name, e.path || c.name
+       FROM categories c JOIN edges e ON c.parent = e.descendant
+       WHERE NOT c.name = ANY(e.path)
+     )
+     SELECT c.name, c.description, c.parent, COUNT(i.id)::int AS listing_count
      FROM categories c
-     LEFT JOIN items i ON i.category = c.name AND i.status = 'active' AND ${FEED_VISIBLE}
+     LEFT JOIN edges e ON e.ancestor = c.name
+     LEFT JOIN items i ON i.category = e.descendant AND i.status = 'active' AND ${FEED_VISIBLE}
        AND ${availabilityVisibleSql()}
      GROUP BY c.name, c.description, c.parent
      ORDER BY listing_count DESC, c.name ASC`,
@@ -541,11 +559,12 @@ export async function searchItems(filters: SearchFilters): Promise<Array<ItemRow
   };
 
   if (filters.category) {
-    // THI-734 (D2/D4): resolve aliases, expand a department to dept+children.
-    // Unknown input resolves to an empty name set (matches nothing) — the MCP
-    // tool layer rejects unknown categories with the typed unknown_category
-    // error before reaching here, so web surfaces keep today's empty-result
-    // behavior instead of a 500.
+    // THI-734 (D2/D4) + THI-612 PR-2: resolve aliases, then match the whole
+    // subtree (slug ∪ descendants, via getCategoryWithDescendants inside
+    // categoryFilterNames). Unknown input resolves to an empty name set
+    // (matches nothing) — the MCP tool layer rejects unknown categories with
+    // the typed unknown_category error before reaching here, so web surfaces
+    // keep today's empty-result behavior instead of a 500.
     const resolved = await resolveCategory(filters.category);
     const names = resolved ? await categoryFilterNames(resolved.canonical) : [];
     where.push(`i.category = ANY(${add(names)}::text[])`);

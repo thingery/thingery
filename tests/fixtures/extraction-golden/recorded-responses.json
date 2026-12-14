@@ -9,7 +9,11 @@
     "vinyl\u2192music, stroller\u2192baby) to exercise alias resolution in the harness;",
     "ga-1 deliberately uses the model raw free-text enum form (\"Nintendo Switch\")",
     "to exercise enum canonicalization (THI-1183: the pipeline must emit the",
-    "registry-canonical token nintendo_switch)."
+    "registry-canonical token nintendo_switch).",
+    "",
+    "THI-612 PR-3 (2026-12): recorded stubs refreshed to the PR-3 registry —",
+    "accessory_type/kind/pet_type/bike_type replace the retired 'type' key,",
+    "sh-2 drops department 'kids', kc-1 maps 104 to the 2y age band."
   ],
   "sn-1": {
     "title": "Nike Air Max 90 white, EU 43",
@@ -82,8 +86,7 @@
     "condition": "good",
     "brand": null,
     "attributes": {
-      "size_eu": 28,
-      "department": "kids"
+      "size_eu": 28
     },
     "shipping_tier_hint": "parcel",
     "confidence": {
@@ -91,8 +94,7 @@
       "condition": 0.7,
       "title": 0.8,
       "attributes": {
-        "size_eu": 0.9,
-        "department": 0.9
+        "size_eu": 0.9
       }
     },
     "open_questions": []
@@ -195,7 +197,7 @@
     "condition": "good",
     "brand": "Seiko",
     "attributes": {
-      "type": "watch",
+      "accessory_type": "watch",
       "department": "men"
     },
     "shipping_tier_hint": "parcel",
@@ -204,7 +206,7 @@
       "condition": 0.8,
       "title": 0.9,
       "attributes": {
-        "type": 0.95,
+        "accessory_type": 0.95,
         "department": 0.9
       }
     },
@@ -216,7 +218,7 @@
     "condition": "new",
     "brand": null,
     "attributes": {
-      "type": "scarf"
+      "accessory_type": "scarf"
     },
     "shipping_tier_hint": "parcel",
     "confidence": {
@@ -224,7 +226,7 @@
       "condition": 0.9,
       "title": 0.85,
       "attributes": {
-        "type": 0.95
+        "accessory_type": 0.9
       }
     },
     "open_questions": []
@@ -235,7 +237,7 @@
     "condition": "new",
     "brand": "Nivea",
     "attributes": {
-      "type": "skincare"
+      "kind": "skincare"
     },
     "shipping_tier_hint": "parcel",
     "confidence": {
@@ -243,7 +245,7 @@
       "condition": 0.95,
       "title": 0.9,
       "attributes": {
-        "type": 0.9
+        "kind": 0.9
       }
     },
     "open_questions": []
@@ -254,7 +256,7 @@
     "condition": "like_new",
     "brand": null,
     "attributes": {
-      "type": "makeup"
+      "kind": "makeup"
     },
     "shipping_tier_hint": "parcel",
     "confidence": {
@@ -262,7 +264,7 @@
       "condition": 0.8,
       "title": 0.8,
       "attributes": {
-        "type": 0.9
+        "kind": 0.9
       }
     },
     "open_questions": []
@@ -311,7 +313,7 @@
     "condition": "good",
     "brand": null,
     "attributes": {
-      "size": "104",
+      "size": "2y",
       "color": "blue"
     },
     "shipping_tier_hint": "parcel",
@@ -612,7 +614,7 @@
     "condition": "like_new",
     "brand": null,
     "attributes": {
-      "type": "dog"
+      "pet_type": "dog"
     },
     "shipping_tier_hint": "bulky",
     "confidence": {
@@ -620,7 +622,7 @@
       "condition": 0.8,
       "title": 0.85,
       "attributes": {
-        "type": 0.9
+        "pet_type": 0.9
       }
     },
     "open_questions": []
@@ -631,7 +633,7 @@
     "condition": "good",
     "brand": null,
     "attributes": {
-      "type": "aquarium"
+      "pet_type": "aquarium"
     },
     "shipping_tier_hint": "bulky",
     "confidence": {
@@ -639,7 +641,7 @@
       "condition": 0.8,
       "title": 0.85,
       "attributes": {
-        "type": 0.95
+        "pet_type": 0.9
       }
     },
     "open_questions": []
@@ -846,7 +848,7 @@
     "condition": "good",
     "brand": null,
     "attributes": {
-      "type": "road",
+      "bike_type": "road",
       "frame_size": "56cm",
       "wheel_size_inches": 28
     },
@@ -856,7 +858,7 @@
       "condition": 0.8,
       "title": 0.9,
       "attributes": {
-        "type": 0.9,
+        "bike_type": 0.9,
         "frame_size": 0.9,
         "wheel_size_inches": 0.95
       }
@@ -869,7 +871,7 @@
     "condition": "good",
     "brand": null,
     "attributes": {
-      "type": "ebike",
+      "bike_type": "ebike",
       "wheel_size_inches": 26
     },
     "shipping_tier_hint": "bulky",
@@ -878,7 +880,7 @@
       "condition": 0.8,
       "title": 0.85,
       "attributes": {
-        "type": 0.9,
+        "bike_type": 0.9,
         "wheel_size_inches": 0.9
       }
     },

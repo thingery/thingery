@@ -265,14 +265,36 @@ END $$;
 -- the VALUES block untouched for review. Aliases per §5.3: sneakers←trainers;
 -- baby←stroller, pram; accessories←jewelry; phones←smartphone;
 -- computers←laptop; music←vinyl, records.
+--
+-- THI-612 PR-3 (ADR 0012, board-accepted 2026-12-14; GH #218): the editorial
+-- tree grows to 39 rows — new leaves baby-gear (kids), appliances, furniture,
+-- garden-diy (home) and outdoor (sports) — and the content converges to the
+-- accepted two-level shape: the department facet narrows to women|men|unisex
+-- and lives ONLY on the fashion leaves (the fashion department row becomes a
+-- pure container with no definitions; the 'kids' value is retired everywhere
+-- — the kids subtree IS the department); clothing.size becomes a closed enum
+-- (letter sizes + EU numerics 34-60 even steps + One Size) and
+-- kids-clothing.size an age enum; bags/accessories/beauty/bikes/pets/
+-- instruments/board-games gain their facet definitions (music.format keeps
+-- 'instrument' — accepted for legacy rows, steered to hobbies/instruments).
+-- Documented behavior changes (spec §5.6, release-noted in PR 3): the
+-- department facet no longer accepts 'kids'; clothing no longer accepts
+-- free-text sizes; accessories/bikes/pets retire their legacy 'type' key in
+-- favor of <leaf>_type (stored values keep searching; new undeclared keys
+-- pass through unvalidated). Converging seed semantics unchanged (DO UPDATE,
+-- re-run safe, departments before leaves for the per-row FK checks).
 INSERT INTO categories (name, description, attribute_definitions, parent, aliases)
 SELECT s.name, s.description, s.attribute_definitions::jsonb, s.parent::text, s.aliases::text[]
 FROM (
   VALUES
   -- Departments (parent NULL — assignable in their own right; 'other' is the
   -- parentless, childless fallback leaf-dept).
+  -- THI-612 PR-3: the department row is a pure container — its own facet moved
+  -- down to the fashion leaves (declared on each leaf; duplication deliberate,
+  -- one validation source per item category). Still assignable (leaf
+  -- unspecified); department keys on such items pass through unvalidated.
   ('fashion', 'Clothing, footwear, bags, accessories, beauty (leaf unspecified)',
-   '[{"key":"department","type":"string","enum":["women","men","unisex","kids"],"description":"who the item is for"}]',
+   '[]',
    NULL::text, '{}'::text[]),
   ('kids', 'Baby and kids: gear, clothing, toys (leaf unspecified)', '[]',
    NULL::text, '{}'::text[]),
@@ -294,17 +316,17 @@ FROM (
   ('other', 'Everything else (fallback)', '[]',
    NULL::text, '{}'::text[]),
   -- fashion leaves
-  ('clothing', 'Clothes; sizes: size_letter or free-text size',
-   '[{"key":"size","type":"string","required":true,"description":"e.g. M, 42, One Size"},
-     {"key":"size_letter","type":"string","enum":["XS","S","M","L","XL","XXL"],"description":"letter size; use with or instead of free-text size"},
+  ('clothing', 'Clothes; sizes: letter or EU numeric (34-60), or One Size',
+   '[{"key":"size","type":"string","required":true,"enum":["XXS","XS","S","M","L","XL","2XL","3XL","4XL","5XL","One Size","34","36","38","40","42","44","46","48","50","52","54","56","58","60"],"description":"letter size, EU numeric size (even steps 34-60), or One Size"},
+     {"key":"size_letter","type":"string","enum":["XS","S","M","L","XL","XXL"],"description":"letter size; use with or instead of size"},
      {"key":"material","type":"string"},
      {"key":"color","type":"string"},
-     {"key":"department","type":"string","enum":["women","men","unisex","kids"],"description":"who the item is for"}]',
+     {"key":"department","type":"string","enum":["women","men","unisex"],"description":"who the item is for"}]',
    'fashion', '{}'::text[]),
   ('shoes', 'Non-sneaker footwear',
    '[{"key":"size_eu","type":"number","required":true,"description":"EU shoe size"},
      {"key":"material","type":"string"},
-     {"key":"department","type":"string","enum":["women","men","unisex","kids"],"description":"who the item is for"}]',
+     {"key":"department","type":"string","enum":["women","men","unisex"],"description":"who the item is for"}]',
    'fashion', '{}'::text[]),
   -- (THI-612 PR-1: was a fashion child; description stays byte-identical —
   -- filtering shoes matches sneakers once PR-2 wires subtree expansion)
@@ -312,26 +334,34 @@ FROM (
    '[{"key":"size_eu","type":"number","required":true,"description":"EU shoe size, e.g. 43"},
      {"key":"colorway","type":"string","description":"e.g. white/grey"},
      {"key":"has_original_box","type":"boolean"},
-     {"key":"department","type":"string","enum":["women","men","unisex","kids"],"description":"who the item is for"}]',
+     {"key":"department","type":"string","enum":["women","men","unisex"],"description":"who the item is for"}]',
    'shoes', '{"trainers"}'::text[]),
   ('bags', 'Handbags, backpacks, luggage',
-   '[{"key":"material","type":"string"},
+   '[{"key":"bag_type","type":"string","enum":["tote","shoulder","backpack","crossbody","clutch","luggage","other"]},
+     {"key":"material","type":"string"},
      {"key":"color","type":"string"},
-     {"key":"department","type":"string","enum":["women","men","unisex","kids"],"description":"who the item is for"}]',
+     {"key":"department","type":"string","enum":["women","men","unisex"],"description":"who the item is for"}]',
    'fashion', '{}'::text[]),
   ('accessories', 'Jewellery, watches, belts, sunglasses, scarves',
-   '[{"key":"type","type":"string","enum":["jewellery","watch","belt","sunglasses","scarf","other"]},
-     {"key":"department","type":"string","enum":["women","men","unisex","kids"],"description":"who the item is for"}]',
+   '[{"key":"accessory_type","type":"string","enum":["watch","jewellery","belt","scarf","hat","sunglasses","wallet","other"]},
+     {"key":"material","type":"string"},
+     {"key":"color","type":"string"},
+     {"key":"department","type":"string","enum":["women","men","unisex"],"description":"who the item is for"}]',
    'fashion', '{"jewelry"}'::text[]),
   ('beauty', 'Makeup, skincare, fragrance',
-   '[{"key":"type","type":"string","enum":["makeup","skincare","fragrance","haircare","other"]}]',
+   '[{"key":"kind","type":"string","enum":["makeup","skincare","fragrance","haircare","other"]},
+     {"key":"volume_ml","type":"number","description":"content volume in ml"},
+     {"key":"department","type":"string","enum":["women","men","unisex"],"description":"who the item is for"}]',
    'fashion', '{}'::text[]),
   -- kids leaves
   ('baby', 'Pushchairs, car seats, nursery',
    '[{"key":"type","type":"string","enum":["pushchair","car_seat","nursery","other"]}]',
    'kids', '{"stroller","pram"}'::text[]),
-  ('kids-clothing', 'Children''s clothing; size in years or height (e.g. 6Y, 104)',
-   '[{"key":"size","type":"string","required":true,"description":"age or height size, e.g. 6Y, 104"},
+  ('baby-gear', 'Baby travel and nursery gear: carriers, highchairs, monitors',
+   '[{"key":"gear_type","type":"string","enum":["pushchair","car_seat","baby_carrier","nursery","feeding","other"]}]',
+   'kids', '{}'::text[]),
+  ('kids-clothing', 'Children''s clothing; sizes by age (0-3m to 16y)',
+   '[{"key":"size","type":"string","required":true,"enum":["0-3m","3-6m","6-9m","9-12m","12-18m","18-24m","2y","3y","4y","5y","6y","7y","8y","9y","10y","11y","12y","13y","14y","15y","16y","One Size"],"description":"age size, e.g. 6y, or One Size"},
      {"key":"color","type":"string"}]',
    'kids', '{}'::text[]),
   ('toys', 'Toys and playthings (tabletop games → board-games)',
@@ -416,11 +446,21 @@ FROM (
      {"key":"load_kg","type":"number","description":"tripod max load"}]',
    'electronics', '{"tripod","speedlight","camera-bag"}'::text[]),
   -- home leaves
+  ('appliances', 'Household appliances: kitchen, laundry, climate',
+   '[{"key":"appliance_type","type":"string","enum":["kitchen","laundry","climate","cleaning","small","other"]}]',
+   'home', '{}'::text[]),
+  ('furniture', 'Furniture: chairs, tables, sofas, storage',
+   '[{"key":"material","type":"string"},
+     {"key":"color","type":"string"}]',
+   'home', '{}'::text[]),
+  ('garden-diy', 'Garden and DIY: tools, furniture, equipment',
+   '[{"key":"tool_type","type":"string","enum":["power","hand","garden","other"]}]',
+   'home', '{}'::text[]),
   ('tools', 'DIY, power tools, garden',
    '[{"key":"type","type":"string","enum":["power","hand","garden","other"]}]',
    'home', '{}'::text[]),
   ('pets', 'Pet supplies: beds, carriers, aquariums',
-   '[{"key":"type","type":"string","enum":["dog","cat","bird","small_animal","aquarium","other"]}]',
+   '[{"key":"pet_type","type":"string","enum":["dog","cat","bird","small_animal","aquarium","other"]}]',
    'home', '{}'::text[]),
   -- media leaves
   ('books', 'Books and magazines',
@@ -429,7 +469,7 @@ FROM (
      {"key":"language","type":"string"}]',
    'media', '{}'::text[]),
   ('music', 'Recorded music: vinyl, CDs, cassettes (instruments → hobbies)',
-   '[{"key":"format","type":"string","enum":["vinyl","cd","cassette","instrument","other"]},
+   '[{"key":"format","type":"string","enum":["vinyl","cd","cassette","instrument","other"],"description":"''instrument'' is accepted for legacy rows but deprecated — list physical instruments under hobbies/instruments"},
      {"key":"artist","type":"string"}]',
    'media', '{"vinyl","records"}'::text[]),
   -- hobbies leaves
@@ -438,16 +478,22 @@ FROM (
    'hobbies', '{}'::text[]),
   ('board-games', 'Tabletop and board games',
    '[{"key":"players","type":"string","description":"e.g. 2-4"},
-     {"key":"language","type":"string"}]',
+     {"key":"language","type":"string"},
+     {"key":"age_range","type":"string","description":"e.g. 6+, 12+"}]',
    'hobbies', '{}'::text[]),
   ('instruments', 'Musical instruments and gear',
-   '[{"key":"instrument","type":"string","required":true}]',
+   '[{"key":"instrument","type":"string","required":true,"description":"the specific instrument, e.g. Fender Stratocaster"},
+     {"key":"family","type":"string","enum":["guitar","bass","drums","keys","strings","wind","brass","other"],"description":"instrument family"}]',
    'hobbies', '{}'::text[]),
   -- sports leaves
   ('bikes', 'Bicycles: road, MTB, city, e-bikes',
-   '[{"key":"type","type":"string","enum":["road","mtb","city","bmx","ebike","kids","other"]},
+   '[{"key":"bike_type","type":"string","enum":["road","mtb","city","bmx","ebike","kids","other"]},
      {"key":"frame_size","type":"string"},
      {"key":"wheel_size_inches","type":"number"}]',
+   'sports', '{}'::text[]),
+  ('outdoor', 'Outdoor and adventure gear: camping, hiking, ski, watersports',
+   '[{"key":"activity","type":"string","enum":["camping","hiking","ski","watersport","climbing","cycling","other"]},
+     {"key":"material","type":"string"}]',
    'sports', '{}'::text[])
 ) AS s(name, description, attribute_definitions, parent, aliases)
 ON CONFLICT (name) DO UPDATE SET
@@ -456,18 +502,10 @@ ON CONFLICT (name) DO UPDATE SET
   parent                = EXCLUDED.parent,
   aliases               = EXCLUDED.aliases;
 
--- THI-612 PR-1 (spec §4 step 1): the four new departments, verbatim from the
--- spec, DO NOTHING so this statement can never clobber the converged rows
--- above (which already carry these four departments with the richer THI-734
--- descriptions/facets; PR-3 restructures the seed clause wholesale). Pure
--- safety net today; becomes load-bearing only if the main seed above is ever
--- absent or trimmed.
-INSERT INTO categories (name, description, attribute_definitions, parent) VALUES
-  ('fashion', 'Clothing, footwear, bags, accessories, beauty', '[]', NULL),
-  ('kids', 'Kids clothing, baby gear, toys', '[]', NULL),
-  ('media', 'Books, music, video games', '[]', NULL),
-  ('hobbies', 'Collectibles, instruments, board games', '[]', NULL)
-ON CONFLICT (name) DO NOTHING;
+-- (THI-612 PR-1's DO NOTHING four-department safety net retired in PR-3: the
+-- converging seed above is the single authority for department rows — the two
+-- blocks had already drifted in descriptions, and DO UPDATE convergence makes
+-- the net unreachable.)
 
 -- Approximate nearest neighbour index; safe to create before rows exist
 CREATE INDEX IF NOT EXISTS items_embedding_idx

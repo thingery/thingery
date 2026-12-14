@@ -74,6 +74,11 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
         ('thg_734_a', 'cat-a', 'cat-a@t.dev'),
         ('thg_734_b', 'cat-b', 'cat-b@t.dev')`,
     );
+    // Age the sellers out of the new-account write ramp (GH #212): the seeded
+    // feed items plus this file's create_listing calls were brushing the
+    // 10 creates/day new-seller cap by the alias tests (THI-612 PR-3 added
+    // five successful creates). Ramp is a pure function of created_at.
+    await client.query(`UPDATE sellers SET created_at = now() - interval '8 days'`);
     // Test tree (PR 1 ships plumbing only — content lands in PR 2, so the
     // parent/alias relationships are seeded here):
     //   thi734dept (department) ├─ sneakers (existing slug, alias: trainers)
@@ -170,7 +175,7 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
 
   // --- expansion (D2) + closure (§5.6) -------------------------------------
 
-  it("categoryFilterNames: department expands to dept + children (dept first), leaf to itself, unknown passes through", async () => {
+  it("categoryFilterNames: slug expands to its full subtree (self first, then descendants by depth), leaf to itself, unknown matches nothing (THI-612 PR-2)", async () => {
     expect(await categoryFilterNames("thi734dept")).toEqual([
       "thi734dept",
       "clothing",
@@ -179,7 +184,9 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
     ]);
     expect(await categoryFilterNames("sneakers")).toEqual(["sneakers"]);
     expect(await categoryFilterNames("other")).toEqual(["other"]);
-    expect(await categoryFilterNames("thi734nope")).toEqual(["thi734nope"]);
+    // PR-2: unknown input returns [] (matches nothing) — the tool layer
+    // rejects it with typed unknown_category before the filter ever runs.
+    expect(await categoryFilterNames("thi734nope")).toEqual([]);
   });
 
   it("categoryClosureForItem: leaf → leaf+parent, department-assigned → itself, parentless → itself", async () => {
@@ -279,6 +286,53 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
     expect((body(result) as { code: string }).code).toBe("unknown_category");
   });
 
+  // --- describe_category tree output (THI-612 PR-3) -------------------------
+
+  it("describe_category: no-arg rows carry sorted children slug arrays (empty for leaves and 'other')", async () => {
+    const parsed = body(await describeHandler({})) as {
+      categories: { name: string; children: string[] }[];
+    };
+    expect(parsed.categories.find((c) => c.name === "thi734dept")?.children).toEqual([
+      "clothing",
+      "sneakers",
+      "thi734leaf",
+    ]);
+    expect(parsed.categories.find((c) => c.name === "sneakers")?.children).toEqual([]);
+    // Real registry sanity: fashion lists its PR-3 children minus the ones
+    // this file's beforeAll reparented (clothing -> thi734dept); 'other'
+    // stays empty.
+    expect(parsed.categories.find((c) => c.name === "fashion")?.children).toEqual([
+      "accessories",
+      "bags",
+      "beauty",
+      "shoes",
+    ]);
+    expect(parsed.categories.find((c) => c.name === "other")?.children).toEqual([]);
+  });
+
+  it("describe_category: department children carry the child's attribute definitions next to the listing count", async () => {
+    const parsed = body(await describeHandler({ category: "thi734dept" })) as {
+      children: { name: string; listing_count: number; attribute_definitions: { key: string }[] }[];
+    };
+    const clothing = parsed.children.find((c) => c.name === "clothing");
+    // Real seed content flows through: clothing's PR-3 facet keys are visible.
+    expect(clothing?.attribute_definitions.map((d) => d.key)).toContain("size");
+    expect(clothing?.attribute_definitions.map((d) => d.key)).toContain("department");
+    expect(parsed.children.find((c) => c.name === "thi734leaf")?.attribute_definitions).toEqual([]);
+  });
+
+  it("describe_category: the pure fashion department shows no definitions while its children carry the facets", async () => {
+    const parsed = body(await describeHandler({ category: "fashion" })) as {
+      category: { name: string; attribute_definitions: unknown[] };
+      children: { name: string; attribute_definitions: { key: string }[] }[];
+    };
+    // THI-612 PR-3: the department row is a pure container; browsing it still
+    // exposes every leaf's facets through the children array.
+    expect(parsed.category.attribute_definitions).toEqual([]);
+    expect(parsed.children.find((c) => c.name === "bags")?.attribute_definitions.map((d) => d.key)).toContain("department");
+    expect(parsed.children.find((c) => c.name === "bags")?.attribute_definitions.map((d) => d.key)).toContain("bag_type");
+  });
+
   // THI-1921: validation refusals carry field_errors (field/problem/message)
   // next to the unchanged error+code envelope, so clients can surface which
   // field failed instead of a blanket refusal.
@@ -311,6 +365,79 @@ describe.skipIf(!available)("category taxonomy PR 1 (THI-734)", () => {
     expect(parsed.field_errors[0].problem).toBe("missing_required");
     expect(parsed.field_errors[0].message).toContain("size_eu");
     expect(parsed.error).toContain("size_eu");
+  });
+
+  // --- THI-612 PR-3: leaf definitions gate create_listing attributes --------
+
+  it("create_listing: clothing accepts enum letter and EU-numeric sizes, rejects free text and retired department values", async () => {
+    const letter = body(await createHandler({
+      title: "PR3 size M",
+      category: "clothing",
+      price_cents: 100,
+      attributes: { size: "M" }, // missing optional department is fine
+    })) as { item: { id: string } };
+    expect(letter.item.id).toBeDefined();
+
+    const numeric = body(await createHandler({
+      title: "PR3 size 42",
+      category: "clothing",
+      price_cents: 100,
+      attributes: { size: "42", department: "men" },
+    })) as { item: { id: string } };
+    expect(numeric.item.id).toBeDefined();
+
+    const freeText = body(await createHandler({
+      title: "PR3 size Medium",
+      category: "clothing",
+      price_cents: 100,
+      attributes: { size: "Medium" },
+    })) as { code: string; field_errors: { field: string; problem: string }[] };
+    expect(freeText.code).toBe("invalid_attributes");
+    expect(freeText.field_errors[0].field).toBe("attributes.size");
+    expect(freeText.field_errors[0].problem).toBe("enum");
+
+    const kidsValue = body(await createHandler({
+      title: "PR3 dept kids",
+      category: "clothing",
+      price_cents: 100,
+      attributes: { size: "M", department: "kids" },
+    })) as { code: string };
+    expect(kidsValue.code).toBe("invalid_attributes");
+  });
+
+  it("create_listing: new PR-3 leaves validate their facet enums; music still accepts format instrument", async () => {
+    const bag = body(await createHandler({
+      title: "PR3 tote",
+      category: "bags",
+      price_cents: 100,
+      attributes: { bag_type: "tote", material: "leather", color: "brown" },
+    })) as { item: { id: string } };
+    expect(bag.item.id).toBeDefined();
+
+    const badBag = body(await createHandler({
+      title: "PR3 duffel",
+      category: "bags",
+      price_cents: 100,
+      attributes: { bag_type: "duffel" },
+    })) as { code: string; field_errors: { field: string; problem: string }[] };
+    expect(badBag.code).toBe("invalid_attributes");
+    expect(badBag.field_errors[0].field).toBe("attributes.bag_type");
+
+    const kid = body(await createHandler({
+      title: "PR3 age 6y",
+      category: "kids-clothing",
+      price_cents: 100,
+      attributes: { size: "6y" },
+    })) as { item: { id: string } };
+    expect(kid.item.id).toBeDefined();
+
+    const music = body(await createHandler({
+      title: "PR3 legacy instrument format",
+      category: "music",
+      price_cents: 100,
+      attributes: { format: "instrument" },
+    })) as { item: { id: string } };
+    expect(music.item.id).toBeDefined();
   });
 
   // --- write paths: alias → canonical stored + echoed (D4) -----------------

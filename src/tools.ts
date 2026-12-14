@@ -725,15 +725,16 @@ export function registerTools(
         "List the marketplace's categories for second-hand items, or discover one " +
         "category's declared attribute fields (e.g. sneakers want size_eu, colorway...). " +
         "Categories form a two-level tree: departments (e.g. fashion, electronics) and leaves. " +
-        "Departments are valid categories themselves (leaf unspecified), carry their own attribute " +
-        "definitions, and return a children array with per-child listing counts; searching a " +
+        "Departments are valid categories themselves (leaf unspecified) and return a children array " +
+        "with per-child listing counts and attribute definitions; searching a " +
         "department matches its children too. Every row carries parent (null for departments). " +
         "Known aliases resolve to their canonical slug (noted in the response). " +
         "Declared fields are validated by create_listing; listings may also carry " +
         "undeclared attribute keys, and search attribute filters match any key. When undeclared " +
         "keys are actually in use in a category, they're listed in undeclared_in_use with " +
         "item/seller counts — search hints, not validated fields. " +
-        "Call with no arguments to list all categories. Use before create_listing " +
+        "Call with no arguments to list all categories (each row carries parent, children slugs " +
+        "and rolled-up listing counts). Use before create_listing " +
         "to fill attributes correctly. Public.",
       inputSchema: {
         category: z.string().min(2).max(40).optional().describe("Category slug, alias, or department, e.g. 'sneakers'"),
@@ -1110,7 +1111,7 @@ export function registerTools(
       inputSchema: {
         q: z.string().max(400).optional().describe("Free-text query, e.g. 'road bike 56cm'"),
         category: z.string().min(2).max(40).optional()
-          .describe("Category slug or department — a department matches itself plus its children; aliases resolve. See describe_category"),
+          .describe("Category slug — matches itself plus its entire subtree (a department reaches every leaf beneath it); aliases resolve. See describe_category"),
         condition: z.enum(CONDITIONS).optional(),
         currency: z.string().length(3).optional().describe("ISO 4217 code; omit for every currency"),
         budget_max_cents_gte: z.number().int().min(0).optional()
@@ -1333,7 +1334,7 @@ export function registerTools(
       inputSchema: {
         q: z.string().max(400).optional().describe("Free-text query, e.g. 'running shoes size 43'"),
         category: z.string().min(2).max(40).optional()
-          .describe("Category slug or department — a department matches itself plus its children; aliases (e.g. trainers) resolve. See describe_category"),
+          .describe("Category slug — matches itself plus its entire subtree (a department reaches every leaf beneath it); aliases (e.g. trainers) resolve. See describe_category"),
         condition: z.enum(CONDITIONS).optional(),
         conditions: z.array(z.enum(CONDITIONS)).min(1).max(CONDITIONS.length).optional()
           .describe("Match any of these conditions (values as for condition), e.g. [\"new\", \"like_new\"]. If condition is also set, it is added to this list."),

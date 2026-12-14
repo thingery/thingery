@@ -462,11 +462,38 @@ export function visibleInFeeds(item: Pick<ItemRow, "status" | "photo_required" |
   return item.status === "active" && (!item.photo_required || item.images.length > 0);
 }
 
-export async function listCategories(): Promise<Array<Pick<CategoryRow, "name" | "description" | "parent"> & { listing_count: number }>> {
+export async function listCategories(): Promise<Array<Pick<CategoryRow, "name" | "description" | "parent"> & { listing_count: number; children: string[] }>> {
+  // THI-612 PR-2: parents report the rolled-up active-listing count of their
+  // whole subtree (own + every descendant, depth-independent — a fashion item
+  // assigned to the department itself, its shoes children, or the depth-3
+  // sneakers grandchild all count once); leaves report their own count. The
+  // recursive edges CTE is the ancestor→descendant closure of the registry
+  // (each category is its own ancestor, so the plain LEFT JOIN below counts
+  // every item exactly once). Same path guard as getCategoryWithDescendants:
+  // cycle-proof under a bad seed edit. Ordering rule unchanged
+  // (count DESC, name ASC) so consumers see a stable list.
+  // THI-612 PR-3: every row also carries `children`, the sorted slugs of its
+  // direct registry children ([] for leaves and 'other') — the no-arg
+  // describe_category list becomes a browsable tree in one call. The
+  // correlated subquery reads c.name, which is in GROUP BY, so it is legal
+  // inside the aggregated SELECT list.
   const { rows } = await pool.query(
-    `SELECT c.name, c.description, c.parent, COUNT(i.id)::int AS listing_count
+    `WITH RECURSIVE edges AS (
+       SELECT name AS ancestor, name AS descendant, ARRAY[name] AS path
+       FROM categories
+       UNION ALL
+       SELECT e.ancestor, c.name, e.path || c.name
+       FROM categories c JOIN edges e ON c.parent = e.descendant
+       WHERE NOT c.name = ANY(e.path)
+     )
+     SELECT c.name, c.description, c.parent, COUNT(i.id)::int AS listing_count,
+            COALESCE((
+              SELECT array_agg(kid.name ORDER BY kid.name)
+              FROM categories kid WHERE kid.parent = c.name
+            ), '{}') AS children
      FROM categories c
-     LEFT JOIN items i ON i.category = c.name AND i.status = 'active' AND ${FEED_VISIBLE}
+     LEFT JOIN edges e ON e.ancestor = c.name
+     LEFT JOIN items i ON i.category = e.descendant AND i.status = 'active' AND ${FEED_VISIBLE}
        AND ${availabilityVisibleSql()}
      GROUP BY c.name, c.description, c.parent
      ORDER BY listing_count DESC, c.name ASC`,
@@ -474,19 +501,23 @@ export async function listCategories(): Promise<Array<Pick<CategoryRow, "name" |
   return rows;
 }
 
-/** Children of a department with feed-visible listing counts (THI-734 D5 —
- *  describe_category's `children` array). Same FEED_VISIBLE predicate and
+/** Children of a department with feed-visible listing counts and the child's
+ *  own attribute definitions (THI-734 D5 — describe_category's `children`
+ *  array; defs added by THI-612 PR-3). Same FEED_VISIBLE predicate and
  *  ordering rule as listCategories; empty for leaves and 'other'. */
 export async function categoryChildren(
   dept: string,
-): Promise<Array<Pick<CategoryRow, "name" | "description"> & { listing_count: number }>> {
+): Promise<Array<Pick<CategoryRow, "name" | "description" | "attribute_definitions"> & { listing_count: number }>> {
+  // THI-612 PR-3: children entries also carry the child's own attribute
+  // definitions, so browsing a department shows every facet an agent needs
+  // to create a listing on any of its children — no second round trip.
   const { rows } = await pool.query(
-    `SELECT c.name, c.description, COUNT(i.id)::int AS listing_count
+    `SELECT c.name, c.description, c.attribute_definitions, COUNT(i.id)::int AS listing_count
      FROM categories c
      LEFT JOIN items i ON i.category = c.name AND i.status = 'active' AND ${FEED_VISIBLE}
        AND ${availabilityVisibleSql()}
      WHERE c.parent = $1
-     GROUP BY c.name, c.description
+     GROUP BY c.name, c.description, c.attribute_definitions
      ORDER BY listing_count DESC, c.name ASC`,
     [dept.toLowerCase()],
   );
@@ -541,11 +572,12 @@ export async function searchItems(filters: SearchFilters): Promise<Array<ItemRow
   };
 
   if (filters.category) {
-    // THI-734 (D2/D4): resolve aliases, expand a department to dept+children.
-    // Unknown input resolves to an empty name set (matches nothing) — the MCP
-    // tool layer rejects unknown categories with the typed unknown_category
-    // error before reaching here, so web surfaces keep today's empty-result
-    // behavior instead of a 500.
+    // THI-734 (D2/D4) + THI-612 PR-2: resolve aliases, then match the whole
+    // subtree (slug ∪ descendants, via getCategoryWithDescendants inside
+    // categoryFilterNames). Unknown input resolves to an empty name set
+    // (matches nothing) — the MCP tool layer rejects unknown categories with
+    // the typed unknown_category error before reaching here, so web surfaces
+    // keep today's empty-result behavior instead of a 500.
     const resolved = await resolveCategory(filters.category);
     const names = resolved ? await categoryFilterNames(resolved.canonical) : [];
     where.push(`i.category = ANY(${add(names)}::text[])`);

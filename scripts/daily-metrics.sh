@@ -15,9 +15,14 @@
 # `activated_callers` EXCLUDES synthetic ops fixtures — sellers matching the
 # canonical predicate in scripts/synthetic-sellers.sql (docs/ops-smoke-policy.md
 # "Audit"). NULL-email sellers are legacy accounts and stay organic. The
-# `synthetic` strip reports exactly what was excluded (raw = organic +
-# synthetic): nonzero synthetic ITEMS mean a fixture outlived its run — sweep
-# identities with scripts/check-fixture-leaks.sh and file per policy rule 4.
+# `synthetic` strip reports the exclusion that stays DELETION-TARGETABLE:
+# sanctioned standing fixtures (scripts/synthetic-exemptions.txt, THI-4066) are
+# reported separately as `synthetic_exempt` and never count as leaks — but
+# exemption never reclassifies a row as organic (exempt rows stay excluded
+# from every organic number and from activation, Security THI-4065 R3).
+# Nonzero synthetic ITEMS (outside the exemption list) mean a fixture outlived
+# its run — sweep identities with scripts/check-fixture-leaks.sh and file per
+# policy rule 4.
 #
 # Sources (all read-only):
 #   - app stdout via the host journal (journalctl -t thingery-app, THI-1330
@@ -56,6 +61,45 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shared with scripts/check-fixture-leaks.sh. Strip full-line comments and
 # blank lines, join to one line for splicing into the SQL below.
 PRED="$(sed -e '/^--/d' -e '/^$/d' "$SCRIPT_DIR/synthetic-sellers.sql" | tr '\n' ' ')"
+
+# --- standing exemptions (THI-4066, Security THI-4065 R1/R2) ------------------
+# scripts/synthetic-exemptions.txt is DATA, not SQL — it is never spliced raw
+# into a query (class: SQL injection via repo data file). Each line is strictly
+# validated first; ANY malformed line aborts with exit 2 (fail closed, never
+# skip-and-continue — a silently-ignored typo would drop a standing fixture
+# back into the leak-counting bucket, the exact incident class this list
+# prevents). The SQL predicate below is built only from validated,
+# quote-escaped literals. Exempt rows remain synthetic everywhere (organic
+# metrics, activation, feed exclusion) — the exemption only splits them out of
+# the synthetic strip into their own synthetic_exempt counters (THI-4065 R2/R3).
+EXFILE="$SCRIPT_DIR/synthetic-exemptions.txt"
+EXEMPT_EMAILS=()
+if [ -f "$EXFILE" ]; then
+  __lineno=0
+  while IFS= read -r __line || [ -n "$__line" ]; do
+    __lineno=$((__lineno + 1))
+    __line="${__line%$'\r'}"
+    case "$__line" in ''|'#'*) continue ;; esac
+    if [ "${#__line}" -gt 254 ]; then
+      echo "synthetic-exemptions.txt line $__lineno: longer than 254 chars" >&2; exit 2
+    fi
+    case "$__line" in
+      *[[:space:]]*|*%*|*_*|*--*|*\'*|*\"*|*\\*|*';'*|*'$'*|*','*|*\`*)
+        echo "synthetic-exemptions.txt line $__lineno: invalid character or shape (no wildcards/quotes/whitespace/inline comments)" >&2; exit 2 ;;
+    esac
+    if ! printf '%s' "$__line" | grep -Eq '^[A-Za-z0-9.+]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'; then
+      echo "synthetic-exemptions.txt line $__lineno: not a strict exact email (local@domain.tld)" >&2; exit 2
+    fi
+    EXEMPT_EMAILS+=("$__line")
+  done < "$EXFILE"
+fi
+EXEMPT_PRED="FALSE"
+if [ "${#EXEMPT_EMAILS[@]}" -gt 0 ]; then
+  __lit=""
+  for __e in "${EXEMPT_EMAILS[@]}"; do __lit+="'${__e//\'/\'\'}',"; done
+  __lit="${__lit%,}"
+  EXEMPT_PRED="(s.email IS NOT NULL AND s.email IN ($__lit))"
+fi
 
 # psql against the compose db service, tuples-only/unaligned (read-only use).
 db_psql() {
@@ -154,7 +198,10 @@ SHARING_METRICS=$(printf '%s\n' "$RAW_LINES" | jq -s '
 # --- 2. SQL truth for the listing funnel + liquidity strip ------------------
 # Organic-only by default: the NOT EXISTS/EXISTS clauses against the canonical
 # predicate (scripts/synthetic-sellers.sql) split every count into organic
-# (headline) and synthetic (leak strip). NULL-email sellers = legacy = organic.
+# (headline), synthetic (deletion-targetable leak strip) and synthetic_exempt
+# (standing fixtures, scripts/synthetic-exemptions.txt — sanctioned, reported
+# beside the strip, never counted as leaks). NULL-email sellers = legacy =
+# organic.
 # -F$'\t' (ANSI-C quoting): psql's -F does no escape processing, so a literal
 # backslash-t would join fields with the 2-char sequence \t and break the IFS
 # split below (review-bot finding on THI-1506).
@@ -173,15 +220,28 @@ SQL_METRICS=$(db_psql -F$'\t' -c "
     (SELECT count(*) FROM sellers s WHERE s.created_at > now() - interval '${HOURS} hours'
        AND (NOT ($PRED) OR s.email IS NULL)) AS new_sellers,
     (SELECT count(*) FROM sellers s WHERE NOT ($PRED) OR s.email IS NULL) AS sellers_total,
-    (SELECT count(*) FROM sellers s WHERE $PRED) AS synthetic_sellers_total,
+    (SELECT count(*) FROM sellers s WHERE ($PRED) AND NOT $EXEMPT_PRED) AS synthetic_sellers_total,
     (SELECT count(*) FROM items i WHERE i.status <> 'deleted'
-       AND EXISTS (SELECT 1 FROM sellers s WHERE s.id = i.seller_id AND ($PRED))) AS synthetic_items_open,
+       AND EXISTS (SELECT 1 FROM sellers s WHERE s.id = i.seller_id AND ($PRED) AND NOT $EXEMPT_PRED)) AS synthetic_items_open,
     (SELECT count(*) FROM items i WHERE i.status = 'active'
-       AND EXISTS (SELECT 1 FROM sellers s WHERE s.id = i.seller_id AND ($PRED))) AS synthetic_items_active" \
+       AND EXISTS (SELECT 1 FROM sellers s WHERE s.id = i.seller_id AND ($PRED) AND NOT $EXEMPT_PRED)) AS synthetic_items_active,
+    (SELECT count(*) FROM sellers s WHERE ($PRED) AND $EXEMPT_PRED) AS synthetic_exempt_sellers_total,
+    (SELECT count(*) FROM items i WHERE i.status <> 'deleted'
+       AND EXISTS (SELECT 1 FROM sellers s WHERE s.id = i.seller_id AND ($PRED) AND $EXEMPT_PRED)) AS synthetic_exempt_items_open,
+    (SELECT count(*) FROM items i WHERE i.status = 'active'
+       AND EXISTS (SELECT 1 FROM sellers s WHERE s.id = i.seller_id AND ($PRED) AND $EXEMPT_PRED)) AS synthetic_exempt_items_active" \
   | head -1)
 
 IFS="	" read -r SQL_CREATED SQL_PUBLISHED SQL_PENDING LIVE_ITEMS NEW_SELLERS SELLERS_TOTAL \
-  SYNTH_SELLERS SYNTH_ITEMS_OPEN SYNTH_ITEMS_ACTIVE <<< "$SQL_METRICS"
+  SYNTH_SELLERS SYNTH_ITEMS_OPEN SYNTH_ITEMS_ACTIVE \
+  EXEMPT_SELLERS EXEMPT_ITEMS_OPEN EXEMPT_ITEMS_ACTIVE <<< "$SQL_METRICS"
+
+# Dead-exemption alarm (Security THI-4065 R2): a non-empty exemption list that
+# matches zero live sellers means the exempted account changed its email or was
+# deleted — warn on stderr; the snapshot still records the (zero) counters.
+if [ "${#EXEMPT_EMAILS[@]}" -gt 0 ] && [ "${EXEMPT_SELLERS:-0}" -eq 0 ]; then
+  echo "WARNING: synthetic-exemptions.txt lists ${#EXEMPT_EMAILS[@]} entr(ies) but 0 live sellers match — dead exemption (email changed or account deleted?)" >&2
+fi
 
 # --- 3. npm downloads (public API, best effort) ------------------------------
 NPM_DL=$(curl -fsS --max-time 10 "https://api.npmjs.org/downloads/point/last-day/thingery" 2>/dev/null | jq -r '.downloads // empty' || true)
@@ -200,6 +260,8 @@ jq -n \
   --argjson new_sellers "${NEW_SELLERS:-0}" --argjson sellers_total "${SELLERS_TOTAL:-0}" \
   --argjson synthetic_sellers "${SYNTH_SELLERS:-0}" --argjson synthetic_items_open "${SYNTH_ITEMS_OPEN:-0}" \
   --argjson synthetic_items_active "${SYNTH_ITEMS_ACTIVE:-0}" \
+  --argjson exempt_sellers "${EXEMPT_SELLERS:-0}" --argjson exempt_items_open "${EXEMPT_ITEMS_OPEN:-0}" \
+  --argjson exempt_items_active "${EXEMPT_ITEMS_ACTIVE:-0}" \
   --argjson npm "${NPM_DL:-null}" \
   '{ generated_at: (now | todateiso8601),
      window_hours: $hours,
@@ -221,6 +283,7 @@ jq -n \
        sql_created: $sql_created, sql_published: $sql_published, sql_pending_photo: $sql_pending },
      liquidity: { live_items: $live_items, new_sellers: $new_sellers, sellers_total: $sellers_total },
      synthetic: { sellers_total: $synthetic_sellers, items_open: $synthetic_items_open, items_active: $synthetic_items_active },
+     synthetic_exempt: { sellers_total: $exempt_sellers, items_open: $exempt_items_open, items_active: $exempt_items_active },
      sharing: $sharing,
      npm_downloads_1d: $npm }' > "$SNAP"
 
@@ -230,4 +293,5 @@ jq -r '"activation:      callers with >=1 OK call: \(.activation.activated_calle
        "listing funnel:  attempts \(.listings.log_attempts) -> created \(.listings.log_created) -> visible at create \(.listings.log_created_visible) | SQL truth: created \(.listings.sql_created), published \(.listings.sql_published), pending photo \(.listings.sql_pending_photo)",
        "liquidity:       live items \(.liquidity.live_items) | new sellers \(.liquidity.new_sellers) | npm dl (1d) \(.npm_downloads_1d // "n/a")",
        "synthetic:       \(.synthetic.sellers_total) sellers, \(.synthetic.items_open) open items (\(.synthetic.items_active) active) | nonzero items = fixture leak -> scripts/check-fixture-leaks.sh",
+       "synthetic_exempt: \(.synthetic_exempt.sellers_total) standing fixture sellers, \(.synthetic_exempt.items_open) open items (\(.synthetic_exempt.items_active) active) | sanctioned (scripts/synthetic-exemptions.txt), never deletion targets",
        "sharing:         \(.sharing.item_views) item views (\(.sharing.item_views_human) human, \(.sharing.unfurl_bot_views) unfurl bots) | origins \(.sharing.human_by_origin.direct // 0) direct / \(.sharing.human_by_origin.internal // 0) internal / \(.sharing.human_by_origin.external // 0) external | \(.sharing.share_attributable_views) share-attributable | top referrers: \(.sharing.top_ref_hosts | if length > 0 then map("\(.host) x\(.views)") | join(", ") else "none" end)"' "$SNAP"

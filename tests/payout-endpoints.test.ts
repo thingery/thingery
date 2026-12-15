@@ -42,14 +42,19 @@ const HOUR_BUCKET = new Date().toISOString().slice(0, 13); // UTC hour, same rul
 type Handler = (arg: any, opts: any) => unknown;
 
 /** Stripe fake recording every call; canned responses overridable per test.
- *  The v2 account-session mint rides stripe.rawRequest (POST /v2/core/
- *  account_sessions — no typed resource in stripe-node 23), so the fake
- *  exposes rawRequest and records `rawRequest:<path>`. */
+ *  The account-session mint rides the typed GA resource
+ *  stripe.accountSessions.create (POST /v1/account_sessions — GA embedded
+ *  components, THI-3966), so the fake models that surface and records
+ *  `accountSessions.create`. No rawRequest stub: a revert to the raw path
+ *  fails loudly here instead of silently passing. */
 function fakeStripe(overrides: Record<string, Handler> = {}) {
   const calls: Array<{ method: string; arg: unknown; opts: unknown }> = [];
   const base: Record<string, Handler> = {
     "accounts.retrieve": () => ({
       id: "acct_snap", type: "none", country: "EE", capabilities: {},
+      // dashboard:none creation posture (SB-1): the platform collects
+      // requirements — the mint may disable component auth.
+      controller: { requirement_collection: "application" },
       created: Math.floor(Date.now() / 1000) - 86400 * 10,
     }),
     "v2.core.accounts.create": () => ({ id: `acct_new_${calls.length}` }),
@@ -59,7 +64,7 @@ function fakeStripe(overrides: Record<string, Handler> = {}) {
       id: `po_${calls.length}`, amount: arg.amount, currency: arg.currency, status: "paid", arrival_date: null,
     }),
     "payouts.list": () => ({ data: [] }),
-    "rawRequest:/v2/core/account_sessions": () => ({ client_secret: "accs_secret_test_1" }),
+    "accountSessions.create": () => ({ client_secret: "accs_secret_test_1" }),
     ...overrides,
   };
   const rec = (method: string, handler: Handler) => (arg: unknown, opts?: unknown) => {
@@ -79,12 +84,27 @@ function fakeStripe(overrides: Record<string, Handler> = {}) {
       create: rec("payouts.create", base["payouts.create"]),
       list: rec("payouts.list", base["payouts.list"]),
     },
-    rawRequest: (_method: string, p: string, params: unknown) =>
-      rec(`rawRequest:${p}`, base[`rawRequest:${p}`] ?? (() => ({})))(params, null),
+    accountSessions: { create: rec("accountSessions.create", base["accountSessions.create"] ?? (() => ({}))) },
   } as unknown as Stripe;
   const of = (m: string) => calls.filter((c) => c.method === m);
   return { client, calls, of };
 }
+
+/** DB-independent regression pin (THI-3966): the installed stripe-node's
+ *  typed accountSessions resource must ride the GA POST /v1/account_sessions
+ *  — the retired beta route POST /v2/core/account_sessions started answering
+ *  404 "The API method cannot be found" in the week of 2026-12-08–14 and
+ *  500'd every payout-setup page load. If Stripe ever graduates the surface
+ *  again (or the SDK stops shipping the typed resource), this fails in CI
+ *  instead of in production. */
+describe("THI-3966 stripe-node accountSessions surface pin", () => {
+  it("accountSessions.create posts the GA /v1/account_sessions, never the retired v2 route", async () => {
+    const { default: Stripe } = await import("stripe");
+    const src = String(new Stripe("sk_test_thi3966_pin").accountSessions.create);
+    expect(src).toContain("/v1/account_sessions");
+    expect(src).not.toContain("/v2/core/account_sessions");
+  });
+});
 
 describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
   let db: pg.Client;
@@ -253,11 +273,18 @@ describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
     const body = await res.json();
     expect(body.client_secret).toBe("accs_secret_test_1");
     expect(body.stripe_account_id).toMatch(/^acct_test_/);
-    const mint = fake.of("rawRequest:/v2/core/account_sessions")[0];
+    // THI-3966: the mint rides the GA v1 surface — the v2 beta route retired
+    // (404 "The API method cannot be found") and broke every page load.
+    const mint = fake.of("accountSessions.create")[0];
     const comps = mint.arg.components;
     expect(comps.account_management.enabled).toBe(true); // bank editing — RA1-gated set only
     expect(comps.account_onboarding.enabled).toBe(true);
     expect(comps.notification_banner.enabled).toBe(true);
+    // Platform-collected account (requirement_collection application): the
+    // auth-disable feature is true, identical on every component (THI-2293).
+    expect(comps.account_onboarding.features.disable_stripe_user_authentication).toBe(true);
+    expect(comps.notification_banner.features.disable_stripe_user_authentication).toBe(true);
+    expect(comps.account_management.features.disable_stripe_user_authentication).toBe(true);
   });
 
   it("RA2 back door: balance set is ungated and NEVER contains account_management", async () => {
@@ -266,7 +293,7 @@ describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
     setStripeForTests(fake.client);
     const res = await post("/api/payouts/account-session", { cookie: s.cookie }, { set: "balance" });
     expect(res.status).toBe(200);
-    const mint = fake.of("rawRequest:/v2/core/account_sessions")[0];
+    const mint = fake.of("accountSessions.create")[0];
     const comps = mint.arg.components;
     expect(comps.balances).toEqual({
       enabled: true,
@@ -274,6 +301,28 @@ describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
     });
     expect(comps.payouts.features.standard_payouts).toBe(false); // creation disabled
     expect(comps.account_management).toBeUndefined(); // not expressible — allowlist, not a flag
+  });
+
+  it("THI-3966: express account (stripe-collected requirements) mints with component auth ENABLED", async () => {
+    // Legacy pre-flag accounts are express (dashboard express, requirement
+    // collection on Stripe). GA refuses the auth-disable feature for them —
+    // the mint must read the controller and pass false, uniformly.
+    const s = await mkSeller({ onboarded: true });
+    await db.query("UPDATE sellers SET last_credential_auth_at = now() WHERE id = $1", [s.id]);
+    const fake = fakeStripe({
+      "accounts.retrieve": () => ({
+        id: "acct_snap", country: "EE",
+        controller: { requirement_collection: "stripe", stripe_dashboard: { type: "express" } },
+      }),
+    });
+    setStripeForTests(fake.client);
+    const res = await post("/api/payouts/account-session", { cookie: s.cookie }, { set: "activation" });
+    expect(res.status).toBe(200);
+    const mint = fake.of("accountSessions.create")[0];
+    const comps = mint.arg.components;
+    for (const key of ["account_onboarding", "notification_banner", "account_management"]) {
+      expect(comps[key].features.disable_stripe_user_authentication).toBe(false);
+    }
   });
 
   it("account-session: unknown set → 400", async () => {

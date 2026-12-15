@@ -1,0 +1,123 @@
+name: merge-freeze
+
+# Merge-freeze announce/honor automation (THI-2651; ADR 0007 THI-2649 rules,
+# codified by THI-2650):
+#
+#   Rule 1 — gated-PR-first merge order: while a PR is under an active
+#   bot-approval merge gate (a decisional thingery-review-bot verdict pinned
+#   to a head), other main-side merges hold until it lands; an explicitly
+#   authorized freeze window (ops/merge-freeze.json on branch ops/merge-freeze)
+#   supersedes the default ordering.
+#   Rule 2 — mergeStateStatus: BEHIND is BLOCKING under strict up-to-date
+#   branch protection (the merge will be refused), not informational.
+#
+# Read-only signals only: PR/review reads, the maintained state file,
+# mergeStateStatus. No branch-protection change, no admin bypass. This check
+# is NOT a required status check and never technically gates a merge — the
+# standing merge SOP plus this loud mechanical signal is the enforcement
+# (docs/merge-freeze.md is the runbook).
+#
+# Two jobs:
+#   verify   (pull_request to main): per-PR verdict, the honor path. Advisory
+#            (exit 0 + ::warning) until enforcement activates post-Security-
+#            sign-off (THI-2651 acceptance): the MERGE_FREEZE_ENFORCE repo
+#            variable is the activation switch; any variable change alerts on
+#            the pipeline-watchdog tracking issue, which is the audit trail.
+#   announce (hourly schedule + main push + manual): publishes gate/freeze
+#            state transitions to the "Merge-freeze state" tracking issue
+#            (fingerprint-deduplicated; GitHub schedule events are best-
+#            effort, THI-2287 — per-PR verify runs are the primary ambient
+#            signal, the PR-sync and main-push triggers cover landing
+#            windows).
+#
+# `check-merge-gate.mjs --verify-pr` remains the approval-COVERAGE authority;
+# this workflow's script owns merge-ORDER only. Ops tooling — never deploys.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  schedule:
+    - cron: "23 * * * *" # hourly announce (offset away from watchdog :41 and gate-integrity */30)
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report state in the run log/summary only, do not write the tracking issue"
+        type: boolean
+        default: false
+
+concurrency:
+  group: merge-freeze
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  verify:
+    name: Freeze/gate verdict for this PR (THI-2649)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify merge-order rules for this PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # Advisory until Security sign-off (THI-2651); the variable is the
+          # activation switch. Empty/unset => announce-only.
+          MERGE_FREEZE_ENFORCE: ${{ vars.MERGE_FREEZE_ENFORCE }}
+        # Advisory contract (THI-2655 F3): in announce-only mode an exit 2
+        # (fail-closed operational error, e.g. transient API blip) or exit 5
+        # (PR not open to main — e.g. closed mid-run) maps to a loud warning
+        # on a neutral (green) check so API blips do not cry wolf; a hold
+        # still surfaces as the script's own ::warning annotations. In
+        # enforcing mode every nonzero code stays red, fail-closed.
+        run: |
+          set +e
+          node scripts/check-merge-freeze.mjs --verify-pr "$PR_NUMBER"
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then exit 0; fi
+          if [ "$code" -eq 2 ] || [ "$code" -eq 5 ]; then
+            if [ "${MERGE_FREEZE_ENFORCE}" != "true" ]; then
+              echo "::warning::merge-freeze: operational exit ${code} mapped to advisory-neutral (announce-only, THI-2655 F3) — re-run the check at merge time; a stale green is not a verdict"
+              exit 0
+            fi
+          fi
+          exit "$code"
+
+  announce:
+    name: Publish gate/freeze state (tracking issue)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write # tracking-issue announce, same class as gate-integrity
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Announce gate/freeze state
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGE_FREEZE_ENFORCE: ${{ vars.MERGE_FREEZE_ENFORCE }}
+          # Dispatch inputs pass through the environment — never as shell
+          # interpolation in the run block (CWE-78; see ci.yml workflow-
+          # interpolation job and the pipeline-watchdog precedent).
+          ANNOUNCE_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(--announce)
+          if [ "${ANNOUNCE_DRY_RUN}" = "true" ]; then args+=(--dry-run); fi
+          node scripts/check-merge-freeze.mjs "${args[@]}"
+

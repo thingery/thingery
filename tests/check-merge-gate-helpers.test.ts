@@ -11,7 +11,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { countValidApprovals, parseArgs, reportedMarkers } from "../scripts/check-merge-gate.mjs";
 
-const HEAD_SHA = "9ba70f5abcdef1234567890abcdef1234567890";
+const HEAD_SHA = "9ba70f5abcdef1234567890abcdef12345678900";
 const MERGE_MS = Date.parse("2026-11-27T13:00:00Z");
 
 const review = (overrides: Record<string, unknown> = {}) => ({
@@ -29,13 +29,22 @@ const pr = (overrides: Record<string, unknown> = {}) => ({
 });
 
 /** Stub the paged() fetch seam: every page returns the given list (< 100
- * items, so pagination stops after page 1). Records requested URLs. */
-function stubPages(list: unknown[]) {
+ * items, so pagination stops after page 1). Check-run URLs return a
+ * check-run page instead — rule v2 (v2-ONLY, THI-4198) always reads S1
+ * push evidence. Records requested URLs. The default runs predate every
+ * fixture review (11:00Z), so S1 freshness passes and the suites below
+ * isolate their own rule (selection, supersession, attachment).
+ */
+const DEFAULT_CHECK_RUNS = [{ name: "ci", head_sha: HEAD_SHA, created_at: "2026-11-27T11:00:00Z" }];
+function stubPages(list: unknown[], checkRuns: unknown[] = DEFAULT_CHECK_RUNS) {
   const urls: string[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string | URL) => {
       urls.push(String(url));
+      if (/check-runs/.test(String(url))) {
+        return { ok: true, status: 200, json: async () => ({ check_runs: checkRuns, total_count: checkRuns.length }) };
+      }
       return { ok: true, status: 200, json: async () => list };
     }),
   );
@@ -59,10 +68,9 @@ describe("parseArgs — defaults and flags", () => {
       dryRun: false,
       failOnFindings: false,
       verbose: false,
-      // THI-2394 rule-v2 companion: single-PR verify mode + pre-flip drill
-      // watermark override (detector itself reads only the module constant).
+      // THI-2394 rule-v2 companion: single-PR verify mode. (THI-4198: the
+      // --rule-v2-since drill flag is deleted — v2-only, no watermark.)
       verifyPr: null,
-      ruleV2Since: null,
     });
   });
 
@@ -188,19 +196,24 @@ describe("countValidApprovals — superseded reviews", () => {
 });
 
 describe("countValidApprovals — commit_id attachment", () => {
-  it("rejects an approval attached to a different commit than the merged head", async () => {
+  it("rejects an approval attached to a different commit than the merged head (no body pin)", async () => {
     stubPages([review({ commit_id: "0000000oldcommit000000000000000000000000000" })]);
     expect(await countValidApprovals(pr(), MERGE_MS)).toEqual([]);
   });
 
-  it("accepts an approval without commit_id (older API shapes: attachment unknown, not disproven)", async () => {
+  it("refuses an approval without commit_id and without a body pin (v2: attachment unknown is not acceptance — fail closed, THI-4198)", async () => {
     stubPages([review({ commit_id: undefined })]);
+    expect(await countValidApprovals(pr(), MERGE_MS)).toEqual([]);
+  });
+
+  it("accepts an approval without commit_id when its body pins the head (v2: a pin alone verifies — commit_id is corroborating only)", async () => {
+    stubPages([review({ commit_id: undefined, body: `Approved. Head ${HEAD_SHA.slice(0, 12)} pinned.` })]);
     expect(logins(await countValidApprovals(pr(), MERGE_MS))).toEqual(["alice"]);
   });
 
-  it("ignores commit_id entirely when the PR head sha is unavailable", async () => {
+  it("a PR with no usable head sha refuses every approval (v2 fails closed on a malformed tip — no v1 attachment fallback)", async () => {
     stubPages([review({ commit_id: "0000000unrelated00000000000000000000000000000" })]);
-    expect(logins(await countValidApprovals(pr({ head: undefined }), MERGE_MS))).toEqual(["alice"]);
+    expect(await countValidApprovals(pr({ head: undefined }), MERGE_MS)).toEqual([]);
   });
 });
 

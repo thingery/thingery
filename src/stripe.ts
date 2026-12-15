@@ -983,65 +983,94 @@ export function stripeConfigured(): boolean {
 //      stale-amount retry-once rule (O1).
 //   3. getSellerBalanceSnapshot — the balance page / tool payload.
 
-/** The `disable_stripe_user_authentication` feature is REQUIRED and identical
- *  on every minted component — probe-accepted for `dashboard: none` accounts
- *  and refused for express ones (THI-2293 spike evidence). */
-const CONNECT_COMPONENT_FEATURES = { disable_stripe_user_authentication: true };
+/** Component feature: Stripe-side user authentication. GA embedded components
+ *  (THI-3966) accept `disable_stripe_user_authentication: true` ONLY for
+ *  accounts where the platform owns requirements collection — our
+ *  `dashboard: "none"` creations (`controller.requirement_collection:
+ *  "application"`); express accounts are refused with 400 and mint with it
+ *  false: their sellers hold their own Stripe login, which the embedded flow
+ *  then uses (the classic express embedded posture — no dashboard:none
+ *  escalation). The value stays IDENTICAL across every component of one
+ *  session (THI-2293 spike rule, now scoped per session). */
+function connectComponentFeatures(
+  authDisabled: boolean,
+): { disable_stripe_user_authentication: boolean } {
+  return { disable_stripe_user_authentication: authDisabled };
+}
 
 /** RA2 activation set (§S2): requirement collection, Stripe notices, and the
  *  account-management component (bank/contact review). MINTABLE ONLY through
  *  the RA1-gated path — bank-detail editing demands fresh credential auth. */
-const ACTIVATION_COMPONENTS = {
-  account_onboarding: { enabled: true, features: { ...CONNECT_COMPONENT_FEATURES } },
-  notification_banner: { enabled: true, features: { ...CONNECT_COMPONENT_FEATURES } },
-  account_management: { enabled: true, features: { ...CONNECT_COMPONENT_FEATURES } },
-};
+function activationComponents(authDisabled: boolean): SessionComponents {
+  const features = connectComponentFeatures(authDisabled);
+  return {
+    account_onboarding: { enabled: true, features: { ...features } },
+    notification_banner: { enabled: true, features: { ...features } },
+    account_management: { enabled: true, features: { ...features } },
+  };
+}
 
 /** RA2 read-only set (§S5): balances + payouts list with payout CREATION
  *  disabled — `standard_payouts` must match on both components (spike:
  *  "true on balances AND payouts (must match)"); false on both = list/read
  *  only, so the embedded component can never create a payout that bypasses
  *  the whole-balance endpoint. This set is UNGATED and, by construction,
- *  never contains `account_management` (RA2 back door: the allowlist below
+ *  never contains `account_management` (RA2 back door: the builder below
  *  simply has no entry for it). */
-const BALANCE_COMPONENTS = {
-  balances: { enabled: true, features: { standard_payouts: false, ...CONNECT_COMPONENT_FEATURES } },
-  payouts: { enabled: true, features: { standard_payouts: false, ...CONNECT_COMPONENT_FEATURES } },
-};
+function balanceComponents(authDisabled: boolean): SessionComponents {
+  const features = { standard_payouts: false, ...connectComponentFeatures(authDisabled) };
+  return {
+    balances: { enabled: true, features: { ...features } },
+    payouts: { enabled: true, features: { ...features } },
+  };
+}
 
 /** The fixed allowlist of mintable component sets (RA2). Callers name a SET,
  *  never raw components — the endpoint cannot express any other shape. */
 export type AccountSessionSet = "activation" | "balance";
 
-const COMPONENT_SETS: Record<AccountSessionSet, Record<string, unknown>> = {
-  activation: ACTIVATION_COMPONENTS,
-  balance: BALANCE_COMPONENTS,
-};
+/** GA AccountSession params — `stripe.accountSessions.create` (stripe-node
+ *  ≥ 23.2, POST /v1/account_sessions; verified on the installed 23.2.0). */
+type SessionComponents = Stripe.AccountSessionCreateParams["components"];
+
+function componentSet(set: AccountSessionSet, authDisabled: boolean): SessionComponents {
+  return set === "activation" ? activationComponents(authDisabled) : balanceComponents(authDisabled);
+}
 
 export interface AccountSessionSecret {
   clientSecret: string;
   stripeAccountId: string;
 }
 
-/** Mints a v2 account session for the connected account with the given fixed
- *  component set (probe-accepted shape, THI-2293: POST /v2/core/account_sessions,
- *  JSON body — the v2 API is not yet a typed resource in stripe-node 23, so
- *  this rides the SDK's raw request; the client pins the same API version the
- *  probe validated, 2026-09-30.endive). Asserts the manual payout schedule
- *  first (§S2 — get-or-create + assert + mint; fail closed via
- *  PayoutScheduleNotManualError when the schedule cannot be confirmed).
- *  NOTE: the RA1 re-auth gate lives at the endpoint layer (routes.ts) — it
- *  reads sellers.last_credential_auth_at, not Stripe. */
+/** Mints an account session for the connected account with the given fixed
+ *  component set. THI-3966: Stripe graduated embedded-component account
+ *  sessions from the v2 beta surface (POST /v2/core/account_sessions) to GA
+ *  (POST /v1/account_sessions, same Stripe-Version pin, form-encoded body)
+ *  between 2026-12-06 and 2026-12-14 — the retired v2 route answers 404
+ *  "The API method cannot be found", which surfaced to sellers as a 500 and
+ *  the payout-setup page's "couldn't load" state. The GA route also refuses
+ *  the auth-disable feature for express accounts (400), so the mint reads
+ *  `controller.requirement_collection` first and disables component auth
+ *  only for platform-collected accounts (see connectComponentFeatures).
+ *  Mints via the typed GA resource `stripe.accountSessions.create`
+ *  (POST /v1/account_sessions). Asserts the manual payout schedule first
+ *  (§S2 — get-or-create
+ *  + assert + mint; fail closed via PayoutScheduleNotManualError when the
+ *  schedule cannot be confirmed). NOTE: the RA1 re-auth gate lives at the
+ *  endpoint layer (routes.ts) — it reads sellers.last_credential_auth_at,
+ *  not Stripe. */
 export async function createAccountSession(
   accountId: string,
   set: AccountSessionSet,
   stripe: Stripe = getStripe() ?? undefined!,
 ): Promise<AccountSessionSecret> {
   await setManualPayoutSchedule(accountId, stripe);
-  const session = (await stripe.rawRequest("post", "/v2/core/account_sessions", {
+  const account = await stripe.accounts.retrieve(accountId);
+  const authDisabled = account.controller?.requirement_collection === "application";
+  const session = await stripe.accountSessions.create({
     account: accountId,
-    components: COMPONENT_SETS[set],
-  })) as { client_secret?: string };
+    components: componentSet(set, authDisabled),
+  });
   if (!session?.client_secret) {
     throw new Error(`account session mint returned no client_secret for ${accountId}`);
   }

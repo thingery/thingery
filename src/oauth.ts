@@ -79,6 +79,9 @@ export function protectedResourceDoc(issuer: string) {
     // tokens are accepted only from the Authorization header.
     scopes_supported: ["mcp"],
     bearer_methods_supported: ["header"],
+    // RFC 9728 §2 resource_documentation (THI-4227 PR 3): human-readable
+    // connect-by-URL page shipped as the static public/connect.html.
+    resource_documentation: `${issuer}/connect.html`,
   };
 }
 

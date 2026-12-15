@@ -61,6 +61,8 @@
           "index",
           "quickstart",
           "connect",
+          "connect/openclaw",
+          "connect/hermes",
           "authentication"
         ]
       },

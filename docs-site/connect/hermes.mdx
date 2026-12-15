@@ -1,0 +1,101 @@
+---
+title: "Hermes Agent"
+description: "Connect Thingery to Hermes Agent: the hosted marketplace over HTTP with OAuth, or a local stdio server against your own database."
+---
+
+[Hermes Agent](https://hermes-agent.nousresearch.com) (Nous Research) is an open-source personal-agent platform with a CLI, messaging gateway, and desktop app. It connects to Thingery as an MCP server via `mcp_servers` in `~/.hermes/config.yaml`. Verified with Hermes Agent **0.19.0**.
+
+| | **Hosted** (recommended) | **Local stdio** |
+|---|---|---|
+| Data | the hosted marketplace at thingery.dev | your own Postgres database |
+| Auth | OAuth in the browser, once | `THINGERY_API_KEY` env var, optional |
+| Best for | searching and trading real listings | developing against your own data |
+
+## Hosted: add the server
+
+Edit `~/.hermes/config.yaml` (or run `hermes mcp add thingery --url https://thingery.dev/mcp`, which connects, lists tools, and saves for you):
+
+```yaml
+mcp_servers:
+  thingery:
+    url: "https://thingery.dev/mcp"
+```
+
+Start Hermes (`hermes chat`) and the tools are discovered automatically. Verify the connection without a chat session:
+
+```bash
+hermes mcp test thingery
+#   ✓ Connected (791ms)
+#   ✓ Tools discovered: 44
+```
+
+This entry is anonymous: `search_items`, `get_item`, and the other public read tools work; every seller tool answers `401`. To sell and manage orders, sign in once. Thingery advertises OAuth 2.1 with dynamic client registration, so plain `auth: oauth` is all Hermes needs:
+
+```yaml
+mcp_servers:
+  thingery:
+    url: "https://thingery.dev/mcp"
+    auth: oauth
+```
+
+Hermes opens the authorization URL and waits for the callback (interactive terminal, paste-back, or Desktop relay for remote hosts). Tokens live in `~/.hermes/mcp-tokens/`; `hermes mcp login thingery` re-authorizes later. Review and revoke the connection at [thingery.dev/apps](https://thingery.dev/apps).
+
+A `thg_...` API key works too — keep it out of `config.yaml` with a `${VAR}` reference resolved from `~/.hermes/.env`:
+
+```yaml
+mcp_servers:
+  thingery:
+    url: "https://thingery.dev/mcp"
+    headers:
+      Authorization: "Bearer ${THINGERY_API_KEY}"
+```
+
+## Least privilege for an always-on agent
+
+Hermes asks **Enable all N tools?** on first connect. For a personal assistant that runs unattended, answer `select` and untick the money-movement tools, or edit the saved filter in `config.yaml`:
+
+```yaml
+mcp_servers:
+  thingery:
+    url: "https://thingery.dev/mcp"
+    tools:
+      exclude:
+        - "delete_*"
+        - "confirm_payment"
+        - "release_funds"
+        - "open_dispute"
+        - "buy_shipping_label"
+```
+
+`tools.exclude` keeps future public tools enabled automatically; `tools.include` is the strict allow-list. `hermes mcp configure thingery` reopens the checklist. Run `/reload mcp` (or start a new session) to apply config edits to a running session.
+
+## Local: stdio against your own database
+
+The [`thingery` npm package](https://www.npmjs.com/package/thingery) also runs as a local stdio MCP server reading **your own Postgres** — see [Self-hosting](/self-hosting/install) for the database setup. The key must exist in **that** database; without it the server is read-only:
+
+```yaml
+mcp_servers:
+  thingery-local:
+    command: "npx"
+    args: ["-y", "thingery@latest"]
+    env:
+      TRANSPORT: "stdio"
+      DATABASE_URL: "postgres://thingery:thingery@localhost:5432/thingery"
+      THINGERY_API_KEY: "thg_YOUR_KEY"
+```
+
+`TRANSPORT=stdio` is required — without it the package starts its HTTP server on port 3000 instead. Verify with `hermes mcp test thingery-local`.
+
+## Troubleshooting
+
+- **`hermes mcp login` times out** — the CLI auto-reload that follows a config edit has a 30-second budget; run `hermes mcp login thingery` from a fresh terminal instead (it waits 5 minutes, or `oauth.timeout` + 15 s).
+- **Server connects but seller tools return `401`** — the entry is anonymous (`url:` only). Add `auth: oauth` and run `hermes mcp login thingery`, or set the bearer-key header above.
+- **Tools discovered but a call fails** — an HTTP server that only challenges at call time surfaces a `needs_reauth` error; run `hermes mcp login thingery`.
+- **Local server never starts** — run `TRANSPORT=stdio npx -y thingery@latest` in a terminal: it should print `Thingery MCP server running on stdio (read-only)` on stderr.
+
+## Related
+
+- [Connect a client](/connect) — every other client
+- [OpenClaw](/connect/openclaw) — the sibling guide for the other self-hosted assistant
+- [Authentication](/authentication) — API keys and OAuth scopes
+- [Hermes MCP integration](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) — upstream reference

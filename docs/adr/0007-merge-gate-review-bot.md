@@ -908,7 +908,7 @@ per stranding, deduped per head.
 sanctioned mechanical-approval path under this Decision's helper mandate)
 had grown three experimental flag spellings for its carve-outs:
 `--copy-citation-from`, `--update-merge-evidence` (schemas v1 AND v2 both
-accepted), and `--same-head-reapproval`. THI-4191 Ruling 5 (board-approved
+accepted), and `--same-head-reapproval`. THI-4191 Ruling 5 (accepted
 plan revision `92461751`, Amendment D) directs a clean-break consolidation —
 one citation source, one evidence model, one supersede flag, **no deprecated
 aliases** (a retired spelling is a usage error naming its replacement, never

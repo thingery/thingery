@@ -29,6 +29,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { authorizationServerDoc, protectedResourceDoc } from "../src/oauth.js";
 import { TOOL_NAMES } from "../src/mcp-gate.js";
 import { FLAG_CONDITIONAL_TOOLS, PROTECTED_TOOLS, SESSION_ONLY_TOOLS, registerTools } from "../src/tools.js";
 
@@ -255,5 +256,62 @@ describe("public/.well-known/agents.json vs the registered tool set", () => {
     // get_wanted live in wanted_tools); public_tools is their lane list.
     const publicSeen = groups.flatMap(([, names]) => names).filter((n) => ANONYMOUS_TOOLS.has(n));
     expect(new Set(publicSeen).size).toBe(publicSeen.length);
+  });
+});
+
+// THI-4227: the two OAuth discovery documents are generated in src/oauth.ts
+// (not hand-maintained), but nothing pinned their SHAPE — a renamed field or
+// dropped endpoint would silently break client discovery the same way an
+// unlisted tool did (the THI-814 F1 failure mode). Pin the served contract
+// here: the RFC 9728 protected-resource document, the RFC 8414 authorization
+// server document, and the literal well-known route strings in oauth.ts.
+const oauthSource = readFileSync(new URL("../src/oauth.ts", import.meta.url), "utf8");
+const ISSUER = "https://thingery.dev";
+
+describe("OAuth discovery metadata documents (src/oauth.ts, THI-4227) vs the served contract", () => {
+  it("protected-resource document carries the RFC 9728 contract", () => {
+    const doc = protectedResourceDoc(ISSUER) as Record<string, unknown>;
+    expect(doc.resource).toBe(`${ISSUER}/mcp`);
+    expect(doc.authorization_servers).toEqual([ISSUER]);
+    expect(doc.bearer_methods_supported).toEqual(["header"]);
+    // scopes_supported must stay inside the AS doc's scopes_supported and
+    // match the scope actually issued at /oauth/token.
+    const asDoc = authorizationServerDoc(ISSUER) as { scopes_supported: string[] };
+    const prScopes = doc.scopes_supported as string[];
+    expect(prScopes.length).toBeGreaterThan(0);
+    for (const s of prScopes) {
+      expect(asDoc.scopes_supported, `protected-resource scope ${s} not in AS scopes_supported`).toContain(s);
+    }
+  });
+
+  it("authorization-server document keeps DCR + PKCE + endpoints discoverable", () => {
+    const doc = authorizationServerDoc(ISSUER) as Record<string, unknown>;
+    expect(doc.issuer).toBe(ISSUER);
+    expect(doc.authorization_endpoint).toBe(`${ISSUER}/oauth/authorize`);
+    expect(doc.token_endpoint).toBe(`${ISSUER}/oauth/token`);
+    expect(doc.registration_endpoint, "DCR endpoint must stay advertised (RFC 7591)").toBe(
+      `${ISSUER}/oauth/register`,
+    );
+    expect(doc.revocation_endpoint).toBe(`${ISSUER}/oauth/revoke`);
+    expect(doc.response_types_supported).toEqual(["code"]);
+    expect(doc.grant_types_supported).toEqual(["authorization_code", "refresh_token"]);
+    expect(doc.token_endpoint_auth_methods_supported).toEqual(["none"]); // public clients
+    expect(doc.code_challenge_methods_supported).toEqual(["S256"]); // OAuth 2.1: no plain
+    expect(doc.authorization_response_iss_parameter_supported).toBe(true);
+  });
+
+  it("well-known route literals stay mounted in src/oauth.ts", () => {
+    // The served URLs are part of the discovery contract (agents.json
+    // resource_metadata and the 401 WWW-Authenticate pointer quote them).
+    for (const route of [
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-authorization-server",
+      "/oauth/register",
+      "/oauth/authorize",
+      "/oauth/token",
+      "/oauth/revoke",
+    ]) {
+      expect(oauthSource, `route literal ${route} no longer mounted in src/oauth.ts`).toContain(route);
+    }
   });
 });

@@ -92,6 +92,34 @@ export interface BoughtLabel {
   trackingCode: string;
 }
 
+/** Normalized label-refund status (label-void spec D1, THI-4120). `unknown`
+ *  is DISTINCT from every terminal: an unrecognized provider status maps here
+ *  and must never be auto-advanced to accepted/rejected (explicit state
+ *  machine lens — only fresh provider evidence may move it). */
+export type LabelRefundStatus = "queued" | "pending" | "accepted" | "rejected" | "unknown";
+
+/** The normalized refund record both refund transport calls return
+ *  (label-void spec D1). Provider response bodies never leak past the
+ *  transport — domain fields only, same privacy discipline as BoughtLabel. */
+export interface LabelRefund {
+  refundId: string; // provider refund object id (Shippo object_id)
+  status: LabelRefundStatus;
+  /** Provider echo of the refunded label's transaction id, when the wire
+   *  carries it; the caller keys its registry on the transaction id it
+   *  already holds (label-void spec D3b), so absence is not an error. */
+  transactionId?: string;
+}
+
+/** The provider has no such operation (static capability, e.g. label refunds
+ *  on EasyPost — label-void spec D1, ops-manual there). Server-constant
+ *  message only; callers surface provider_unsupported, never this text. */
+export class UnsupportedOperation extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsupportedOperation";
+  }
+}
+
 /** Non-2xx provider response, with the provider's error code when present.
  *  Adapters map provider faults onto this; service layers catch it to decide
  *  re-quote vs surface. EasyPostError (src/easypost.ts) is a subclass, so
@@ -242,6 +270,7 @@ export function pickRate(
  */
 export function normalizeProviderError(providerId: ShippingProviderId, op: string, err: unknown): Error {
   if (err instanceof ProviderError || err instanceof TerminalProviderError) return err;
+  if (err instanceof UnsupportedOperation) return err; // typed capability contract — never rewritten
   if (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError")) return err;
   const bounded = new Error(`${providerId} ${op} failed`);
   bounded.cause = err;
@@ -272,10 +301,12 @@ export function withBoundedProviderErrors(p: ShippingProvider): ShippingProvider
     id: p.id,
     displayName: p.displayName,
     supportsAddressVerification: p.supportsAddressVerification,
+    supportsLabelRefund: p.supportsLabelRefund,
     isConfigured: () => p.isConfigured(),
     createShipment: guarded("create_shipment", p.createShipment),
     buyLabel: guarded("buy_label", p.buyLabel),
     registerTracker: guarded("register_tracker", p.registerTracker),
+    refundLabel: guarded("refund_label", p.refundLabel),
     verifyWebhook: (raw, headers) => p.verifyWebhook(raw, headers),
     parseWebhook: (raw) => p.parseWebhook(raw),
     dedupeId: (raw) => p.dedupeId(raw),
@@ -340,6 +371,21 @@ export interface ShippingProvider {
    *  the service skips the check BEFORE caps (no budget consumed — the
    *  availability pre-check, invariant 1 of the verification spec). */
   readonly supportsAddressVerification: boolean;
+
+  /** Static capability flag (label-void spec D1, THI-4120): false ⇒
+   *  refundLabel always rejects with UnsupportedOperation and callers refuse
+   *  BEFORE any provider call (provider_unsupported). */
+  readonly supportsLabelRefund: boolean;
+
+  /** Refund/void a previously bought label of THIS provider, keyed by the
+   *  stored transaction id (Shippo POST /refunds). Null iff not configured
+   *  (degraded). Rejects UnsupportedOperation when supportsLabelRefund is
+   *  false; ProviderError on provider faults; the outcome stays otherwise
+   *  recoverable (the caller's claim record + sweep re-POST). Transport-only:
+   *  idempotency (claim-before-POST) is the CALLER's — no retry logic here
+   *  (label-void spec D1/D3b). Bounded by LABEL_REFUND_TIMEOUT_MS
+   *  (default 30 000). */
+  refundLabel(transactionId: string): Promise<LabelRefund | null>;
 
   /** Advisory address verification. Null ⇔ verification unavailable (provider
    *  key unset OR unsupported capability) — the callers' `not_checked`.

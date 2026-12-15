@@ -1156,6 +1156,42 @@ export function renderSecurityEmailChange(p: {
   return { subject, text, html };
 }
 
+/** `security.paypal_handle_change.v1` — THI-3736 (verdict THI-3709 Q4): the
+ *  PayPal.me payout-redirect handle on the seller's shop was saved or
+ *  cleared. The handle redirects FUTURE buyer payments, so the notice states
+ *  the exact change and points at Settings. Account-less security row (no
+ *  account gate, no preference class — it always lands). The "cleared"
+ *  wording stays true even for a no-op clear (after the call the shop has
+ *  no handle), so "every clear" can fire without lying. */
+export function renderPaypalHandleChange(p: {
+  baseUrl?: string;
+  change: "set" | "cleared";
+  username?: string;
+  country?: string;
+}): RenderedEmail {
+  const set = p.change === "set";
+  const subject = set
+    ? "PayPal payment handle changed on your shop — Thingery"
+    : "PayPal payments turned off on your shop — Thingery";
+  const paragraph = set
+    ? `The PayPal payment handle on your Thingery shop is now paypal.me/${p.username ?? ""}` +
+      (p.country ? ` (country ${p.country})` : "") +
+      ". Future buyers who pay you through PayPal direct will land on that PayPal page. " +
+      "If you made this change, no action is needed. If you did NOT make this change, reply to this email immediately — buyer payments are being redirected to the PayPal account on file."
+    : "The PayPal payment handle was removed from your Thingery shop, so buyers can no longer pay you through the PayPal direct link. " +
+      "If you made this change, no action is needed. If you did NOT make this change, reply to this email immediately — someone may be interfering with your payout settings.";
+  const text = paragraph + `\n\n— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Security notice",
+    tone: "problem",
+    heading: set ? "PayPal handle changed." : "PayPal payments turned off.",
+    paragraph,
+    origin: p.baseUrl ?? "",
+    button: p.baseUrl ? { label: "Open Settings", url: `${p.baseUrl}/account/settings` } : undefined,
+  });
+  return { subject, text, html };
+}
+
 /** `seller.stale_sale_warning.v1` / `seller.stuck_transit_warning.v1` — the
  * sweep's early warning before the hard deadline cancels/refunds. */
 export function renderSellerDeadlineWarning(p: OrderFacts & { kind: "stale_sale" | "stuck_transit" }): RenderedEmail {
@@ -1443,6 +1479,14 @@ export function renderOrderEmail(
         perspective: str("perspective") === "new" ? "new" : "old",
         fromEmail: str("from_email") ?? "",
         toEmail: str("to_email") ?? "",
+      });
+    // THI-3736 (verdict THI-3709 Q4): payout-redirect handle saved/cleared.
+    case "security.paypal_handle_change":
+      return renderPaypalHandleChange({
+        baseUrl,
+        change: str("change") === "cleared" ? "cleared" : "set",
+        username: str("username"),
+        country: str("country"),
       });
     case "seller.stale_sale_warning":
       return renderSellerDeadlineWarning({ ...facts, kind: "stale_sale" });

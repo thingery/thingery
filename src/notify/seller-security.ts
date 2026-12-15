@@ -29,7 +29,7 @@
 // security email payloads carry the addresses and hold timestamps the
 // rendered mail itself states — nothing else.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type Stripe from "stripe";
 import type { OrderFlowConfig } from "../config.js";
@@ -290,4 +290,44 @@ export async function applyAccountUpdatedSellerSecurity(p: {
       client: p.db,
     });
   }
+}
+
+/** THI-3736 (Security verdict THI-3709 Q4 — the binding P5 gate): the
+ * PayPal.me handle is a payout-redirect credential — a hijacked seller
+ * session can silently point FUTURE buyer payments at a different PayPal
+ * account. Every successful handle save/clear plans ONE seller security
+ * email to the address of record, stating the change and pointing at
+ * Settings. Account-less `security.*` row (bank-change precedent): no
+ * account gate, no preference class — security mail always lands. The
+ * dedupe key is unique per write (randomUUID): every save/clear sends
+ * exactly once; a retried PUT is a NEW write and a NEW notice, which is
+ * what "every save" means. Rides the caller's transaction — a rolled-back
+ * write leaves no half-planned mail behind. No/NULL address of record →
+ * nothing to send (the `paypal_handle_write` security event still names
+ * the seller for ops). */
+export async function planPaypalHandleChangeEmail(
+  db: PoolClient,
+  p: { sellerId: string; action: "save" | "clear"; username?: string; country?: string },
+): Promise<void> {
+  const seller = (
+    await db.query<{ email: string | null }>("SELECT email FROM sellers WHERE id = $1", [p.sellerId])
+  ).rows[0];
+  if (!seller?.email) return;
+  const payload: Record<string, unknown> =
+    p.action === "save"
+      ? { change: "set", username: p.username, country: p.country }
+      : { change: "cleared" };
+  const rendered = renderOrderEmail("security.paypal_handle_change", payload, notifyConfig().publicBaseUrl);
+  await db.query(
+    `INSERT INTO email_outbox (notification_id, to_email, subject, template, payload, dedupe_key)
+     VALUES (NULL, $1, $2, $3, $4::jsonb, $5)
+     ON CONFLICT (dedupe_key) DO NOTHING`,
+    [
+      seller.email,
+      rendered.subject,
+      "security.paypal_handle_change.v1",
+      JSON.stringify(payload),
+      `security.paypal_handle:${p.sellerId}:${randomUUID()}`,
+    ],
+  );
 }

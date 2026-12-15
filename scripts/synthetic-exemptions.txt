@@ -17,15 +17,24 @@
 # reason the exemption stands; unexplained entries are rejected in review.
 # Entries are removed the day their reason lapses.
 #
+# EMPTY-FOREVER NORM: this list is expected to remain empty permanently.
+# Standing production accounts are provisioned directly into the first-party
+# identity space (docs/ops-smoke-policy.md "Two identity spaces") and never
+# need an entry. The file is kept as defense-in-depth scaffolding for future
+# identity collisions — an emergency valve, not an available carve-out: any
+# future entry requires the Security gate above PLUS an explicit, recorded
+# decision. With the list empty, both consumers build no exemption clause
+# and the dead-exemption alarm stays silent.
+#
 # Format contract — enforced fail-closed by both consumers (exit 2 on any
 # malformed line, never skip-and-continue; THI-4065 R1):
 #   - one exact email per line; full-line '#' comments and blank lines ignored
 #   - strict local@domain.tld; no wildcards, no quotes, no whitespace,
 #     no inline comments, max 254 chars
 #
-# THI-822: the persistent first-party feed destination account (the thi822
-# feed account; sanctioned standing exception to same-run cleanup,
-# ops-smoke-policy rule 2 — the nightly feed sync authenticates as this
-# seller, so deleting it breaks the feed pipeline; decision recorded on
-# THI-822).
-ops+thi822+20261210t0516z@thingery.test
+# Empty since 2026-12-15: the single entry this file once carried — the
+# thi822 feed-account standing exception to same-run cleanup (decision on
+# THI-822) — was removed when the account was migrated out of fixture
+# identity space to the first-party convention (THI-4074 Phase 3). Its
+# identity now lives in production space, where the canonical predicate
+# never reaches it.

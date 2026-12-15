@@ -105,6 +105,7 @@ rejected with `400` rather than silently falling back to the full tool set.
 |---|---|
 | First search and first listing | [Quickstart](https://docs.thingery.dev/quickstart) |
 | Claude, ChatGPT, Cursor, VS Code, OpenCode, Pi, stdio, plain HTTP | [Connect a client](https://docs.thingery.dev/connect) |
+| Claude Desktop: hosted connector + verified `claude_desktop_config.json` | [Claude Desktop](https://docs.thingery.dev/connect/claude-desktop) |
 | OAuth and API keys | [Authentication](https://docs.thingery.dev/authentication) |
 | Selling, buying, orders, alerts, wanted board | [Guides](https://docs.thingery.dev/guides/selling) |
 | Bulk import from a shop export (CSV/XLSX) | [Import guide](https://docs.thingery.dev/guides/import-cli) |

@@ -90,7 +90,7 @@ first upgrade; review the shipped registry in
 
 ## Run over stdio
 
-The package also runs as a local stdio MCP server, with no web server, which clients like Claude Desktop can start themselves:
+The package also runs as a local stdio MCP server, with no web server, which clients like Claude Desktop can start themselves. `TRANSPORT=stdio` is required — without it the package boots its web server:
 
 ```json
 {
@@ -99,6 +99,7 @@ The package also runs as a local stdio MCP server, with no web server, which cli
       "command": "npx",
       "args": ["-y", "thingery"],
       "env": {
+        "TRANSPORT": "stdio",
         "DATABASE_URL": "postgres://thingery:thingery@localhost:5432/thingery",
         "THINGERY_API_KEY": "thg_YOUR_KEY"
       }

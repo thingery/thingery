@@ -36,6 +36,22 @@ for (const r of refs) if (typeof r === "string" && r.startsWith("./")) console.l
   cp "$here/$rel" "$stage/$rel"
 done
 
-(cd "$stage" && zip -qrX "$out" .)
+# Submission hygiene (THI-3385): the ZIP must not carry desktop-app packaging
+# leftovers or credential-looking content — assert on the staged tree so the
+# checks cover exactly what gets packaged.
+forbidden_paths=$(find "$stage" -mindepth 1 \( -name 'hooks' -o -name 'apps' -o -name '*.app.json' \) || true)
+if [[ -n "$forbidden_paths" ]]; then
+  echo "FAIL: forbidden paths in staged package (hooks/apps/.app.json are not plugin content):" >&2
+  echo "$forbidden_paths" >&2
+  exit 1
+fi
+secret_hits=$(grep -rIl -i -E 'secret|password|BEGIN PRIVATE KEY' "$stage" || true)
+if [[ -n "$secret_hits" ]]; then
+  echo "FAIL: credential-looking strings in staged package:" >&2
+  echo "$secret_hits" >&2
+  exit 1
+fi
+
+cd "$stage" && zip -qrX "$out" .
 echo "Built $out:"
 unzip -l "$out"

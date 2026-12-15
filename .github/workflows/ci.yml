@@ -197,11 +197,4 @@ jobs:
       - name: Build bundle (regenerate manifest, validate, pack)
         run: npm run build:mcpb
       - name: Unpack artifact and secret-scan its contents
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/mcpb-unpacked && mkdir -p /tmp/mcpb-unpacked
-          unzip -q build/mcpb/thingery-*.mcpb -d /tmp/mcpb-unpacked
-          ! grep -rEI \
-            'thg_[A-Za-z0-9]{8,}|sk-ant-|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bap]-[A-Za-z0-9-]{10,}|postgres(ql)?://[^"'\'']+:[^@"'\''']+@' \
-            /tmp/mcpb-unpacked
-          echo "bundle contents clean"
+        run: bash scripts/check-mcpb-secrets.sh build/mcpb/thingery-*.mcpb

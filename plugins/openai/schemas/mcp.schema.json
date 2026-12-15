@@ -85,6 +85,9 @@
         },
         "headers": {
           "$ref": "#/$defs/headers"
+        },
+        "extensions": {
+          "$ref": "#/$defs/serverExtensions"
         }
       },
       "required": ["type", "url"],
@@ -104,6 +107,9 @@
         },
         "headers": {
           "$ref": "#/$defs/headers"
+        },
+        "extensions": {
+          "$ref": "#/$defs/serverExtensions"
         }
       },
       "required": ["type", "url"],
@@ -114,6 +120,14 @@
       "type": "object",
       "additionalProperties": {
         "type": "string"
+      }
+    },
+    "serverExtensions": {
+      "title": "Server entry extensions",
+      "description": "Vendor extensions on a remote server entry. Not in the published agent-plugins.org 1.0.0 schema — this vendored copy is patched to accept the OpenAI submission convention (developers.openai.com/plugins/deploy/submission): extensions[\"com.openai\"].auth declares the server's authentication for portal upload. Contents are client-specific and unconstrained here; validate.mjs checks the auth block against the submission rules.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
       }
     }
   }

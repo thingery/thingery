@@ -1,34 +1,47 @@
 # OpenAI plugin package — Thingery ([THI-218](https://github.com/thingery/thingery))
 
 Submission package for the ChatGPT connector directory: Thingery's MCP server
-`https://thingery.dev/mcp` (parent THI-212). Tool surface re-synced 2026-11-26
-(THI-1581): the server registers 46 tools (`src/tools.ts`) — a connector's
-`tools/list` shows **43 of them** (36 OAuth-protected + 7 public reads); the
-other 3 are session-only account-settings tools (`SESSION_ONLY_TOOLS`), never
-listed for OAuth/API credentials. The Claude directory profile serves a
-separate 18-tool subset. This package exercises 6 of the 43.
+`https://thingery.dev/mcp` (parent THI-212). Tool surface verified live
+2026-12-10 (THI-3385): the server registers **46 tools** (`src/tools.ts`) —
+36 OAuth-protected plus 10 public/session reads, of which 3 are session-only
+account-settings tools (`SESSION_ONLY_TOOLS`). A connector's anonymous
+`tools/list` therefore shows **43 tools** (36 OAuth-protected + 7 public
+reads), with the other 3 scoped to `thgs_` login sessions — 43 + 3 = 46.
+The Claude directory profile serves a separate 18-tool subset. This package
+exercises 8 of the 43.
+
+**Submission status:** v1.1.0 package prepared for board submission on
+[THI-3385](https://github.com/thingery/thingery) (parent THI-212; board gate
+2026-12-14). 1.0.0 uploaded without the auth declaration would fail the
+portal's ZIP validation with `mcp_auth_incomplete` — `mcp.json` now carries
+the `extensions["com.openai"].auth` declaration (type `mixed`, DCR client)
+the current submission docs require. Upload and submission are board human
+steps on THI-3385.
 
 ## Contents
 
 | Path              | What                                                     | State |
 | ----------------- | -------------------------------------------------------- | ----- |
 | `plugin.json`     | Agent Plugins 1.0.0 root manifest (OpenAI extension: listing, review, publication) | **final** |
-| `mcp.json`        | MCP server declaration (streamable-http)                 | **final** |
+| `mcp.json`        | MCP server declaration (streamable-http + auth declaration for portal upload) | **final** |
 | `assets/`         | Icons (Thread mark on Sticker yellow/Carbon, THI-1191 brand set) | **final** |
 | `docs/test-cases.md` | 5 positive / 3 negative review cases (detailed, grounded in `src/`) | **final** (mirrored in `plugin.json`) |
 | `validate.mjs`    | Local validation dry run (schemas + submission rules)    | final |
 | `build-zip.sh`    | Builds the submission ZIP (refuses while validation is not clean) | final |
-| `schemas/`        | Vendored Agent Plugins 1.0.0 JSON schemas (repo-only, not in the ZIP) | final |
+| `schemas/`        | Vendored Agent Plugins 1.0.0 JSON schemas (repo-only, not in the ZIP); mcp.schema.json patched to accept the portal's server-entry `extensions` field | final |
 
 ## Authentication (no credentials in the package)
 
-`mcp.json` declares only the server URL. OAuth 2.1 is discovered from
-`https://thingery.dev/.well-known/oauth-authorization-server`
+`mcp.json` declares the server URL plus the auth declaration the OpenAI
+submission docs require (`extensions["com.openai"].auth`, type `mixed`:
+public reads work anonymously, writes need OAuth). OAuth 2.1 is discovered
+from `https://thingery.dev/.well-known/oauth-authorization-server`
 (Authorization Server metadata, ADR 0002): authorization, token and
 **registration endpoints** are advertised, so the portal's connector flow uses
 open **Dynamic Client Registration** (RFC 7591) with PKCE S256 public clients
-— exactly the "dcr" registration method in OpenAI's submission docs. Client
-secrets are never needed and never belong in the package.
+— declared as `"client": {"mode": "dcr"}` with the registration URL, exactly
+per the current submission docs. Client secrets are never needed and never
+belong in the package.
 
 ## Validation dry run
 
@@ -40,10 +53,13 @@ node plugins/openai/validate.mjs
 - exit `2` — blocker-tracked inputs outstanding (draft state; no longer expected)
 - exit `1` — hard failures to fix
 
-Checks: vendored Agent Plugins schemas (ajv, draft 2020-12), OpenAI field
-limits (displayName ≤ 30, shortDescription ≤ 30, longDescription ≤ 4000, …),
+Checks: vendored Agent Plugins schemas (ajv, draft 2020-12), the MCP auth
+declaration (`mcp_auth_incomplete` guard: type `mixed`/`oauth` needs HTTPS
+authorization/token URLs; `dcr` needs `registrationUrl`), OpenAI field
+limits (displayName ≤ 30, longDescription ≤ 4000, …),
 the four MCP-review-required HTTPS URLs, exactly 5 positive / 3 negative test
-cases with all required per-case fields, commerce declaration, referenced
+cases with all required per-case fields (negatives now also require
+`why_not_complete` and `expected_behavior`), commerce declaration, referenced
 icon files (present, PNG, square, ≥ 48 px, ≤ 5 MiB), and rejection of
 forbidden package content (`clientSecret`, `test_credentials`,
 `reviewer_instructions`, nonempty server headers).

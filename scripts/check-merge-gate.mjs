@@ -46,34 +46,35 @@
  *      (`gate-head-coverage pr=<n>`), and a flagged PR is suppressed from
  *      the zero-valid-approval table (one alert per PR — Security-confirmed;
  *      PRs with no bot reviews at all still land in that table).
- *   7. Rule v2 (THI-2394, watermark-gated): semantics mirrored from platform
+ *   7. Rule v2 (THI-2394): semantics mirrored from platform
  *      `scripts/approval-validity.mjs` (THI-2318, PRs #379/#380/#381,
  *      Security sign-off THI-2328) — re-implemented here on purpose; the
- *      repos are separate and nothing imports across them. For merges at or
- *      after RULE_V2_SINCE a counted approval — bot AND human — additionally
- *      requires S1 freshness (`submitted_at` >= the earliest check-run
- *      timestamp on the recorded head — server-side push evidence; the API
- *      exposes `started_at`, see earliestCheckRunAt — commit
- *      dates are forgeable, GraphQL pushedDate is null in practice, and the
- *      2026-12-01 incident dropped push/timeline events for 3 of 5 pushes;
- *      no check runs on the head => unverifiable => refuse), and bot
- *      approvals keep the THI-1989 body-pin requirement under the
- *      maximal-hex-token matcher (a 12–40 hex token case-insensitively
- *      prefixing the head). The incident shape (2026-12-01: GitHub repainted
- *      existing reviews' commit_id onto rewritten heads while preserving
- *      submitted_at — thingery#461/#485/#488) refuses under S1 even though
- *      the repainted commit_id matches the merged head. A desync finding
- *      (S0-equivalent, mirrors the platform exit-7 guard as a detector
- *      finding, marker `gate-desync pr=<n>`) flags merges whose merge
- *      commit's second parent differs from the PR's recorded head.sha — the
- *      pull-ref staleness signature. ACTIVATED (THI-3078 gated flip,
- *      2026-12-06; trigger incident THI-3057, public #556): merges AT/AFTER
- *      RULE_V2_SINCE (2026-12-06T12:00:00Z — the same declared instant as
- *      platform's activation, THI-3071) are judged by the v2 rules; merges
- *      BEFORE it keep the v1 verdict they ran under (retro-flagging them
- *      would be false positives). The flip was gated: Security review +
- *      CEO sign-off recorded on the change PR, per the THI-2318 step-4
- *      sequence and ADR 0007's activation amendment.
+ *      repos are separate and nothing imports across them. A counted
+ *      approval — bot AND human — requires S1 freshness (`submitted_at` >=
+ *      the earliest check-run timestamp on the recorded head — server-side
+ *      push evidence; the API exposes `started_at`, see earliestCheckRunAt
+ *      — commit dates are forgeable, GraphQL pushedDate is null in
+ *      practice, and the 2026-12-01 incident dropped push/timeline events
+ *      for 3 of 5 pushes; no check runs on the head => unverifiable =>
+ *      refuse), and bot approvals keep the THI-1989 body-pin requirement
+ *      under the maximal-hex-token matcher (a 12–40 hex token
+ *      case-insensitively prefixing the head). The incident shape
+ *      (2026-12-01: GitHub repainted existing reviews' commit_id onto
+ *      rewritten heads while preserving submitted_at —
+ *      thingery#461/#485/#488) refuses under S1 even though the repainted
+ *      commit_id matches the merged head. A desync finding (S0-equivalent,
+ *      mirrors the platform exit-7 guard as a detector finding, marker
+ *      `gate-desync pr=<n>`) flags merges whose merge commit's second
+ *      parent differs from the PR's recorded head.sha — the pull-ref
+ *      staleness signature. ACTIVATED (THI-3078 gated flip, 2026-12-06;
+ *      trigger incident THI-3057, public #556) and V2-ONLY (THI-4198 gated
+ *      2026-12-15): the RULE_V2_SINCE watermark and every v1 branch are
+ *      deleted — EVERY merge, pre-activation merges included when
+ *      re-evaluated by a drill or rerun, is judged by rule v2 and may
+ *      newly refuse (accepted, documented consequence; ADR 0007 THI-4198
+ *      addendum). Re-introducing v1 requires a new gated PR (Security
+ *      review + CEO sign-off); it can never happen by reverting a
+ *      constant.
  *   8. `--verify-pr <n>` (THI-2394): single-PR pre-merge coverage verdict —
  *      the mechanical pre-merge step of the public raw-merge SOP (ADR 0007;
  *      THI-2385 scope ruling: on the public repo the sanctioned path is
@@ -82,9 +83,9 @@
  *      PR head ref (exit 7 otherwise — the THI-2318 stale-pull-ref
  *      signature; never merge through a stale sha). Coverage at the live
  *      branch tip is proven when at least one reviewer's latest decisional
- *      approval satisfies the validity rules — v2 (ACTIVATED 2026-12-06,
- *      THI-3078: the production default; `--rule-v2-since` may only move
- *      the boundary EARLIER, for drills): S1 freshness plus a body pin
+ *      approval satisfies the validity rules — rule v2, v2-ONLY (activated
+ *      2026-12-06, THI-3078; the v1 rule and the watermark are deleted,
+ *      THI-4198): S1 freshness plus a body pin
  *      at the tip (bots: pin mandatory — commit_id is never consulted on
  *      the bot path) or, for human approvals, commit_id == tip ("approval
  *      postdating the last push with commit_id == live head", the THI-2385
@@ -112,8 +113,7 @@
  * Usage:
  *   node scripts/check-merge-gate.mjs [--from ISO --to ISO] [--dry-run]
  *       [--fail-on-findings] [--verbose]
- *   node scripts/check-merge-gate.mjs --verify-pr <n> [--rule-v2-since ISO]
- *       [--verbose]
+ *   node scripts/check-merge-gate.mjs --verify-pr <n> [--verbose]
  *
  * Exit codes: 0 ok (findings delivered or none, or --verify-pr coverage
  * proven), 1 findings found with --fail-on-findings, 2 operational error
@@ -203,27 +203,19 @@ export function isDecisionalReviewer(login, mergedMs = null) {
 // boundary — nothing merges to main between it and the actual merge).
 export const HEAD_COVERAGE_EFFECTIVE_MS = Date.parse("2026-11-29T00:00:00Z");
 
-// Rule v2 activation boundary (THI-2394, mirrored from platform
-// scripts/approval-validity.mjs). ACTIVATED (THI-3078 gated flip,
-// 2026-12-06; trigger incident THI-3057 — public #556, 2026-12-06Z: a
+// Rule v2 is ACTIVE and V2-ONLY (activated THI-3078, gated flip, instant
+// 2026-12-06T12:00:00Z — the same declared instant as platform's
+// activation, THI-3071; trigger incident THI-3057 — public #556, a
 // commit-id repaint accepted under v1 by the platform driver, where S2
-// alone would have refused; outcome benign). RULE_V2_SINCE is the DECLARED
-// instant 2026-12-06T12:00:00Z — the same instant the platform flip
-// (THI-3071, platform PR #448) declared, fixed at this flip PR's authoring
-// time: shortly after its planned merge and before the instant itself, so
-// no v1-run merge is retro-judged (the exact merge instant is unknowable
-// pre-merge and a branch-push instant would retro-flag v1-run merges in
-// the sign-off window — both rejected). Merges were held while this gated
-// PR was open (gated-PR-first merge order, ADR 0007), so no merge can land
-// between the instant and this flip. One activation instant across both
-// repos — already Security-reviewed and CEO-signed on the platform change.
-// Merges before the instant keep the v1 verdict they ran under (retro-
-// flagging them would be false positives). The retrospective detector
-// reads ONLY this constant — no env override, so a drill can never
-// retro-flag history (--verify-pr takes --rule-v2-since for drills; it is
-// clamped strengthen-only in main()).
-export const RULE_V2_SINCE = "2026-12-06T12:00:00Z";
-export const RULE_V2_SINCE_MS = RULE_V2_SINCE === null ? null : Date.parse(RULE_V2_SINCE);
+// alone would have refused). THI-4198 (gated 2026-12-15) deleted the
+// RULE_V2_SINCE watermark constant and every v1 branch: EVERY merge —
+// pre-activation merges included, when re-evaluated by drills or reruns —
+// is judged by rule v2 and may newly refuse (accepted, documented
+// consequence; ADR 0007 THI-4198 addendum). There is no rollback-to-v1
+// latent code: re-introducing v1 requires a new gated PR that re-adds it
+// (Security review + CEO sign-off). The retrospective detector has no
+// watermark to consult and no env or flag override — a drill can never
+// weaken the rule.
 
 // THI-1989 B1 pin extraction. Canonical form first: the review helper emits
 // exactly one `Head <sha> pinned.` line (kept in sync with that emission).
@@ -254,7 +246,6 @@ function parseArgs(argv) {
     failOnFindings: false,
     verbose: false,
     verifyPr: null,
-    ruleV2Since: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -267,7 +258,7 @@ function parseArgs(argv) {
       const n = Number(argv[++i]);
       if (!Number.isInteger(n) || n <= 0) throw new Error(`--verify-pr needs a PR number, got: ${argv[i]}`);
       args.verifyPr = n;
-    } else if (a === "--rule-v2-since") args.ruleV2Since = requireIso(argv[++i], a);
+    }
     else throw new Error(`unknown argument: ${a}`);
   }
   if (args.verifyPr !== null && (args.from || args.to || args.dryRun)) {
@@ -374,8 +365,9 @@ async function listMergedPRs(fromMs, toMs) {
  * reviews submitted after it (the detector's merge-time cutoff); null keeps
  * everything (--verify-pr has no merge time yet). Ties keep the FIRST-seen
  * review (`prev.submitted_at <= t` strictly-later wins, equal timestamps keep
- * the earlier entry) — preserved byte-identically from the pre-v2 loop so v1
- * verdicts cannot shift. Reviews with unparsable submitted_at pass this
+ * the earlier entry) — tie-break preserved byte-identically across the
+ * v1→v2 and v2-only transitions so historical verdicts cannot shift from
+ * selection-order changes. Reviews with unparsable submitted_at pass this
  * selection and fail closed later in the counting rules (THI-2003 pattern). */
 export function latestDecisional(reviews, cutoffMs = null) {
   const latest = new Map();
@@ -392,66 +384,37 @@ export function latestDecisional(reviews, cutoffMs = null) {
 
 /** Approvals valid at merge time: per reviewer, their latest pre-merge
  * decisional review (COMMENTED/PENDING are transparent) counts only if it
- * satisfies the attachment rule — see validApprovals/approvalCounts. */
+ * satisfies rule v2 — see validApprovals. */
 async function countValidApprovals(pr, mergedMs) {
   const reviews = await paged(`/repos/${REPO}/pulls/${pr.number}/reviews`, (j) => j);
-  // v2 needs the push evidence on the recorded head (S1); v1 windows skip the
-  // extra read (pre-watermark merges were gated by v1).
-  const v2Active = RULE_V2_SINCE_MS !== null && mergedMs >= RULE_V2_SINCE_MS;
-  const checkRuns = v2Active
-    ? await paged(`/repos/${REPO}/commits/${pr.head?.sha}/check-runs`, (j) => j.check_runs)
-    : null;
+  // Rule v2 is v2-ONLY (THI-4198): the push evidence on the recorded head
+  // (S1) is read for every scanned merge — there is no v1 window.
+  const checkRuns = await paged(`/repos/${REPO}/commits/${pr.head?.sha}/check-runs`, (j) => j.check_runs);
   return validApprovals(pr, mergedMs, reviews, checkRuns);
 }
 
 /** Pure core of countValidApprovals (testability, verdictCitationViolation
  * pattern): the latest-per-reviewer selection over an already-fetched review
- * list, filtered by the attachment rule. Rule v2 (mergedMs >= v2SinceMs;
- * default RULE_V2_SINCE_MS, null until the gated activation): S1 freshness
- * plus S2/body-pin-or-attachment per v2ApprovalVerdict — mirrored from
- * platform rule v2 (THI-2318); `checkRuns` is the check runs observed on
- * pr.head.sha (S1 evidence; pass [] only alongside a null watermark).
- * Pre-watermark merges keep the v1 rule — they were gated by v1 and
- * retro-flagging them would be false positives. */
-export function validApprovals(pr, mergedMs, reviews, checkRuns = null, v2SinceMs = RULE_V2_SINCE_MS) {
+ * list, filtered by rule v2 — v2-ONLY since THI-4198 (activated THI-3078,
+ * 2026-12-06T12:00:00Z; the v1 rule and the RULE_V2_SINCE watermark are
+ * deleted): S1 freshness plus S2/body-pin-or-attachment per
+ * v2ApprovalVerdict at EVERY merge time — pre-activation merges, when
+ * re-evaluated by drills or reruns, may newly refuse (accepted, documented
+ * consequence; ADR 0007 THI-4198 addendum). `checkRuns` is the check runs
+ * observed on pr.head.sha (S1 evidence; null/[] refuses — fail closed).
+ * The THI-2774 retirement grandfather (isDecisionalReviewer, merge-time
+ * scoped) is unchanged — load-bearing for thingery#520 (kept by the
+ * THI-4191 plan rev 92461751, Amendment C). */
+export function validApprovals(pr, mergedMs, reviews, checkRuns = null) {
   const latest = latestDecisional(reviews, mergedMs);
-  const v2Active = v2SinceMs !== null && mergedMs >= v2SinceMs;
   return [...latest.values()].filter((r) =>
-    v2Active
-      ? v2ApprovalVerdict(r, { tip: pr.head?.sha ?? null, checkRuns: checkRuns ?? [] }).ok
-      : approvalCounts(r, pr, mergedMs),
+    v2ApprovalVerdict(r, { tip: pr.head?.sha ?? null, checkRuns: checkRuns ?? [], mergedMs }).ok,
   );
 }
 
-/** Attachment rule for a latest-per-reviewer approval. Bot approvals
- * submitted at or after HEAD_COVERAGE_EFFECTIVE_MS (THI-1989): GitHub's
- * `commit_id` is no longer consulted — it is re-anchored by GitHub on head
- * movement, so it cannot prove which commit was approved; the approval
- * counts only when its body pins the merged head (pinnedHeadShas), keeping
- * the valid-approval stat in agreement with head coverage. Non-bot reviewers
- * and pre-effective approvals keep the legacy rule: counts when attached to
- * the merged head commit (or when commit_id/head is unknown). A bot review
- * whose submitted_at is unparsable counts never (THI-2003, fail-closed):
- * pre-effective grandfathering cannot be proven, so it must not fall through
- * to the legacy commit_id rule — the last commit_id read on the bot path. */
-function approvalCounts(review, pr, mergedMs) {
-  if (review.state !== "APPROVED") return false;
-  const login = review.user?.login ?? "";
-  const isBot = isDecisionalReviewer(login, mergedMs);
-  // THI-2774: a retired identity counts only for proven pre-as-of merges;
-  // post-as-of (or unknown merge time) it counts as NOTHING — it must never
-  // fall through to the human commit_id rule below.
-  if (!isBot && RETIRED_REVIEWER_LOGINS.has(login)) return false;
-  const submittedMs = Date.parse(review.submitted_at ?? "");
-  if (isBot) {
-    if (Number.isNaN(submittedMs)) return false; // THI-2003: fail closed, never commit_id
-    if (submittedMs >= HEAD_COVERAGE_EFFECTIVE_MS) {
-      const head = pr.head?.sha?.toLowerCase();
-      return !!head && pinnedHeadShas(review.body ?? "").has(head);
-    }
-  }
-  return !review.commit_id || !pr.head?.sha || review.commit_id === pr.head.sha;
-}
+// (v1 attachment rule approvalCounts deleted — THI-4198, gated
+// 2026-12-15: rule v2 is v2-ONLY; the v1 verdict chain no longer exists in
+// this repo. Re-introducing it requires a new gated PR.)
 
 /** THI-1989 B1: pinned head SHAs declared by a review body. Anchored first on
  * the exact canonical `Head <sha> pinned.` line — helper emission is
@@ -631,11 +594,15 @@ export function desyncFinding(pr, mergeCommit) {
  * of those bodies → null. Otherwise a finding: kind `uncovered` (approvals
  * exist and pin other SHAs — the #450 signature) or `unpinned` (no approved
  * body has a parsable pin at all — fail-closed, evidence chain broken).
+ * Rule v2 (v2-ONLY since THI-4198): the v2-grammar pin (12–40 hex token
+ * prefixing the head) also proves coverage — the same matcher that makes a
+ * bot approval count, so the coverage stat and the valid-approval stat
+ * cannot contradict each other.
  * Returns null when the check does not apply: not merged, pre-effective, no
  * merged head SHA, or no qualifying bot approvals (PRs with no bot reviews
  * are the zero-valid-approval detector's job, not this one). Non-bot reviews
  * never provide coverage even when passed in. */
-export function headCoverageViolation(pr, botReviews, v2 = false) {
+export function headCoverageViolation(pr, botReviews) {
   const mergedMs = Date.parse(pr?.merged_at ?? "");
   if (Number.isNaN(mergedMs) || mergedMs < HEAD_COVERAGE_EFFECTIVE_MS) return null;
   const head = pr.head?.sha?.toLowerCase();
@@ -654,11 +621,11 @@ export function headCoverageViolation(pr, botReviews, v2 = false) {
     for (const sha of pinnedHeadShas(r.body ?? "")) pinned.add(sha);
   }
   if (pinned.has(head)) return null;
-  // Rule v2 window (v2 = true): a body pin in the v2 grammar (12–40 hex
+  // Rule v2 (v2-ONLY, THI-4198): a body pin in the v2 grammar (12–40 hex
   // token prefixing the head, no `head` keyword) also proves coverage —
   // without this, a v2-counted approval would still be reported `uncovered`
   // by the v1-grammar extraction, contradicting the valid-approval stat.
-  if (v2 && approved.some((r) => bodyPinsHead(r.body ?? "", head))) return null;
+  if (approved.some((r) => bodyPinsHead(r.body ?? "", head))) return null;
   return {
     kind: pinned.size ? "uncovered" : "unpinned",
     number: pr.number,
@@ -780,13 +747,11 @@ function driftEntries(protection) {
 /** --verify-pr <n>: single-PR pre-merge coverage verdict (item 8 of the
  * header). S0 first (always on — a live guard, active before the rule-v2
  * flip exactly like the platform driver's), then coverage at the live
- * branch tip under the validity rules. `v2SinceMs` defaults to the module
- * watermark — ACTIVATED (THI-3078), so the default verdict is rule v2;
- * `--rule-v2-since` is the drill override, clamped to never postdate the
- * production watermark (strengthen-only), and it never touches the
- * retrospective detector. Exit codes: 0 coverage proven, 3 no valid
- * coverage, 5 PR not open / not to main, 7 S0 desync, 2 usage/API error. */
-export async function verifyPullRequest(number, { verbose = false, v2SinceMs = RULE_V2_SINCE_MS } = {}) {
+ * branch tip under rule v2 — v2-ONLY since THI-4198 (the watermark and the
+ * drill flag are gone; the rule cannot be weakened from the CLI). Exit
+ * codes: 0 coverage proven, 3 no valid coverage, 5 PR not open / not to
+ * main, 7 S0 desync, 2 usage/API error. */
+export async function verifyPullRequest(number, { verbose = false } = {}) {
   const prRes = await api(`/repos/${REPO}/pulls/${number}`);
   if (!prRes.ok) {
     console.error(`gate-integrity: --verify-pr: GET pulls/${number} -> HTTP ${prRes.status}`);
@@ -828,47 +793,28 @@ export async function verifyPullRequest(number, { verbose = false, v2SinceMs = R
   }
 
   const reviews = await paged(`/repos/${REPO}/pulls/${number}/reviews`, (j) => j);
-  const v2Active = v2SinceMs !== null;
-  const checkRuns = v2Active ? await paged(`/repos/${REPO}/commits/${tip}/check-runs`, (j) => j.check_runs) : null;
+  // Rule v2 is v2-ONLY (THI-4198): the push evidence is always read; there
+  // is no v1 branch and no watermark to override.
+  const checkRuns = await paged(`/repos/${REPO}/commits/${tip}/check-runs`, (j) => j.check_runs);
   const nowMs = Date.now();
   const candidates = [...latestDecisional(reviews, null).values()].filter(
     (r) => r.state === "APPROVED" && !Number.isNaN(Date.parse(r.submitted_at ?? "")) && Date.parse(r.submitted_at) <= nowMs,
   );
   if (verbose) {
-    const earliest = v2Active ? earliestCheckRunAt(checkRuns, tip) : null;
-    console.log(`gate-integrity: verify-pr #${number} — live tip ${tip.slice(0, 12)}, rules ${v2Active ? `rule v2 (since ${new Date(v2SinceMs).toISOString()})` : "v1 (rule v2 not activated)"}${earliest ? `, earliest push evidence on tip ${earliest}` : ""}, ${candidates.length} decisional approval(s) on record`);
+    const earliest = earliestCheckRunAt(checkRuns, tip);
+    console.log(`gate-integrity: verify-pr #${number} — live tip ${tip.slice(0, 12)}, rules rule v2 (v2-only, THI-4198)${earliest ? `, earliest push evidence on tip ${earliest}` : ""}, ${candidates.length} decisional approval(s) on record`);
   }
   const verdicts = candidates.map((r) => {
-    if (v2Active) {
-      // mergedMs: null — open-PR paths never grandfather (THI-2774): a
-      // retired identity refuses here regardless of the retirement instant.
-      const verdict = v2ApprovalVerdict(r, { tip, checkRuns, mergedMs: null });
-      return { login: r.user?.login ?? "(none)", submitted: r.submitted_at, ok: verdict.ok, failures: verdict.failures };
-    }
-    const ok = approvalCounts(r, pr, nowMs);
-    const cid = r.commit_id ? String(r.commit_id).slice(0, 12) : "(none)";
-    const headSha = String(pr.head?.sha ?? tip);
-    const subMs = Date.parse(r.submitted_at ?? "");
-    const botPostEffective =
-      BOT_REVIEWER_LOGINS.has(r.user?.login ?? "") && !Number.isNaN(subMs) && subMs >= HEAD_COVERAGE_EFFECTIVE_MS;
-    // Name the ACTUAL failed v1 check: post-THI-1989 bot approvals are decided
-    // by body pin alone (commit_id is never consulted — GitHub re-anchors it
-    // on head movement, so printing a commit_id/head comparison can show two
-    // identical values and mislead the operator; live-observed on PR #495).
-    const reason = botPostEffective
-      ? `v1 bot attachment rule not met: review body does not pin head ${headSha.slice(0, 12)} (THI-1989: commit_id is never consulted for post-effective bot approvals — GitHub re-anchors it on head movement; observed commit_id ${cid})`
-      : `v1 attachment rule not met: commit_id ${cid} != head ${headSha.slice(0, 12)} and no body pin`;
-    return {
-      login: r.user?.login ?? "(none)",
-      submitted: r.submitted_at,
-      ok,
-      failures: ok ? [] : [`${reason} — request fresh review (drills: re-run with --rule-v2-since <ISO> to move the boundary earlier)`],
-    };
+    // Rule v2 (v2-ONLY, THI-4198): S1 freshness + S2/body-pin-or-attachment.
+    // mergedMs: null — open-PR paths never grandfather (THI-2774): a
+    // retired identity refuses here regardless of the retirement instant.
+    const verdict = v2ApprovalVerdict(r, { tip, checkRuns, mergedMs: null });
+    return { login: r.user?.login ?? "(none)", submitted: r.submitted_at, ok: verdict.ok, failures: verdict.failures };
   });
   for (const v of verdicts) {
     console.log(
       v.ok
-        ? `  ${v.login}: PASS (${v2Active ? "rule v2" : "v1"} — submitted ${v.submitted})`
+        ? `  ${v.login}: PASS (rule v2 — submitted ${v.submitted})`
         : `  ${v.login}: REFUSE —
 ${v.failures.map((f) => `    ${f}`).join("\n")}`,
     );
@@ -1221,16 +1167,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (args.verifyPr !== null) {
     try {
-      return await verifyPullRequest(args.verifyPr, {
-        verbose: args.verbose,
-        // Drill override (THI-2394), strengthen-only: a drill watermark may
-        // move EARLIER than the production constant, never later (??
-        // Infinity keeps the clamp a no-op if a gated rollback re-nulls it).
-        v2SinceMs:
-          args.ruleV2Since === null
-            ? RULE_V2_SINCE_MS
-            : Math.min(Date.parse(args.ruleV2Since), RULE_V2_SINCE_MS ?? Infinity),
-      });
+      return await verifyPullRequest(args.verifyPr, { verbose: args.verbose });
     } catch (err) {
       console.error(`gate-integrity: operational error: ${err.message}`);
       return 2;
@@ -1249,22 +1186,18 @@ export async function main(argv = process.argv.slice(2)) {
     const details = [];
     for (const pr of prs) {
       const mergedMs = Date.parse(pr.merged_at);
-      // v2 needs the push evidence on the recorded head; v1 windows skip the
-      // extra reads (pre-watermark merges were gated by v1).
-      const v2Active = RULE_V2_SINCE_MS !== null && mergedMs >= RULE_V2_SINCE_MS;
+      // Rule v2 is v2-ONLY (THI-4198): push evidence and the merge commit are
+      // read for every scanned merge (S1 + the S0-equivalent desync finding);
+      // there is no v1 window.
       const reviews = await paged(`/repos/${REPO}/pulls/${pr.number}/reviews`, (j) => j);
-      const checkRuns = v2Active
-        ? await paged(`/repos/${REPO}/commits/${pr.head?.sha}/check-runs`, (j) => j.check_runs)
-        : null;
+      const checkRuns = await paged(`/repos/${REPO}/commits/${pr.head?.sha}/check-runs`, (j) => j.check_runs);
       const valid = validApprovals(pr, mergedMs, reviews, checkRuns);
       const botReviews = reviews.filter((r) => isDecisionalReviewer(r.user?.login ?? "", mergedMs));
-      const coverage = headCoverageViolation(pr, botReviews, v2Active);
+      const coverage = headCoverageViolation(pr, botReviews);
       if (coverage) headCoverage.push({ number: pr.number, merged_at: pr.merged_at, ...coverage });
-      if (v2Active) {
-        const mc = await api(`/repos/${REPO}/commits/${pr.merge_commit_sha}`);
-        const d = desyncFinding(pr, mc.ok ? mc.json : null);
-        if (d) desync.push({ number: pr.number, merged_at: pr.merged_at, ...d });
-      }
+      const mc = await api(`/repos/${REPO}/commits/${pr.merge_commit_sha}`);
+      const d = desyncFinding(pr, mc.ok ? mc.json : null);
+      if (d) desync.push({ number: pr.number, merged_at: pr.merged_at, ...d });
       const citeFindings = valid
         .map((r) => (verdictCitationExempt(pr.number, r) ? null : verdictCitationViolation(r, mergedMs)))
         .filter(Boolean);

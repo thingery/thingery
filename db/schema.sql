@@ -703,6 +703,21 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS reversal JSONB;
 -- CHAR(3) to match orders.currency (N1).
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payout_amount_cents BIGINT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payout_currency CHAR(3);
+-- Label void/refund history (spec docs/specs/label-void-refund.md D0, THI-4121):
+-- the NON-live history/registry key on the order row. Unlike label_purchase it
+-- survives label_purchase = NULL (the void transition #5c nulls the live
+-- snapshot; this archive stays). Hosts exactly two sub-keys, both written only
+-- by src/label-void.ts (PR3) and read by the A2 budget aggregation
+-- (todayLabelSpendCents) — the voided[] archive must keep counting against the
+-- daily budget or void→re-buy loops would evade it:
+--   voided[]  — archive of superseded label snapshots (the full label_purchase
+--               as it stood, plus voided_at / voided_by)
+--   refunds   — the single refund registry, an object keyed by carrier
+--               transaction_id: {status, refund_id, attempts, source,
+--               claimed_at, updated_at} per label
+-- No CHECK constraint, same as label_purchase — shape enforced in code where
+-- it is read. Expand-only: defaulted + additive, inert to rolled-back code.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS label_history JSONB NOT NULL DEFAULT '{}'::jsonb;
 DO $$
 BEGIN
   -- Widen the status CHECK with 'completed' (off_platform terminal state, §11.2).

@@ -27,6 +27,18 @@ export async function planAccountNotification(p: {
   dedupeKey: string;
   client?: PoolClient;
 }): Promise<string | null> {
+  // THI-3863 ops.* writer invariant: this writer plans account-row
+  // notifications (buyer./seller. vocabulary). The reserved ops./operator.
+  // namespaces are gate-exempt account-less mail — they may be written only
+  // by server-side code in src/notify/ via the account-less writer
+  // (planAccountlessEmail, module-private to operator.ts), never through
+  // this generic path. Fail loud: a reserved namespace here is a programming
+  // error, not a runtime condition.
+  if (/^(ops|operator)\./.test(p.eventType)) {
+    throw new Error(
+      `planAccountNotification: eventType "${p.eventType}" is in the reserved ops./operator. namespace — rows in those namespaces are written only by server-side notify code via the account-less writer (planAccountlessEmail); see the ops.* writer invariant, spec THI-3863`,
+    );
+  }
   const own = !p.client;
   const client = p.client ?? (await pool.connect());
   try {

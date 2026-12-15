@@ -16,6 +16,21 @@
 // report's own transaction; the sweep delivers it off the request path.
 // Same dark-default knob (REPORT_ALERT_EMAIL), same PII-minimal body
 // discipline, same at-most-once dedupe.
+//
+// THI-3863 — ops.* writer invariant (Security verdict THI-4172 APPROVE):
+// every email_outbox row whose template starts with "ops." is written by
+// server-side code inside src/notify/ through the account-less writer path
+// below (planAccountlessEmail, module-private to this file), with the
+// recipient resolved server-side (deployment env alias or sellers-table
+// lookup) — never from request, MCP, webhook, or other end-user-influenced
+// input. End-user-influenced fields enter ops.* payloads only through
+// reviewed, length-capped, HTML-escaped fields (today: the report
+// motivation). The two generic writers reject the reserved namespaces at
+// plan time (planAccountNotification in items.ts, planSecurityEmailRows in
+// seller-security.ts), and the writer file set plus the single pinned ops.*
+// template are CI-enforced by tests/notify-outbox-writers.test.ts — a new
+// writer or ops.* template lands only by consciously updating that
+// allowlist (the review moment where this invariant is re-affirmed).
 
 import { pool } from "../db.js";
 import type { PoolClient } from "pg";

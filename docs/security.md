@@ -546,6 +546,18 @@ store only — the delivery sweep marks those sends `skipped`, never sends
 (`src/notify/delivery.ts`). Automatic provider-bounce marking lands with Phase 2; the
 suppression column is honored today.
 
+**ops.* writer invariant — live (THI-3863).** Account-less `operator.*` / `ops.*` rows are
+exempt from the verification gate by design (internal operator and report mailboxes, not
+marketplace accounts), so the namespace is pinned: every `ops.*` outbox row is written by
+server-side notify code only (`src/notify/`, through the account-less writer
+`planAccountlessEmail`), recipients resolved server-side — never from request, MCP, or
+webhook input; user-influenced content enters `ops.*` payloads only through reviewed,
+length-capped, HTML-escaped fields (today: the report motivation, 10–1000 chars, escaped by
+the template). The two generic notification writers reject the reserved
+`ops.*`/`operator.*` namespaces at plan time, and the outbox-writer file set plus the
+single pinned `ops.*` template are CI-enforced (`tests/notify-outbox-writers.test.ts`) —
+a new writer lands only by consciously updating that allowlist.
+
 **Policy classes — planned (Phase 2).** Money/security-critical mail (receipts,
 refunds, disputes, chargebacks) will not be disableable; ordinary transactional mail
 (shipped, sold, reminders) will be opt-out per channel; the digest will be opt-in with

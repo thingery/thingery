@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { setStripeForTests } from "../src/stripe.js";
 import { applyTransition, IllegalTransitionError } from "../src/orders.js";
 import { createOrder, shareShippingAddress } from "../src/order-flow.js";
-import { OrderFlowError, confirmPayment, confirmReceipt, openDispute, recordTracking, releaseFunds, buyShippingLabel, MAX_LABELS_PER_SELLER_PER_DAY } from "../src/fulfillment.js";
+import { OrderFlowError, confirmPayment, confirmReceipt, openDispute, recordTracking, releaseFunds, buyShippingLabel, quoteShippingLabel, buyQuoteShippingLabel, resolveLabelProvider, MAX_LABELS_PER_SELLER_PER_DAY, type LabelPurchaseSnapshot } from "../src/fulfillment.js";
 import { runSweeps, MAX_TRACKER_REGISTRATION_ATTEMPTS } from "../src/orders-sweep.js";
 import { registerTools } from "../src/tools.js";
 import { pool } from "../src/db.js";
@@ -653,6 +653,7 @@ describe.skipIf(!available)("fulfillment tools (DB)", () => {
       expect(snap.rate_id).toBe("rate_dhl_eur");
       expect(snap.cost_cents).toBe(990);
       expect(snap.currency).toBe("EUR");
+      expect(snap.provider).toBe("easypost"); // label-void D2: self-classifying snapshot
       expect(String(snap.bought_at)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
       const quota = await db.query<{ used: number }>("SELECT used FROM seller_label_quota WHERE seller_id = $1", [sellerId]);
       expect(quota.rows[0].used).toBe(1);
@@ -1030,6 +1031,8 @@ describe.skipIf(!available)("fulfillment tools (DB)", () => {
       expect(again.label.cost).toBe(first.label.cost);
       expect(again.label.tracking_code).toBe("LP0001");
       expect(again.note).toContain("already purchased");
+      const snapAfter = (await db.query<{ label_purchase: Record<string, unknown> }>("SELECT label_purchase FROM orders WHERE id = $1", [order.id])).rows[0].label_purchase;
+      expect(snapAfter.provider).toBe("easypost"); // D2 additive keys ride the snapshot without disturbing the replay guard
       const quota = await db.query<{ used: number }>("SELECT used FROM seller_label_quota WHERE seller_id = $1", [sellerId]);
       expect(quota.rows[0].used).toBe(1);
     } finally {
@@ -1592,6 +1595,224 @@ describe.skipIf(!available)("fulfillment tools (DB)", () => {
       expect(evts.rows[1].payload).toMatchObject({ tracking_code: "SAN1", attempt: 2, source: "sweep" });
     } finally {
       globalThis.fetch = realFetch;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Label void PR2 (THI-4121): D2 persistence, D2 lazy resolution, R1 budget.
+  // ------------------------------------------------------------------------
+
+  it("D2 flat Shippo purchase persists transaction_id + provider:'shippo' — self-classifying snapshot", async () => {
+    const { order, restore } = await seedSoldOrderWithLabels(undefined, { mode: "stripe" });
+    const sp = withShippoProvider();
+    try {
+      const result = await buyShippingLabel(order.id, sellerId, BUY_INPUT);
+      expect(result.order.status).toBe("label_issued");
+      const snap = (await db.query<{ label_purchase: LabelPurchaseSnapshot }>("SELECT label_purchase FROM orders WHERE id = $1", [order.id])).rows[0].label_purchase;
+      expect(snap.provider).toBe("shippo");
+      expect(snap.transaction_id).toBe("tx_ok"); // the stubbed POST /transactions object_id
+      expect(snap.resolution).toBeUndefined(); // no negative cache on a self-classified snapshot
+    } finally {
+      sp.restore();
+      restore();
+    }
+  });
+
+  it("D2 quote-mode Shippo purchase persists the same keys — provider survives quote plumbing", async () => {
+    const order = await seedQuoteModeSoldOrder();
+    const sp = withShippoProvider();
+    try {
+      const result = await buyShippingLabel(order.id, sellerId, { fromAddress: FROM_ADDR });
+      expect(result.order.status).toBe("label_issued");
+      const snap = (await db.query<{ label_purchase: LabelPurchaseSnapshot }>("SELECT label_purchase FROM orders WHERE id = $1", [order.id])).rows[0].label_purchase;
+      expect(snap.funded_by).toBe("buyer_quote");
+      expect(snap.provider).toBe("shippo");
+      expect(snap.transaction_id).toBe("tx_ok");
+    } finally {
+      sp.restore();
+    }
+  });
+
+  describe("resolveLabelProvider (label-void D2 lazy resolution)", () => {
+    const RATE_LEG = { object_id: "rate_leg", provider: "DHL Germany", servicelevel: { name: "Paket National" }, amount: "4.50", currency: "EUR" };
+    const LEGACY_SNAP = {
+      shipment_id: "shp_leg", rate_id: "rate_leg", carrier: "DHL Germany", service: "Paket National",
+      cost_cents: 450, currency: "EUR", bought_at: "2026-11-01T00:00:00.000Z", // pre-D2: no provider/transaction_id
+    };
+
+    /** Seeds a sold order carrying an old-shape snapshot + carrier/tracking. */
+    async function seedLegacy(over: Record<string, unknown> = {}) {
+      const order = await seedOrder();
+      await confirmPayment(order.id, sellerId);
+      await db.query("UPDATE orders SET label_purchase = $2::jsonb, carrier = 'DHL Germany', tracking_code = 'LP0001' WHERE id = $1", [
+        order.id,
+        JSON.stringify({ ...LEGACY_SNAP, ...over }),
+      ]);
+      return order;
+    }
+
+    /** GET /transactions (paginated) + GET /rates/{id} stub, counting calls. */
+    function scanStub(pages: unknown[][], rate: Record<string, unknown> = RATE_LEG) {
+      const calls: string[] = [];
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.startsWith("https://api.goshippo.com/transactions")) {
+          const page = Number(new URL(url).searchParams.get("page") ?? "1");
+          const results = pages[page - 1] ?? [];
+          return new Response(JSON.stringify({ count: results.length, page, results }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (url.startsWith("https://api.goshippo.com/rates/")) {
+          return new Response(JSON.stringify(rate), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        throw new Error(`scanStub: unhandled ${url}`);
+      }) as unknown as typeof fetch;
+      return { calls, restore: () => { globalThis.fetch = realFetch; } };
+    }
+
+    function shippoEnv(): void {
+      process.env.SHIPPING_PROVIDER = "shippo";
+      process.env.SHIPPO_API_KEY = "shippo_test_KEY";
+    }
+
+    it("NULL label_purchase → 'none' with ZERO provider calls (R8 null gate)", async () => {
+      const order = await seedOrder();
+      await confirmPayment(order.id, sellerId);
+      shippoEnv();
+      const row = (await db.query<{ label_purchase: unknown }>("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0];
+      const { calls, restore } = scanStub([[]]);
+      try {
+        await expect(resolveLabelProvider(row as never)).resolves.toBe("none");
+        expect(calls).toHaveLength(0); // a tracking_code must never drive a provider lookup
+      } finally {
+        restore();
+      }
+    });
+
+    it("self-classified snapshot: provider key answers instantly — zero calls", async () => {
+      const order = await seedLegacy({ provider: "shippo", transaction_id: "tx_old" });
+      shippoEnv();
+      const row = (await db.query("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0];
+      const { calls, restore } = scanStub([[]]);
+      try {
+        await expect(resolveLabelProvider(row as never)).resolves.toBe("shippo");
+        expect(calls).toHaveLength(0);
+      } finally {
+        restore();
+      }
+    });
+
+    it("EasyPost-era provider key → 'none', zero calls (Shippo-only scope)", async () => {
+      const order = await seedLegacy({ provider: "easypost" });
+      shippoEnv();
+      const row = (await db.query("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0];
+      const { calls, restore } = scanStub([[]]);
+      try {
+        await expect(resolveLabelProvider(row as never)).resolves.toBe("none");
+        expect(calls).toHaveLength(0);
+      } finally {
+        restore();
+      }
+    });
+
+    it("legacy miss negative-caches → retry burns ZERO provider calls (spec §7)", async () => {
+      const order = await seedLegacy();
+      shippoEnv();
+      const { calls, restore } = scanStub([[{ object_id: "other", status: "SUCCESS", tracking_number: "OTHER", rate: "rate_leg" }]]);
+      try {
+        const row = (await db.query("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0];
+        await expect(resolveLabelProvider(row as never)).resolves.toBe("none");
+        const callsAfterFirst = calls.length;
+        expect(callsAfterFirst).toBeGreaterThan(0);
+        const snap = (await db.query<{ label_purchase: LabelPurchaseSnapshot }>("SELECT label_purchase FROM orders WHERE id = $1", [order.id])).rows[0].label_purchase;
+        expect(snap.resolution).toMatchObject({ provider: "none" });
+        expect(typeof (snap.resolution as { checked_at?: string }).checked_at).toBe("string");
+        const reread = (await db.query("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0]; // a retry sees the persisted cache
+        await expect(resolveLabelProvider(reread as never)).resolves.toBe("none");
+        expect(calls.length).toBe(callsAfterFirst); // zero provider calls on the retry
+      } finally {
+        restore();
+      }
+    });
+
+    it("legacy hit caches transaction_id + provider into the snapshot — resolution runs once", async () => {
+      const order = await seedLegacy();
+      shippoEnv();
+      const { calls, restore } = scanStub([[{ object_id: "tx_leg", status: "SUCCESS", tracking_number: "LP0001", rate: "rate_leg" }]]);
+      try {
+        const row = (await db.query("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0];
+        await expect(resolveLabelProvider(row as never)).resolves.toBe("shippo");
+        const callsAfterFirst = calls.length;
+        const snap = (await db.query<{ label_purchase: LabelPurchaseSnapshot }>("SELECT label_purchase FROM orders WHERE id = $1", [order.id])).rows[0].label_purchase;
+        expect(snap.transaction_id).toBe("tx_leg");
+        expect(snap.provider).toBe("shippo");
+        expect(snap.resolution).toBeUndefined();
+        const reread = (await db.query("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0]; // a retry sees the classified snapshot
+        await expect(resolveLabelProvider(reread as never)).resolves.toBe("shippo");
+        expect(calls.length).toBe(callsAfterFirst); // answered from the now-classified snapshot
+      } finally {
+        restore();
+      }
+    });
+
+    it("scan error THROWS (not a miss) and does not negative-cache — the next attempt retries", async () => {
+      const order = await seedLegacy();
+      shippoEnv();
+      const realFetch = globalThis.fetch;
+      const failing = vi.fn(async () => new Response(JSON.stringify({ detail: "boom" }), { status: 500 }));
+      globalThis.fetch = failing as unknown as typeof fetch;
+      try {
+        const row = (await db.query("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0];
+        await expect(resolveLabelProvider(row as never)).rejects.toThrow();
+        const snap = (await db.query<{ label_purchase: LabelPurchaseSnapshot }>("SELECT label_purchase FROM orders WHERE id = $1", [order.id])).rows[0].label_purchase;
+        expect(snap.resolution).toBeUndefined(); // never negative-cache an unresolved scan
+        expect(failing).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    });
+
+    it("Shippo unconfigured → 'none' with zero calls and NO negative cache (transient)", async () => {
+      const order = await seedLegacy();
+      // beforeEach deletes SHIPPING_PROVIDER/SHIPPO_API_KEY → deployment boots easypost, unconfigured
+      const { calls, restore } = scanStub([[]]);
+      try {
+        await expect(resolveLabelProvider(order as never)).resolves.toBe("none");
+        expect(calls).toHaveLength(0);
+        const snap = (await db.query<{ label_purchase: LabelPurchaseSnapshot }>("SELECT label_purchase FROM orders WHERE id = $1", [order.id])).rows[0].label_purchase;
+        expect(snap.resolution).toBeUndefined(); // retryable once Shippo is configured
+      } finally {
+        restore();
+      }
+    });
+  });
+
+  it("R1: voided[] spend counts against today's label budget — nulling label_purchase cannot hide it", async () => {
+    const spy = spyLog();
+    const { order, ep, restore } = await seedSoldOrderWithLabels();
+    const s1 = sellerId; // seedOrder below rotates the harness seller — pin it
+    try {
+      // Another order holds a voided (archived) label bought today:
+      const other = await seedOrder();
+      await confirmPayment(other.id, sellerId); // `other` belongs to the rotated harness seller — budget is platform-wide
+      const today = new Date().toISOString();
+      const yesterday = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+      await db.query("UPDATE orders SET label_history = $2::jsonb WHERE id = $1", [other.id, JSON.stringify({ voided: [{ cost_cents: 19500, currency: "EUR", voided_at: today }] })]);
+      process.env.LABEL_DAILY_BUDGET_CENTS = "20000";
+      const blocked = await buyShippingLabel(order.id, s1, BUY_INPUT).catch((e: unknown) => e as OrderFlowError);
+      expect((blocked as OrderFlowError).code).toBe("label_budget_exceeded");
+      expect(ep.buyCalls()).toBe(0); // the provider was never called — budget gates first
+      const events = securityLines(spy, "label_budget_exceeded");
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ daily_total_cents: 19500, budget_cents: 20000 }); // voided[] counts
+      // Yesterday's voided spend falls out of the window (UTC date prefix):
+      await db.query("UPDATE orders SET label_history = $2::jsonb WHERE id = $1", [other.id, JSON.stringify({ voided: [{ cost_cents: 19500, currency: "EUR", voided_at: yesterday }] })]);
+      const bought = await buyShippingLabel(order.id, s1, BUY_INPUT);
+      expect(bought.order.status).toBe("label_issued");
+      expect(ep.buyCalls()).toBe(1); // quota untouched by voids — the buy proceeds
+    } finally {
+      spy.mockRestore();
+      restore();
     }
   });
 });

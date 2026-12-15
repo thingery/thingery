@@ -347,4 +347,114 @@ describe.skipIf(!available)("/api/me/paypal settings (THI-3706 §5.1, P3-b)", ()
     });
     expect(put.status).toBe(429);
   });
+
+  // THI-3736 (verdict THI-3709 Q4 — the binding P5 gate): every successful
+  // save/clear plans ONE seller security email to the address of record
+  // (account-less `security.paypal_handle_change.v1` outbox row). Own
+  // sellers so the shared limiter buckets above never interfere.
+  describe("seller security email on every save/clear (THI-3736)", () => {
+    let emailId = "";
+    let emailCookie = "";
+    let noEmailId = "";
+    let noEmailCookie = "";
+    beforeAll(async () => {
+      const mk = async (withEmail: boolean): Promise<string> => {
+        const r = await db.query<{ id: string }>(
+          `INSERT INTO sellers (email, password_hash, display_name) VALUES ($1, 'x', 'THI-3736 handle email gate') RETURNING id`,
+          [withEmail ? `thi3736-${runTag}-${crypto.randomUUID().slice(0, 8)}@example.test` : null],
+        );
+        return r.rows[0].id;
+      };
+      emailId = await mk(true);
+      noEmailId = await mk(false);
+      emailCookie = `${SESSION_COOKIE}=${signSession(emailId)}`;
+      noEmailCookie = `${SESSION_COOKIE}=${signSession(noEmailId)}`;
+    });
+
+    /** The planned notices for one seller, oldest first. */
+    async function notices(id: string): Promise<Array<{ to_email: string; subject: string; template: string; payload: Record<string, unknown> }>> {
+      const { rows } = await db.query<{
+        to_email: string;
+        subject: string;
+        template: string;
+        payload: Record<string, unknown>;
+      }>(
+        `SELECT to_email, subject, template, payload FROM email_outbox
+          WHERE dedupe_key LIKE 'security.paypal_handle:' || $1 || ':%'
+          ORDER BY created_at ASC, id ASC`,
+        [id],
+      );
+      return rows;
+    }
+
+    it("first save → exactly one notice to the address of record, stating the handle", async () => {
+      const res = await fetch(`${base}/api/me/paypal`, {
+        ...PUT_INIT,
+        headers: { ...PUT_INIT.headers, cookie: emailCookie },
+        body: JSON.stringify({ username: "GateShop", country: "IT", attested: true }),
+      });
+      expect(res.status).toBe(200);
+      const rows = await notices(emailId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        to_email: expect.stringContaining(`thi3736-${runTag}-`),
+        template: "security.paypal_handle_change.v1",
+        payload: { change: "set", username: "GateShop", country: "IT" },
+      });
+      expect(rows[0].subject).toContain("PayPal payment handle changed");
+    });
+
+    it("every save emails: an overwrite plans a SECOND notice (new handle)", async () => {
+      const res = await fetch(`${base}/api/me/paypal`, {
+        ...PUT_INIT,
+        headers: { ...PUT_INIT.headers, cookie: emailCookie },
+        body: JSON.stringify({ username: "GateShop2", country: "DE", attested: true }),
+      });
+      expect(res.status).toBe(200);
+      const rows = await notices(emailId);
+      expect(rows).toHaveLength(2);
+      expect(rows[1].payload).toEqual({ change: "set", username: "GateShop2", country: "DE" });
+    });
+
+    it("clear (set→unset) → one cleared notice; no-op clear → still one (verdict: every clear)", async () => {
+      const del = await fetch(`${base}/api/me/paypal`, { method: "DELETE", headers: { cookie: emailCookie } });
+      expect(del.status).toBe(200);
+      const rows = await notices(emailId);
+      expect(rows).toHaveLength(3);
+      expect(rows[2]).toMatchObject({ template: "security.paypal_handle_change.v1", payload: { change: "cleared" } });
+      expect(rows[2].subject).toContain("PayPal payments turned off");
+      // No-op clear: idempotent route, and the "turned off" wording stays
+      // true — the notice fires (letter of the verdict).
+      const del2 = await fetch(`${base}/api/me/paypal`, { method: "DELETE", headers: { cookie: emailCookie } });
+      expect(del2.status).toBe(200);
+      expect(await notices(emailId)).toHaveLength(4);
+    });
+
+    it("rejected save → NO notice (nothing changed; audit side is the security event)", async () => {
+      const res = await fetch(`${base}/api/me/paypal`, {
+        ...PUT_INIT,
+        headers: { ...PUT_INIT.headers, cookie: emailCookie },
+        body: JSON.stringify({ username: "bad handle!", country: "IT", attested: true }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: "invalid_username" });
+      expect(await notices(emailId)).toHaveLength(4);
+    });
+
+    it("seller with NULL email → write succeeds, no notice planned", async () => {
+      const res = await fetch(`${base}/api/me/paypal`, {
+        ...PUT_INIT,
+        headers: { ...PUT_INIT.headers, cookie: noEmailCookie },
+        body: JSON.stringify({ username: "NoAddr", country: "IT", attested: true }),
+      });
+      expect(res.status).toBe(200);
+      expect(await notices(noEmailId)).toHaveLength(0);
+    });
+
+    it("rate-limited write → NO notice (the 429 seller never planned one)", async () => {
+      // limitedCookie's bucket is exhausted above (its PUT was 429, its
+      // GETs plan nothing); DB-only read — no route call to re-burn it.
+      expect(await notices(limitedId)).toHaveLength(0);
+    });
+  });
 });

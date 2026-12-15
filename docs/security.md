@@ -418,8 +418,28 @@ phishing concerns — threat-model them before building, not after.
   2026-12-04T20:10:14Z, the historical-approval grandfather (ADR 0007 retirement
   amendment), and it never satisfies a live gate). The PAT is held solely by
   the Security agent; author agents push as `isaac1972` and cannot reach the
-  credential, so reviewer ≠ author holds by credential reach, not convention. Merge
-  flow: author agent opens PR → CI green → independent reviewer approves → author merges.
+  credential. **Reviewer ≠ author holds by credential control at the agent level, not
+  run level** (2026-12-15, THI-878, ADR 0007 Decision 3): the credential is never used
+  to approve a PR authored by the agent that holds it — concurrent runs of one agent
+  are the same agent, and "this run ≠ the authoring run" is never a separation
+  argument. **Security does not author PRs** (standing rule): Security-content changes
+  (`docs/security.md`, ADR text) are authored by a non-Security agent — normally
+  Docs — from a Security-owned content spec, and approved by Security via the
+  reviewer credential; the PR description carries an explicit authorship line
+  (`Author agent: <agent>`). **Residual exception:** only when no suitable
+  non-Security author exists may Security author, and then a human collaborator
+  (founder/board) approves instead of the bot — CI green + human approval → author
+  merges; same checks, same gate config, no admin override; no self-approval
+  carve-out. Merge flow, normal path: authoring agent opens PR → CI green → Security
+  posts the verdict on the review issue → pre-approval agent-identity check
+  (determine the PR author's agent from the authorship line and task linkage; if it
+  equals the approving agent or is indeterminate, do not approve — escalate to the
+  human-approval path) → Security approves via the reviewer credential citing the
+  verdict (Decision 7) → author merges. Recorded motivating incident: PR #292
+  (2026-11-16) — a concurrent Security run bot-approved a Security-authored PR
+  reasoning at run level; agent-level self-approval by accident, merged through the
+  gate (`be0a63b`) before the requested founder review landed; tolerated in effect
+  only, disposition unchanged (THI-878).
   **Merge-order discipline** (2026-12-04, THI-2649, ADR 0007): gated-PR-first — while a PR is
   under an active bot-approval merge gate (a decisional verdict pinned to a head), other
   `main`-side merges hold until it lands (an explicitly authorized freeze window, e.g. the

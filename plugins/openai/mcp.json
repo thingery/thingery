@@ -3,7 +3,18 @@
   "mcpServers": {
     "thingery": {
       "type": "streamable-http",
-      "url": "https://thingery.dev/mcp"
+      "url": "https://thingery.dev/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "mixed",
+            "authorizationUrl": "https://thingery.dev/oauth/authorize",
+            "tokenUrl": "https://thingery.dev/oauth/token",
+            "registrationUrl": "https://thingery.dev/oauth/register",
+            "client": { "mode": "dcr" }
+          }
+        }
+      }
     }
   }
 }

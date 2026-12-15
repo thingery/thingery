@@ -62,6 +62,18 @@ const botReview = (overrides: Record<string, unknown> = {}) => ({
 
 const FULL_SHA = "0123456789abcdef0123456789abcdef01234567";
 
+// ---- THI-4198 v2-only fixtures: rule v2 requires a FULL 40-hex tip (S2 pins
+// and human commit_id attachment are defined on it; earliestCheckRunAt
+// string-matches the head), so the v2 counting suites below use a full-SHA
+// head plus S1 check-run evidence. The legacy short-SHA `mergedPr` fixtures
+// stay for the headCoverageViolation suites (no full-SHA requirement there).
+const FULL_HEAD = "902b191a1b2c3d4e5f60718293a4b5c6d7e8f902";
+const OTHER_HEAD = "51124df0a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const fullPr = (overrides: Record<string, unknown> = {}) => mergedPr({ head: { sha: FULL_HEAD }, ...overrides });
+// earliest run 20 min post-effective — before botReview's default 30.
+const CHECK_RUNS_FULL = [{ name: "ci", head_sha: FULL_HEAD, created_at: postEffectiveIso(20) }];
+const CHECK_RUNS_FULL_PRE = [{ name: "ci", head_sha: FULL_HEAD, created_at: preEffectiveIso(120) }];
+
 describe("pinnedHeadShas — canonical anchor", () => {
   it("parses the exact canonical line", () => {
     expect(pinnedHeadShas("Head 9ba70f5 pinned.")).toEqual(new Set(["9ba70f5"]));
@@ -193,92 +205,89 @@ describe("headCoverageViolation", () => {
   });
 });
 
-describe("validApprovals — head-pin attachment rule (THI-1989)", () => {
-  it("does not count a post-effective bot approval pinning a different head, even with a matching commit_id", () => {
-    const pr = mergedPr();
-    const review = botReview({ body: "Head 51124df pinned.", commit_id: "902b191" });
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [review])).toEqual([]);
+describe("validApprovals — rule v2 (v2-only, THI-4198)", () => {
+  it("refuses a bot approval pinning a different head, even with a matching commit_id", () => {
+    const pr = fullPr();
+    const review = botReview({ body: `Head ${OTHER_HEAD} pinned.`, commit_id: FULL_HEAD });
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [review], CHECK_RUNS_FULL)).toEqual([]);
   });
 
-  it("counts a post-effective bot approval by body pin alone — commit_id is not consulted", () => {
-    const pr = mergedPr();
-    const review = botReview({ body: "Head 902b191 pinned.", commit_id: "0000000" });
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [review])).toHaveLength(1);
+  it("counts a bot approval by body pin alone — commit_id is not consulted (repainted garbage commit_id still counts with a valid pin)", () => {
+    const pr = fullPr();
+    const review = botReview({ body: `Head ${FULL_HEAD} pinned.`, commit_id: "0000000" });
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [review], CHECK_RUNS_FULL)).toHaveLength(1);
   });
 
-  it("does not count a post-effective bot approval with a correct commit_id but no pin", () => {
-    const pr = mergedPr();
-    const review = botReview({ body: "LGTM", commit_id: "902b191" });
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [review])).toEqual([]);
+  it("refuses a bot approval with a matching commit_id but no pin (S2 unpinned — commit_id never decides the bot path)", () => {
+    const pr = fullPr();
+    const review = botReview({ body: "LGTM", commit_id: FULL_HEAD });
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [review], CHECK_RUNS_FULL)).toEqual([]);
   });
 
-  it("keeps the legacy commit_id rule for pre-effective bot approvals", () => {
-    const pr = mergedPr({ merged_at: preEffectiveIso(60) });
-    const attached = botReview({ body: "LGTM", commit_id: "902b191", submitted_at: preEffectiveIso(90) });
-    const pinnedButStale = botReview({
-      body: "Head 902b191 pinned.",
+  it("pre-effective bot approvals are v2-judged too (THI-4198): commit_id alone refuses, a pin counts — no legacy attachment path", () => {
+    const pr = fullPr({ merged_at: preEffectiveIso(60) });
+    const attached = botReview({ body: "LGTM", commit_id: FULL_HEAD, submitted_at: preEffectiveIso(90) });
+    const pinnedRepainted = botReview({
+      body: `Head ${FULL_HEAD} pinned.`,
       commit_id: "0000000",
       submitted_at: preEffectiveIso(90),
     });
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [attached])).toHaveLength(1);
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [pinnedButStale])).toEqual([]);
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [attached], CHECK_RUNS_FULL_PRE)).toEqual([]);
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [pinnedRepainted], CHECK_RUNS_FULL_PRE)).toHaveLength(1);
   });
 
-  it("keeps the legacy commit_id rule for non-bot reviewers", () => {
-    const pr = mergedPr();
+  it("human reviewers: commit_id == head counts, foreign commit_id without a pin refuses", () => {
+    const pr = fullPr();
     const attached = {
       state: "APPROVED",
       user: { login: "a-human" },
       submitted_at: postEffectiveIso(30),
-      commit_id: "902b191",
+      commit_id: FULL_HEAD,
       body: "LGTM",
     };
     const stale = { ...attached, commit_id: "0000000" };
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [attached])).toHaveLength(1);
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [stale])).toEqual([]);
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [attached], CHECK_RUNS_FULL)).toHaveLength(1);
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [stale], CHECK_RUNS_FULL)).toEqual([]);
   });
 
   it("still applies latest-per-reviewer selection", () => {
-    const pr = mergedPr();
+    const pr = fullPr();
     const earlier = {
       state: "APPROVED",
       user: { login: "a-human" },
       submitted_at: postEffectiveIso(10),
-      commit_id: "902b191",
+      commit_id: FULL_HEAD,
       body: "",
     };
-    const later = { ...earlier, submitted_at: postEffectiveIso(20), commit_id: "0000000" };
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [earlier, later])).toEqual([]);
+    const later = { ...earlier, submitted_at: postEffectiveIso(30), commit_id: "0000000" };
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [earlier, later], CHECK_RUNS_FULL)).toEqual([]);
   });
 });
 
 describe("validApprovals + headCoverageViolation — unparsable submitted_at fails closed (THI-2003)", () => {
   // Defense-in-depth follow-up from the THI-1999 verdict on THI-1989 PR B:
-  // a bot review whose submitted_at parses to NaN must never fall through to
-  // the legacy commit_id rule — pre-effective grandfathering cannot be proven
-  // from an unparsable timestamp, so the review is non-counting, full stop.
-  // GitHub-side this is unreachable today (ISO-8601 always), but the
-  // detector must not depend on that.
+  // a bot review whose submitted_at parses to NaN must never count and must
+  // never supersede a counted review. Under v2 (THI-4198) the fail-closed
+  // arm is S1 itself: an unparsable timestamp is unverifiable evidence.
 
   it("does not count a bot review with a NaN submitted_at, even with a matching commit_id (the THI-1999 finding)", () => {
-    const pr = mergedPr();
-    const review = botReview({ body: "LGTM", commit_id: "902b191", submitted_at: "not-a-timestamp" });
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [review])).toEqual([]);
+    const pr = fullPr();
+    const review = botReview({ body: "LGTM", commit_id: FULL_HEAD, submitted_at: "not-a-timestamp" });
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [review], CHECK_RUNS_FULL)).toEqual([]);
   });
 
   it("does not count a NaN-timestamp bot review even when its body pins the merged head", () => {
-    // No parsable timestamp: neither rule applies, because neither the
-    // grandfathering nor the post-effective branch can be established.
-    const pr = mergedPr();
-    const review = botReview({ body: "Head 902b191 pinned.", commit_id: "0000000", submitted_at: "not-a-timestamp" });
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [review])).toEqual([]);
+    // No parsable timestamp: S1 cannot be evaluated — the pin does not save it.
+    const pr = fullPr();
+    const review = botReview({ body: `Head ${FULL_HEAD} pinned.`, commit_id: "0000000", submitted_at: "not-a-timestamp" });
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [review], CHECK_RUNS_FULL)).toEqual([]);
   });
 
   it("a NaN-timestamp review does not supersede the reviewer's counted approval", () => {
-    const pr = mergedPr();
-    const counted = botReview({ body: "Head 902b191 pinned." });
+    const pr = fullPr();
+    const counted = botReview({ body: `Head ${FULL_HEAD} pinned.` });
     const nan = { ...botReview({ body: "LGTM", commit_id: "0000000" }), submitted_at: "not-a-timestamp" };
-    expect(validApprovals(pr, Date.parse(pr.merged_at), [counted, nan])).toHaveLength(1);
+    expect(validApprovals(pr, Date.parse(pr.merged_at), [counted, nan], CHECK_RUNS_FULL)).toHaveLength(1);
   });
 
   it("a lone NaN-timestamp bot review is outside the coverage check's scope — the zero-valid-approval detector owns the PR", () => {

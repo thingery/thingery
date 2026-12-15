@@ -403,8 +403,8 @@ async function countValidApprovals(pr, mergedMs) {
  * consequence; ADR 0007 THI-4198 addendum). `checkRuns` is the check runs
  * observed on pr.head.sha (S1 evidence; null/[] refuses — fail closed).
  * The THI-2774 retirement grandfather (isDecisionalReviewer, merge-time
- * scoped) is unchanged — load-bearing for thingery#520 (board-approved
- * THI-4191 Amendment C). */
+ * scoped) is unchanged — load-bearing for thingery#520 (kept by the
+ * THI-4191 plan rev 92461751, Amendment C). */
 export function validApprovals(pr, mergedMs, reviews, checkRuns = null) {
   const latest = latestDecisional(reviews, mergedMs);
   return [...latest.values()].filter((r) =>

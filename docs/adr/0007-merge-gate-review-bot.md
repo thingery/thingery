@@ -901,7 +901,7 @@ postdate the head's check runs; cadence sweeps handle this naturally by operatin
 exist). Residual: discovery latency stays cadence-bound (~2–4h); first check-run timing at a
 just-pushed head can briefly read S1-uncovered — harmless over-detection, one extra review task
 per stranding, deduped per head.
-## Amendment 2026-12-15 — rule v2 is v2-ONLY; retirement grandfather retained (THI-4198, board-approved THI-4191 Amendment C)
+## Amendment 2026-12-15 — rule v2 is v2-ONLY; retirement grandfather retained (THI-4198; THI-4191 plan rev 92461751, Amendment C)
 
 This amendment supersedes the rollback posture of the 2026-12-06 activation amendment
 (THI-3078): the RULE_V2_SINCE watermark and every v1 branch are deleted from
@@ -968,8 +968,9 @@ deployment watermarks and the S1 evidence requirement are unchanged by this amen
   rollback path and the weaker CLI invocation — the exact liabilities THI-4198
   removes; a regression or operator error could silently re-arm v1 judging.
 - **(ii) Retire the public retirement grandfather together with the platform one.**
-  Falsifies the #520 retrospective verdict (board ruling THI-4191 Amendment C:
-  the grandfather is load-bearing there); rejected by the board.
+  Falsifies the #520 retrospective verdict (THI-4191 Amendment C records the
+  decision to keep it: the grandfather is load-bearing there); rejected in the
+  THI-4191 amendment round.
 - **(iii) Freeze v1 judging for pre-activation merges behind a second constant.**
   Re-introduces a v1 branch forever (unbounded latent-code growth) to avoid newly
   refusing re-evaluated pre-activation merges — accepted as a documented consequence

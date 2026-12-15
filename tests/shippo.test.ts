@@ -18,7 +18,9 @@ import {
   buyShippoLabel,
   createShippoShipment,
   createShippoTracker,
+  findShippoTransaction,
   isPickupPointOnlyRate,
+  MAX_TRANSACTION_SCAN_PAGES,
   shippoTrackerId,
   SHIPPO_SIG_HEADER,
   ShippoError,
@@ -334,7 +336,18 @@ describe("buyShippoLabel", () => {
       labelUrl: TRANSACTION_SUCCESS.label_url,
       trackerId: shippoTrackerId("DHL Germany", "TRACK123DE"),
       trackingCode: "TRACK123DE",
+      transactionId: "transaction_1", // label-void spec D2 — carried to the snapshot
     });
+  });
+
+  it("a SUCCESS payload without object_id still returns the label (no transactionId) — the purchase must not fail on a missing additive key", async () => {
+    setEnv("SHIPPO_API_KEY", "shippo_test_KEY");
+    const body = { ...TRANSACTION_SUCCESS } as Record<string, unknown>;
+    delete body.object_id;
+    const fetchMock = purchaseFetch(body);
+    const label = await buyShippoLabel("shp_abc", "rate_1", { fetchImpl: fetchMock as unknown as typeof fetch });
+    expect(label?.trackingCode).toBe("TRACK123DE");
+    expect(label?.transactionId).toBeUndefined(); // snapshot omits the key; lazy resolution recovers it
   });
 
   it("transaction status ERROR → ProviderError (code transaction_error): nothing was bought, §5.3 re-quote may engage (THI-1756)", async () => {
@@ -992,5 +1005,74 @@ describe("verifyAddress — wire hygiene", () => {
     const { calls } = stubValidate(state);
     await expect(provider.verifyAddress(PROVIDER_ADDRESS)).resolves.toBeNull();
     expect(calls).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Transport — findShippoTransaction (lazy-resolution scan, label-void D2)
+// ---------------------------------------------------------------------------
+
+describe("findShippoTransaction (legacy-snapshot scan)", () => {
+  const tx = (id: string, tracking: string) => ({ object_id: id, status: "SUCCESS", tracking_number: tracking, rate: `rate_${id}` });
+  const listRes = (results: unknown[]) => jsonRes({ count: results.length, page: 1, results });
+
+  /** List stub: `pages` answers page N in order; rate reads answer a fixed rate. */
+  function scanFetch(pages: unknown[][], rate: Record<string, unknown> = { object_id: "rate_t1", provider: "DHL Germany", servicelevel: { name: "Paket National" }, amount: "4.50", currency: "EUR" }) {
+    const calls: string[] = [];
+    const fetch = vi.fn(async (url: string) => {
+      calls.push(url);
+      if (url.startsWith("https://api.goshippo.com/transactions")) {
+        const page = Number(new URL(url).searchParams.get("page") ?? "1");
+        return listRes(pages[page - 1] ?? []);
+      }
+      if (url.startsWith("https://api.goshippo.com/rates/")) return jsonRes(rate);
+      throw new Error(`scan stub: unhandled ${url}`);
+    });
+    return { fetch, calls };
+  }
+
+  it("returns null in degraded mode (key unset), zero calls", async () => {
+    const fetch = vi.fn();
+    await expect(findShippoTransaction("DHL Germany", "TRK1", { fetchImpl: fetch as unknown as typeof fetch })).resolves.toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("exact tracking + carrier match → the transaction id (1 list call + 1 rate read)", async () => {
+    setEnv("SHIPPO_API_KEY", "shippo_test_KEY");
+    const { fetch, calls } = scanFetch([[tx("other", "TRK_OTHER"), tx("t1", "TRK1")]]);
+    await expect(findShippoTransaction("DHL Germany", "TRK1", { fetchImpl: fetch as unknown as typeof fetch })).resolves.toBe("t1");
+    expect(calls.filter((c) => c.includes("/transactions"))).toHaveLength(1);
+    expect(calls.filter((c) => c.includes("/rates/"))).toEqual(["https://api.goshippo.com/rates/rate_t1"]);
+  });
+
+  it("tracking match but carrier mismatch (rate read) → keeps scanning → bounded miss", async () => {
+    setEnv("SHIPPO_API_KEY", "shippo_test_KEY");
+    const { fetch, calls } = scanFetch([[tx("t1", "TRK1")]], { object_id: "rate_t1", provider: "USPS", servicelevel: { name: "Priority" }, amount: "4.50", currency: "EUR" });
+    await expect(findShippoTransaction("DHL Germany", "TRK1", { fetchImpl: fetch as unknown as typeof fetch })).resolves.toBeNull();
+    expect(calls.filter((c) => c.includes("/transactions"))).toHaveLength(MAX_TRANSACTION_SCAN_PAGES);
+    expect(calls.filter((c) => c.includes("/rates/"))).toHaveLength(1);
+  });
+
+  it("pagination bound: a miss never fetches more than MAX_TRANSACTION_SCAN_PAGES pages", async () => {
+    setEnv("SHIPPO_API_KEY", "shippo_test_KEY");
+    const pages = Array.from({ length: 10 }, (_, p) => [tx(`x${p}`, `TRK_X${p}`)]);
+    const { fetch, calls } = scanFetch(pages);
+    await expect(findShippoTransaction("DHL Germany", "TRK1", { fetchImpl: fetch as unknown as typeof fetch })).resolves.toBeNull();
+    expect(calls.filter((c) => c.includes("/transactions"))).toHaveLength(MAX_TRANSACTION_SCAN_PAGES);
+    expect(calls.some((c) => c.includes("page=4"))).toBe(false);
+  });
+
+  it("hit on a later page: pages 1–2 without a match, page 3 carries the label", async () => {
+    setEnv("SHIPPO_API_KEY", "shippo_test_KEY");
+    const pages = [[tx("a", "A")], [tx("b", "B")], [tx("t3", "TRK1")]];
+    const { fetch, calls } = scanFetch(pages);
+    await expect(findShippoTransaction("DHL Germany", "TRK1", { fetchImpl: fetch as unknown as typeof fetch })).resolves.toBe("t3");
+    expect(calls.filter((c) => c.includes("/transactions"))).toHaveLength(3);
+  });
+
+  it("a list error THROWS (not a null miss — callers must not negative-cache an unresolved scan)", async () => {
+    setEnv("SHIPPO_API_KEY", "shippo_test_KEY");
+    const fetch = vi.fn(async () => jsonRes({ detail: "boom" }, 500));
+    await expect(findShippoTransaction("DHL Germany", "TRK1", { fetchImpl: fetch as unknown as typeof fetch })).rejects.toThrow(ShippoError);
   });
 });

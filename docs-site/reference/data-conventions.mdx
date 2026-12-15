@@ -32,24 +32,24 @@ Each category declares the attributes it expects, and `describe_category` return
 
 ## Category registry
 
-Categories are a **two-level tree**: seven departments over leaves, plus the `other` fallback.
+Categories are a **two-level tree**: 8 departments over 31 leaves (39 rows; `other` is the standalone fallback), with one sanctioned depth-3 edge — `sneakers` sits under `shoes`. Mixed nodes keep accepting items: `shoes` still takes non-sneaker footwear while also holding `sneakers` as a child.
 
 | Department | Leaves |
 |---|---|
-| `fashion` | `clothing`, `shoes`, `sneakers`, `bags`, `accessories`, `beauty` |
-| `kids` | `baby`, `kids-clothing`, `toys` |
-| `electronics` | `phones`, `computers`, `cameras`, `games` |
-| `home` | `tools`, `pets` |
-| `media` | `books`, `music` |
+| `fashion` | `clothing`, `shoes` (→ `sneakers`), `bags`, `accessories`, `beauty` |
+| `kids` | `baby`, `baby-gear`, `kids-clothing`, `toys` |
+| `electronics` | `phones`, `computers`, `cameras`, `pc-components`, `networking`, `nas`, `camera-lenses`, `camera-accessories` |
+| `home` | `appliances`, `furniture`, `garden-diy`, `tools`, `pets` |
+| `media` | `games`, `books`, `music` |
 | `hobbies` | `collectibles`, `board-games`, `instruments` |
-| `sports` | `bikes` |
+| `sports` | `bikes`, `outdoor` |
 | `other` | — (fallback, standalone) |
 
 - **Assign the most specific leaf.** A department alone is a valid assignment meaning "leaf unspecified".
-- **Department filters are wide:** filtering on a department in `search_items`/`search_wanted` (and in saved intents) matches the department plus its direct children; a leaf matches only itself.
-- **Aliases resolve to canonical** on every input: `trainers`→`sneakers`, `stroller`/`pram`→`baby`, `jewelry`→`accessories`, `smartphone`→`phones`, `laptop`→`computers`, `vinyl`/`records`→`music`. Writes store the canonical slug and echo the resolution.
-- **Facet attributes:** `department` (`women`/`men`/`unisex`/`kids`) is declared on fashion categories except `beauty`; typed sizes are `size_letter` (XS–XXL) on `clothing` and numeric `size_eu` on `shoes`/`sneakers`. Legacy free-text `size` stays accepted where declared.
-- **Importer convention:** record the source marketplace's own leaf name under the passthrough key `source_category`, and auto-fill `department` when the source's top level maps.
+- **Any category filter is subtree-wide:** filtering on any slug in `search_items`/`search_wanted` (and in saved intents) matches the slug plus every descendant — `fashion` reaches `sneakers` through `shoes`; a leaf with children (e.g. `shoes`) reaches them too.
+- **Aliases resolve to canonical** on every input: `trainers`→`sneakers`, `stroller`/`pram`→`baby`, `jewelry`→`accessories`, `smartphone`→`phones`, `laptop`→`computers`, `vinyl`/`records`→`music`, `gpu`/`cpu`/`motherboard`/`ram`→`pc-components`, `router`→`networking`, `lens`→`camera-lenses`. Writes store the canonical slug and echo the resolution.
+- **Fashion facets:** every fashion leaf declares `department` (`women`/`men`/`unisex`) — kids' fashion is the `kids` subtree, so there is no `kids` facet value. Sizes are enum-typed: `clothing` takes `size` (letter XXS–5XL, EU 34–60 in even steps, or "One Size"; free text is rejected) plus optional `size_letter` (XS–XXL); `shoes`/`sneakers` take numeric `size_eu`; `kids-clothing` takes age sizes (`0-3m`–`16y`).
+- **Importer convention:** record the source marketplace's own leaf name under the passthrough key `source_category`, and auto-fill `department` when the source's top level maps. `source_category` is an undeclared key: it skips validation, stays fully searchable via attribute filters, and has no registry coupling — importers keep the source's category string verbatim so provenance survives the mapping.
 
 ### The categories table is managed
 
@@ -57,9 +57,8 @@ The `categories` table is code-owned: `db/schema.sql` is its source of truth, an
 schema (or `npm run db:migrate`) **converges** the registry to the shipped definitions — local
 edits to seeded rows, and locally added rows whose slug collides with a shipped one, are
 overwritten. Rows with new slugs are left alone. There is no admin write path; propose
-registry changes on GitHub instead of editing the table. The tree and facets shipped in the
-2026-11 taxonomy rework ([GH #218](https://github.com/thingery/thingery/issues/218)); see
-[`docs/adr/0008`](https://github.com/thingery/thingery/blob/main/docs/adr/0008-category-taxonomy-two-level.md)
+registry changes on GitHub instead of editing the table. The tree and facets shipped in the 2026-11 taxonomy rework ([GH #218](https://github.com/thingery/thingery/issues/218)); see
+[`docs/adr/0012`](https://github.com/thingery/thingery/blob/main/docs/adr/0012-category-taxonomy.md)
 in the repo.
 
 ## User-generated content

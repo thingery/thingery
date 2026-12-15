@@ -61,6 +61,7 @@
           "index",
           "quickstart",
           "connect",
+          "connect/vscode",
           "authentication"
         ]
       },

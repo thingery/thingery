@@ -216,6 +216,7 @@
   },
   "docs": {
     "llms_txt": "https://thingery.dev/llms.txt",
+    "vscode": "https://docs.thingery.dev/connect/vscode",
     "github": "https://github.com/thingery/thingery"
   }
 }

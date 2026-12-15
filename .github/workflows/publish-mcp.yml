@@ -132,3 +132,52 @@ jobs:
       - name: Publish server to MCP Registry
         if: ${{ inputs.dry_run != true }}
         run: ./mcp-publisher publish
+
+  # THI-4229: build the Claude Desktop MCPB bundle and attach it to the tag's
+  # GitHub Release. Runs after a successful npm publish (the bundle pins the
+  # freshly published version by building the same tag), or on manual
+  # dispatch as a build-only rehearsal (dry_run: no release, no upload).
+  mcpb-release:
+    runs-on: ubuntu-latest
+    needs: publish
+    if: ${{ needs.publish.result == 'success' }}
+    permissions:
+      contents: write # create the GitHub Release, upload the .mcpb asset
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # No cache (THI-2225 hardening, parity with the publish job).
+          cache: ''
+          node-version: 22
+
+      - run: npm ci
+
+      - run: npm run build
+
+      # Packs the repo tarball into mcpb/build/thingery-<version>.mcpb,
+      # smoke-tests the stdio handshake, validates the manifest and runs the
+      # secret scan (fails the release on any credential-shaped string).
+      - run: npm run build:mcpb
+
+      - name: Rehearsal complete (dry run)
+        if: ${{ inputs.dry_run == true }}
+        run: echo "MCPB bundle built and validated; dry run — no release created."
+
+      - name: Create GitHub Release with the .mcpb asset
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          ARTIFACT="mcpb/build/thingery-${VERSION}.mcpb"
+          test -f "$ARTIFACT" || { echo "::error::missing $ARTIFACT"; exit 1; }
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --verify-tag --title "thingery@${VERSION}" --generate-notes
+          gh release upload "$TAG" "$ARTIFACT" --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'

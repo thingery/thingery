@@ -39,6 +39,17 @@ may change without a major version bump.
 
 ### Added
 
+- **One-click install for Claude Desktop (THI-4229).** Every tagged release now
+  ships a `.mcpb` bundle attached to its GitHub Release: download it, open it
+  with Claude Desktop, paste your database URL (and optionally a seller API
+  key) — the extension runs the same local stdio MCP server as
+  `npx thingery`, no config editing. The bundle is built and validated by CI
+  (`npm run build:mcpb`: manifest `mcpb validate`, a real stdio handshake
+  smoke test and a secret scan; the manifest is kept in lockstep with the
+  tool registry by `tests/mcpb-manifest.test.ts`). No secrets ship inside
+  the bundle; auth inputs are declared as manifest `user_config` and stay on
+  the user's machine. See [Connect](https://docs.thingery.dev/connect).
+
 - **Imported listings carry city, parcel size and a what's-still-missing report**
   (spec `docs/specs/import-shipping-details.md`). `create_listing` gains an
   optional `location_source: "default_address"` input: when no explicit

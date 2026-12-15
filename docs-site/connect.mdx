@@ -53,9 +53,13 @@ Scripts, CI and clients without OAuth send an API key as a bearer token. See [Au
 
 Leave out the `Authorization` header to use only the public tools, such as search.
 
+## Claude Desktop extension (.mcpb)
+
+One-click install for Claude Desktop: grab the latest [Thingery `.mcpb` bundle](https://github.com/thingery/thingery/releases/latest) and open it — Claude installs the extension and asks for your database URL (and, optionally, a seller API key). It runs the same local server as the npm package below, so [prepare the database first](/self-hosting/install). Nothing ships inside the bundle: no credentials, no data — what you enter at install time stays on your machine.
+
 ## Local server over stdio
 
-The [`thingery` npm package](https://www.npmjs.com/package/thingery) also runs as a local stdio server against your own Postgres. See [Self-hosting](/self-hosting/install#run-over-stdio).
+The [`thingery` npm package](https://www.npmjs.com/package/thingery) also runs as a local stdio server against your own Postgres — the same server the Claude Desktop bundle above wraps, usable from any MCP client. See [Self-hosting](/self-hosting/install#run-over-stdio).
 
 ## Plain HTTP
 

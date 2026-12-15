@@ -26,3 +26,6 @@ secret/
 scripts/demo-capture.mp4
 scripts/.demo-frames/
 __pycache__/
+
+# MCPB build output (scripts/build-mcpb.ts, THI-4229)
+mcpb/build/

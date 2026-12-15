@@ -55,6 +55,12 @@ jobs:
       # and must not race each other for table creation (42P01).
       - run: npx tsx scripts/migrate.ts
       - run: npm test
+      # THI-4229: build + verify the Claude Desktop MCPB bundle — packs the
+      # repo tarball, installs it into the staged extension, runs a real stdio
+      # MCP handshake (initialize + tools/list, no DB), `mcpb validate` and
+      # the secret scan. The manifest↔registry drift test already ran above
+      # (tests/mcpb-manifest.test.ts).
+      - run: npm run build:mcpb
 
   # Ignore-pattern regression matrix (THI-1363/THI-1373): the .env snapshot
   # policy lives in .gitignore/.dockerignore alone, so this is the only guard

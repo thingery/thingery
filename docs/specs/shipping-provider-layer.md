@@ -595,7 +595,7 @@ schema rollback exists or is needed.
    fixtures at the adapter seam + state-machine/cap/cache/F2/serialization suites driven
    through the provider seam.
 
-## Amendment (rev 3): label refund transport (THI-4120; label-void spec D1)
+## Amendment (rev 3): label refund transport (label-void spec D1)
 
 `ShippingProvider` gains the static capability flag `supportsLabelRefund` and
 `refundLabel(transactionId)` → `LabelRefund | null` (additive — no existing
@@ -614,8 +614,10 @@ method or field changes meaning; API-evolution lens).
 - **Transport-only**: no idempotency, no claim logic, no DB locks in this
   layer — the caller owns claim-before-POST (label-void spec D3b). Every
   refund call is bounded by `LABEL_REFUND_TIMEOUT_MS` (default 30 000).
-- The registry's THI-2941 wrapper bounds `refund_label` like every other
-  provider call; `UnsupportedOperation` passes through untouched (typed
-  contract). Degraded contract unchanged: null iff the provider key is unset.
+- The registry's bounded-error wrapper (`withBoundedProviderErrors`) bounds
+  `refund_label` like every other provider call; `UnsupportedOperation` passes
+  through untouched (typed contract). Degraded contract unchanged: null iff the
+  provider key is unset.
 
-Implementation PR: THI-4120 (transport + adapter + units; no protected files).
+Implementation: label-void spec §10 PR1 (transport + adapter + units; no
+protected files).

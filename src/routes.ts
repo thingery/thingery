@@ -162,6 +162,7 @@ import {
   getSellerBalanceSnapshot,
   getOrCreateStripeAccount,
   getStripe,
+  isStripeTransportError,
   createRefundForOrder,
   createTransferForOrder,
   isNothingDueRefund,
@@ -597,6 +598,23 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     // render payout components on an automatic-schedule account.
     if (e instanceof PayoutScheduleNotManualError) {
       res.status(409).json({ error: "Payout schedule could not be set to manual.", code: "payout_schedule_not_manual" });
+      return;
+    }
+    // THI-4126: Stripe-side mint failure (5xx / connection — another API
+    // graduation or a Stripe incident). Structured, retryable response so
+    // the platform shows a retry notice instead of the dead-end failure
+    // copy; the audit line is the early-detection signal for the next
+    // graduation. Route slug only — never the Stripe error body, message
+    // or request ids (no-payload rule, §6). Domain 409s above keep their
+    // codes; 4xx-shaped Stripe errors are NOT transport failures and still
+    // throw — real bugs stay loud.
+    if (isStripeTransportError(e)) {
+      logSecurityEvent({ type: "stripe_mint_failed", route: "/api/payouts/account-session" }, { sellerId: seller.id });
+      res.status(503).json({
+        error: "Stripe could not start the payments setup — try again in a moment.",
+        code: "stripe_mint_failed",
+        retryable: true,
+      });
       return;
     }
     throw e;

@@ -256,7 +256,14 @@ export type SecurityEvent =
    *  seller-security.ts), so the write must be auditable. Seller id in the
    *  context only — never the handle or country values (no-payload rule, §6). */
   | { type: "paypal_handle_write"; action: "save" | "clear"; outcome: "success" | "rejected" }
-  | { type: "payout_fraud_hold_block"; route: "/api/payouts/whole-balance" };
+  | { type: "payout_fraud_hold_block"; route: "/api/payouts/whole-balance" }
+  /** THI-4126: a Stripe-side account-session mint failure (StripeAPIError /
+   *  StripeConnectionError — another API graduation or a Stripe incident).
+   *  One line per failed mint: the operator signal that a graduation
+   *  happened again (THI-3966 class). Route slug only; the seller id rides
+   *  the context — never the Stripe error body, message or request ids
+   *  (no-payload rule, §6). */
+  | { type: "stripe_mint_failed"; route: "/api/payouts/account-session" };
 export interface SecurityEventContext {
   sellerId?: string;
   ip?: string;

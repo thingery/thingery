@@ -32,15 +32,18 @@ everything else still works — skip step 1 and identify the item yourself.
    and continue from step 2 manually — never retry-loop.
 2. **Identify** — Start from the draft when you have one; otherwise determine from photos (or
    the user's description): item type, brand, model, size, colorway. If ambiguous, ask ONE
-   compact question covering all unknowns at once. Pick the most specific **leaf** category
-   from the two-level registry (departments like `fashion` are valid assignments when the leaf
-   is unclear; aliases such as `trainers` resolve to canonical automatically). Call
-   `describe_category` for that category and fill its expected `attributes` (e.g. sneakers
-   want `size_eu`). Use the facet attributes where they apply — `department`
-   (women|men|unisex|kids) on fashion (all except `beauty`), typed sizes (`size_letter` on
-   clothing, `size_eu` on footwear) — and fill legacy keys like `size` when the category still
-   declares them. Undeclared extra fields are allowed — include anything a buyer would filter
-   on. The response's `undeclared_in_use` section lists undeclared keys already in real use in
+   compact question covering all unknowns at once. Pick the deepest sensible **leaf** category
+   from the two-level registry — `sneakers` for trainers, `shoes` for other footwear;
+   departments like `fashion` are valid assignments when the leaf is unclear, and aliases such
+   as `trainers` resolve to canonical automatically. Call `describe_category` for that
+   category and fill its expected `attributes` (e.g. sneakers want `size_eu`). Use the facet
+   attributes where they apply — `department` (women|men|unisex) is declared on every fashion
+   leaf (kids' fashion is the `kids` subtree instead: children's clothes go to `kids-clothing`
+   with age sizes like `6y`) — and the enum-typed sizes each category declares: `size` on
+   `clothing` (letter XXS–5XL, EU numeric 34–60 in even steps, or "One Size" — free text is
+   rejected), `size_letter` (XS–XXL) as the letter alternative there, numeric `size_eu` on
+   `shoes`/`sneakers`. Undeclared extra fields are allowed — include anything a buyer would
+   filter on. The response's `undeclared_in_use` section lists undeclared keys already in real use in
    that category; reusing those exact keys makes the listing findable by existing filters.
 3. **Grade honestly** — Inspect photos for wear and choose `condition`:
    `new | like_new | good | fair | poor`. Never inflate. Flaws go in the description verbatim.

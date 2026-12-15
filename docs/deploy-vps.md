@@ -584,6 +584,33 @@ forgotten pin keeps every subsequent deploy on the old image, and the repeatedly
 commit smoke is the tripwire that catches it. Clear `APP_IMAGE_TAG` (comment it out)
 once the incident is over to resume tracking `sha-<commit>`.
 
+**Manual compose on the box: export the running pin first (THI-2297 deviation,
+2026-12-14).** The wrapper exports `APP_IMAGE_TAG` per SSH session only — it is **not**
+persisted in `.env` — so under any invocation that skips the wrapper, compose resolves
+`image: ghcr.io/thingery/thingery-app:${APP_IMAGE_TAG:-sha-local}` to the `sha-local`
+default: whatever the last on-box build produced, not what the pipeline last deployed.
+compose v2 recomputes the whole project even for a single-service `up -d`, and the
+resolved image tag is part of a service's computed config — when the resolution changes
+for an unnamed service, compose recreates it too. Observed incident: a manual
+web-overlay recreate (`up -d web` with `/opt/thingery-web/docker-compose.web.yml`)
+recreated `app-1` on a stale `sha-local` build from the previous day; the in-flight
+pipeline deploy re-pinned it ~3 minutes later and healthz stayed 200 throughout, but
+the same pattern can serve an arbitrarily old build for as long as the next deploy
+takes. (With no local `sha-local` image present, compose fails the recreate instead —
+still disruptive, but loud.) Rule for manual compose invocations on the box: export the
+running pin from the running container before touching compose, then recreate only the
+service you mean to touch:
+
+```bash
+export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')
+docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d web
+```
+
+After any manual recreate, verify `/healthz` reports the expected `commit`/`buildTime`
+and the running image tag matches the latest green pipeline deploy (or the intentional
+rollback pin). The `:-sha-local` default itself is a known footgun; replacing it with a
+fail-closed default is a separate tracked decision, not bundled here.
+
 One-time upgrade note (THI-1706): since the compose network went IPv6-enabled
 (see the `networks:` block in `docker-compose.prod.yml`), the first
 `docker compose up -d` after pulling this change recreates the network and

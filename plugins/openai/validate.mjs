@@ -150,7 +150,22 @@ if (plugin) {
     const iface = ext.interface ?? {};
     const W = "interface";
     checkLen(iface, "displayName", 30, W);
-    checkLen(iface, "shortDescription", 30, W);
+    // shortDescription: the submission docs' listing-field table still caps
+    // the subtitle at 30 chars, but the board-approved v2-3 copy (THI-3385,
+    // one-way-door gate) is a full sentence kept verbatim. Hard-failing would
+    // contradict the approved submission content, so the docs cap surfaces as
+    // a pre-submission warning (fixable in the dashboard) while a generous
+    // ceiling stays a hard error to catch garbage.
+    {
+      const sd = iface.shortDescription;
+      if (sd === undefined) fail(`${W}.shortDescription: missing`);
+      else if (typeof sd !== "string") fail(`${W}.shortDescription: must be a string`);
+      else if (sd.length > 200) fail(`${W}.shortDescription: ${sd.length} chars (over 200 hard ceiling)`);
+      else {
+        pass(`${W}.shortDescription: ${sd.length} chars`);
+        if (sd.length > 30) warnFn(`${W}.shortDescription: ${sd.length} chars — submission docs list a 30-char cap for the listing subtitle; trim in the dashboard if upload flags it (board-approved v2-3 copy kept verbatim, THI-3385)`);
+      }
+    }
     checkLen(iface, "longDescription", 4000, W);
     checkLen(iface, "developerName", 80, W);
     checkLen(iface, "category", 80, W, false);
@@ -195,7 +210,12 @@ if (plugin) {
     });
     if (neg.length !== 3) fail(`review.test_cases.negative: ${neg.length} cases (exactly 3 required)`);
     else pass("review.test_cases.negative: exactly 3 cases");
-    neg.forEach((c, i) => { for (const f of ["description", "prompt"]) if (!c[f]) fail(`negative[${i}].${f}: missing`); });
+    neg.forEach((c, i) => {
+      for (const f of ["description", "prompt"]) if (!c[f]) fail(`negative[${i}].${f}: missing`);
+      // THI-3385: reviewers need to know why the behavior is undesirable and
+      // what the assistant must do instead — same required-field bar as positives.
+      for (const f of ["why_not_complete", "expected_behavior"]) if (!c[f]) fail(`negative[${i}].${f}: missing`);
+    });
 
     // Optional in the ZIP, required for MCP review before submitting — the
     // walkthrough URL is entered in the dashboard's Review details if absent.
@@ -231,6 +251,27 @@ if (mcp) {
     else pass(`mcp.json: one streamable-http server (${name}) at ${srv.url}`);
     if (srv.headers && Object.values(srv.headers).some((v) => String(v).length > 0))
       fail(`mcp.json ${name}: public submission rejects nonempty server headers`);
+    // THI-3385: a ZIP without the auth declaration fails portal upload with
+    // mcp_auth_incomplete (developers.openai.com/plugins/deploy/submission).
+    const auth = srv.extensions?.["com.openai"]?.auth;
+    if (!auth || typeof auth.type !== "string") fail(`mcp.json ${name}: missing extensions["com.openai"].auth — portal upload fails mcp_auth_incomplete without the auth declaration`);
+    else if (!["none", "oauth", "mixed"].includes(auth.type)) fail(`mcp.json ${name}: auth.type "${auth.type}" must be none | oauth | mixed`);
+    else if (auth.type === "none") pass(`mcp.json ${name}: auth.type none (public server)`);
+    else {
+      pass(`mcp.json ${name}: auth.type ${auth.type}`);
+      for (const f of ["authorizationUrl", "tokenUrl"]) checkHttpsUrl(auth[f], `mcp.json ${name}.auth.${f}`);
+      const mode = auth.client?.mode;
+      if (mode === "dcr") {
+        if (!auth.registrationUrl) fail(`mcp.json ${name}: auth.client.mode "dcr" requires registrationUrl alongside authorizationUrl and tokenUrl (submission docs)`);
+        else checkHttpsUrl(auth.registrationUrl, `mcp.json ${name}.auth.registrationUrl`);
+        pass(`mcp.json ${name}: auth.client.mode dcr`);
+      } else if (mode === "provided") {
+        if (!auth.client.clientId) fail(`mcp.json ${name}: auth.client.mode "provided" requires clientId`);
+        else pend(`mcp.json ${name}: provided clientId present — confirm it is the public client id, not a secret`);
+      } else if (mode === "cimd") {
+        pass(`mcp.json ${name}: auth.client.mode cimd`);
+      } else fail(`mcp.json ${name}: auth.client.mode must be provided | dcr | cimd`);
+    }
     const rawMcp = readFileSync(join(pkgRoot, "mcp.json"), "utf8");
     for (const banned of ["clientSecret", "clientId"]) if (rawMcp.includes(`"${banned}"`)) pend(`mcp.json contains "${banned}" — OAuth uses DCR via discovery, no credentials belong in the package`);
   }

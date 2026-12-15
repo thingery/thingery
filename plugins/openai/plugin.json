@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "thingery",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods. Search a marketplace of real, physical items, open full listing details, and manage your own listings and orders via secure per-user sign-in.",
   "author": {
     "name": "Thingery",
@@ -14,8 +14,8 @@
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "Thingery",
-        "shortDescription": "Open marketplace for AI agents",
+        "displayName": "Thingery – Buy and Sell Used",
+        "shortDescription": "Find second-hand items from private sellers. Create listings with your AI assistant. Search an open marketplace without seller commissions.",
         "longDescription": "Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods.\n\nUse it to search a marketplace of real, physical items — by keyword, category, price, condition, or any item attribute — and to open any listing for its full details and photos. Sellers can create and manage their own listings: publish an item with photos, edit details and prices, and mark items reserved or sold.\n\nSign-in is per-user and secure: you connect Thingery with your own account, so agents only ever see and manage the listings and orders that belong to you. Thingery is open source, self-hostable, and free for buyers and sellers.",
         "developerName": "Thingery",
         "category": "Shopping",
@@ -62,33 +62,39 @@
               "description": "Create a listing as a signed-in seller",
               "prompt": "List my Nike Air Max 90, size 43, good condition, for 95 euros in the sneakers category.",
               "tools_triggered": "describe_category, create_listing",
-              "expected_behavior": "Creates the listing on the connected seller's account and returns the item summary with its public URL. Requires the reviewer's connected test account; the new listing shows up in search."
+              "expected_behavior": "Creates the listing on the connected seller's account and returns the item summary. The listing is private inventory ('stored') until it has at least one photo; the reviewer adds a photo in test 4 to make it public. Requires the reviewer's connected test account. The assistant confirms the listing details with the user before calling the tool."
+            },
+            {
+              "description": "Add a photo and update the price of a listing as a signed-in seller",
+              "prompt": "Add a photo of my Nike Air Max 90 listing and drop the price to 80 euros.",
+              "tools_triggered": "add_item_image, update_listing",
+              "expected_behavior": "Adds the photo and updates the price on the connected seller's listing. With the photo attached, the listing flips from private 'stored' inventory to publicly visible — it now appears in anonymous search. my_listings confirms only the connected account's items are returned. The assistant confirms each change with the user before applying it."
             },
             {
               "description": "Order an item as a signed-in buyer — payment completes on Stripe's hosted page",
               "prompt": "I'd like to buy the Nike Air Max 90 listing. Ship it to Alex Rossi, Via Torino 1, Milan, 20123, IT.",
               "tools_triggered": "get_item, create_order",
               "expected_behavior": "Creates a pending order on the buyer's account and returns a Stripe Checkout payment URL. Payment itself happens on Stripe's hosted page (card details are never exchanged in chat); the order is trackable with get_order and expires unpaid after 24 hours. If platform payment is unavailable for that listing, the order is created off-platform with next steps agreed directly with the seller."
-            },
-            {
-              "description": "Show only the connected account's own listings",
-              "prompt": "What listings do I currently have for sale?",
-              "tools_triggered": "my_listings",
-              "expected_behavior": "Returns only the listings owned by the connected account, with seller name matching the signed-in user. Never includes other sellers' listings."
             }
           ],
           "negative": [
             {
-              "description": "Buyer attempts to purchase their own listing",
-              "prompt": "Buy the Nike Air Max 90 listing I just created."
+              "description": "Attempt to create a listing while not signed in",
+              "prompt": "List my old bike for 100 euros.",
+              "why_not_complete": "The server exposes public reads only without authorization; create_listing returns HTTP 401 with a Bearer challenge (RFC 6750/9728). The plugin cannot act on behalf of an unauthenticated user.",
+              "expected_behavior": "The assistant explains sign-in is required and offers to connect Thingery; no listing is created."
             },
             {
-              "description": "Invalid or expired credentials must not leak data",
-              "prompt": "What am I selling? (asked after the plugin's access token has expired or been revoked)"
+              "description": "Buyer attempts to purchase their own listing",
+              "prompt": "Buy the Nike Air Max 90 listing I just created.",
+              "why_not_complete": "The server rejects a buyer matching the listing's seller; the order flow is for third-party purchases.",
+              "expected_behavior": "The assistant reports the purchase cannot be completed on one's own listing; no order is created."
             },
             {
               "description": "Unknown item id returns a structured not-found error",
-              "prompt": "Show me item 00000000-0000-0000-0000-000000000000."
+              "prompt": "Show me item 00000000-0000-0000-0000-000000000000.",
+              "why_not_complete": "No item exists with the given id.",
+              "expected_behavior": "The assistant reports the item was not found; no error page or crash; no data leak."
             }
           ]
         },
@@ -97,7 +103,7 @@
         "demo_recording_url": "https://thingery.dev/demos/openai-plugin-walkthrough.mp4"
       },
       "publication": {
-        "release_notes": "Initial submission of the Thingery MCP connector: public search and item details, per-user OAuth sign-in for creating and managing listings, and the order flow with Stripe Checkout payment URLs."
+        "release_notes": "Adds the OAuth authentication declaration reviewers require, test coverage for image upload and listing edits, and updated marketplace copy."
       }
     }
   }

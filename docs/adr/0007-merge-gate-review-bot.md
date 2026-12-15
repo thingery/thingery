@@ -901,3 +901,77 @@ postdate the head's check runs; cadence sweeps handle this naturally by operatin
 exist). Residual: discovery latency stays cadence-bound (~2–4h); first check-run timing at a
 just-pushed head can briefly read S1-uncovered — harmless over-detection, one extra review task
 per stranding, deduped per head.
+## Amendment 2026-12-15 — rule v2 is v2-ONLY; retirement grandfather retained (THI-4198; THI-4191 plan rev 92461751, Amendment C)
+
+This amendment supersedes the rollback posture of the 2026-12-06 activation amendment
+(THI-3078): the RULE_V2_SINCE watermark and every v1 branch are deleted from
+`scripts/check-merge-gate.mjs`. It is the public-repo half of the company-wide
+single-language, v2-only rule-chain change (platform ADR 0009 THI-4198 addendum),
+executed as one gated PR pair.
+
+**Problem.** The dormant-watermark design (THI-2394/THI-3078) kept three liabilities
+alive after activation: (a) latent v1 code paths (the rollback-only branch in
+`verifyPullRequest`, the `validApprovals` v1 fallback, the `v2Active` scan loop) that
+any future regression could silently re-arm; (b) the `--rule-v2-since` CLI flag, a
+second, weaker way to invoke the same detector; and (c) a watermarked detector whose
+drills could not re-judge pre-activation history, leaving the incident class
+historically invisible. On the platform repo the same posture also carried a Python
+mirror of the rule (`deploy_gate_rule.py`) — a second language that could drift.
+
+**Decision (public repo).**
+
+- **V2-only.** `RULE_V2_SINCE`/`RULE_V2_SINCE_MS`, the `--rule-v2-since` parseArgs
+  flag + strengthen-only clamp, the v1 attachment rule (`approvalCounts`), and every
+  `v2Active` branch are deleted. `validApprovals(pr, mergedMs, reviews, checkRuns)`
+  is v2-only at every merge time; `verifyPullRequest` always reads push evidence and
+  has no watermark option; the retrospective scan always fetches check runs and the
+  merge commit (S1 + the S0-equivalent desync finding) for every scanned merge.
+  `headCoverageViolation` loses its `v2` parameter — the v2 pin grammar is the only
+  grammar, so the coverage stat and the valid-approval stat cannot contradict.
+- **Every re-evaluation is v2-judged.** Pre-activation merges (before
+  2026-12-06T12:00:00Z), when re-evaluated by a drill, detector rerun, or backfill,
+  are now judged by v2 and may newly refuse (e.g. the THI-3057 repainted-commit_id
+  shape). Accepted, documented consequence: the alternative (keeping a v1 window for
+  history) is exactly the latent-code liability this change removes. Recorded
+  findings and published reports are historical records and are not rewritten.
+- **The retirement grandfather (THI-2774) is RETAINED on the public repo.** It is
+  load-bearing for thingery#520: the honest historical verdict for its pre-cutover
+  bot-approved merge survives retrospective re-evaluation without the retired
+  identity being silently resurrected post-cutover. This is the one deliberate
+  divergence from platform (where the grandfather is retired — no historical
+  bot-approved merges exist there to protect; ADR 0009 THI-4198 addendum).
+  `RETIRED_SINCE`, `RETIRED_REVIEWER_LOGINS`, `isDecisionalReviewer`, and the
+  decisional-set scoping in `headCoverageViolation`/`verdictCitationViolation` are
+  unchanged. `HEAD_COVERAGE_EFFECTIVE_MS` is unchanged.
+- **No weakening surface.** The rule can no longer be shifted or weakened from the
+  CLI, the environment, or a constant revert: re-introducing v1 requires a new gated
+  PR that re-adds the code (Security review + CEO sign-off).
+
+**Tests (extended, none weakened).** Former v1-window fixtures are converted to
+v2-only expectations (pre-activation merge times judged by v2 — the incident shape
+refuses); the watermark-value test is replaced by a v2-only module-surface guard
+(watermark/drill-flag/v2SinceMs absent from the module); the two rollback-only v1
+message tests become no-push-evidence fail-closed tests (S1 unverifiable); the
+former v1-grammar head-coverage expectation flips (a bare 12-hex token now proves
+coverage); `--rule-v2-since` now asserts rejection as an unknown argument; the
+THI-2774/#520 grandfather suites gain S1 check-run evidence so they test the
+grandfather, not the fail-closed default. Suites: `scripts/check-merge-gate.test.mjs`,
+`tests/check-merge-gate-rule-v2.test.ts`, `tests/check-merge-gate-helpers.test.ts`.
+
+**Rollback.** None at the flip of a constant — v1 is gone. A rollback is a new gated
+PR re-adding the watermark + v1 branches with Security review + CEO sign-off. The
+deployment watermarks and the S1 evidence requirement are unchanged by this amendment.
+
+**Rejected alternatives:**
+
+- **(i) Keep the watermark + drill flag, v2 default only.** Preserves the latent
+  rollback path and the weaker CLI invocation — the exact liabilities THI-4198
+  removes; a regression or operator error could silently re-arm v1 judging.
+- **(ii) Retire the public retirement grandfather together with the platform one.**
+  Falsifies the #520 retrospective verdict (THI-4191 Amendment C records the
+  decision to keep it: the grandfather is load-bearing there); rejected in the
+  THI-4191 amendment round.
+- **(iii) Freeze v1 judging for pre-activation merges behind a second constant.**
+  Re-introduces a v1 branch forever (unbounded latent-code growth) to avoid newly
+  refusing re-evaluated pre-activation merges — accepted as a documented consequence
+  instead; recorded historical findings are not rewritten either way.

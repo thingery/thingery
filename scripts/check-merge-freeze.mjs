@@ -84,6 +84,11 @@ const TRACKING_TITLE = "Merge-freeze state";
 const MAX_PAGES = 20;
 const BOT_REVIEWER_LOGINS = new Set(["thingery-review-machine", "thingery-review-bot[bot]"]);
 
+// THI-2660 (Security F3, THI-2654 Q1/Q4): window-opener allowlist. The state
+// branch is protected (push-restricted to the DevOps/Security push identity);
+// the parser enforces the same allowlist at the app layer, fail-closed.
+const WINDOW_OPENERS = new Set(["devops", "security"]);
+
 // THI-1989 B1 pin extraction — kept in sync with scripts/check-merge-gate.mjs
 // (canonical helper emission first, loose legacy fallback second).
 const CANONICAL_PIN_RE = /^Head ([0-9a-f]{7,40}) pinned\.$/gm;
@@ -204,7 +209,8 @@ export function sanitizeReason(s) {
 }
 
 /** Parse the freeze-window state file body (raw JSON text). Pure.
- * active windows require a parsable `until`; gatedPr is optional;
+ * active windows require a parsable `until` and an allowlisted `openedBy`
+ * (devops|security — THI-2660); gatedPr is optional;
  * `reason` null (the shipped seed shape, f2e52166) is treated as absent.
  * `reason` carrying a fingerprint marker is rejected fail-closed (THI-2654 F1:
  * it would be harvested by collectMarkers and suppress a future announce).
@@ -218,7 +224,7 @@ export function parseWindowFile(text) {
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, error: "state file is not a JSON object" };
   if (typeof raw.active !== "boolean") return { ok: false, error: "state file has no boolean `active` field" };
-  const win = { active: raw.active, untilMs: null, until: null, reason: null, gatedPr: null };
+  const win = { active: raw.active, untilMs: null, until: null, reason: null, gatedPr: null, openedBy: null };
   if (raw.active) {
     const t = Date.parse(raw.until ?? "");
     if (Number.isNaN(t)) return { ok: false, error: "active window has no parsable `until` timestamp" };
@@ -235,6 +241,15 @@ export function parseWindowFile(text) {
   if (raw.gatedPr !== undefined && raw.gatedPr !== null) {
     if (!Number.isInteger(raw.gatedPr) || raw.gatedPr <= 0) return { ok: false, error: "`gatedPr` must be a positive integer" };
     win.gatedPr = raw.gatedPr;
+  }
+  if (raw.openedBy !== undefined && raw.openedBy !== null) {
+    if (typeof raw.openedBy !== "string" || !WINDOW_OPENERS.has(raw.openedBy)) {
+      return { ok: false, error: "`openedBy` must be a string naming an allowed operator: devops, security" };
+    }
+    win.openedBy = raw.openedBy;
+  }
+  if (raw.active && win.openedBy === null) {
+    return { ok: false, error: "active window requires `openedBy` (devops or security) — fail-closed (THI-2660)" };
   }
   return { ok: true, window: win };
 }
@@ -335,7 +350,7 @@ function renderVerify({ n, pr, win, ws, gate, others, verdict }) {
     win === null
       ? "none (no state file)"
       : ws.open
-        ? `OPEN until ${win.until}${win.reason ? ` — ${win.reason}` : ""}${win.gatedPr ? ` (names PR #${win.gatedPr})` : ""}`
+        ? `OPEN until ${win.until}${win.reason ? ` — ${win.reason}` : ""}${win.openedBy ? ` (by ${win.openedBy})` : ""}${win.gatedPr ? ` (names PR #${win.gatedPr})` : ""}`
         : ws.expired
           ? `EXPIRED (was until ${win.until}) — close it on the state branch`
           : "closed (active: false)"
@@ -367,7 +382,7 @@ function renderAnnounce({ nowIso, win, ws, gates, behind, openPrs, enforce, fp }
     win === null
       ? "none (no state file)"
       : ws.open
-        ? `**OPEN** until ${win.until}${win.reason ? ` — ${win.reason}` : ""}${win.gatedPr ? ` (names PR #${win.gatedPr})` : ""}`
+        ? `**OPEN** until ${win.until}${win.reason ? ` — ${win.reason}` : ""}${win.openedBy ? ` (by ${win.openedBy})` : ""}${win.gatedPr ? ` (names PR #${win.gatedPr})` : ""}`
         : ws.expired
           ? `⚠️ EXPIRED (was until ${win.until}) — close it on the state branch`
           : "closed"

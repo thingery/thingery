@@ -31,7 +31,7 @@ this repo.
 | Signal | Where | Meaning |
 | ------ | ----- | ------- |
 | Active gate (rule 1) | PR reviews: the bot reviewer's latest decisional review is APPROVED and pins the PR's **current** head (`Head <sha> pinned.`, ADR 0007 Decision 7) | That PR is under the bot-approval merge gate; other main-side merges hold until it lands |
-| Authorized freeze window | `ops/merge-freeze.json` on branch `ops/merge-freeze` (direct push; unprotected state branch, no PR needed) | Explicit window that supersedes the default ordering; `gatedPr` names the PR allowed to land |
+| Authorized freeze window | `ops/merge-freeze.json` on branch `ops/merge-freeze` (direct push; protected state branch — pushes restricted to the DevOps/Security push identity, THI-2660; no PR needed for that identity) | Explicit window that supersedes the default ordering; `gatedPr` names the PR allowed to land |
 | BEHIND (rule 2) | `mergeStateStatus` (`mergeable_state`) of the PR | Blocking under strict up-to-date protection: update-merge first, then re-verify |
 
 An un-pinned bot approval does **not** arm the gate here (it can only
@@ -52,11 +52,16 @@ approval-coverage authority; this check owns merge **order** only.
 }
 ```
 
-Open a window (direct push to the unprotected `ops/merge-freeze` branch) when
+Open a window (direct push to the protected `ops/merge-freeze` branch — branch protection restricts pushes to the DevOps/Security push identity, THI-2660) when
 starting a gated landing that must not race other merges; set `"active":
 false` (or delete the file) once the named PR lands. An `active: true` file
 whose `until` has passed is announced as EXPIRED — close it; an unparsable
 file fails checks (exit 2, fail-closed) rather than silently disarming holds.
+`openedBy` is the accountability field (THI-2660): an **active** window must
+name an allowed operator (`devops` or `security`) and the check fails closed
+otherwise. The state branch is protected (THI-2660): direct pushes are
+restricted to the DevOps/Security push identity; any other writer — human
+admin or bot — asks DevOps/Security to operate the window instead.
 
 ## Modes and enforcement activation
 

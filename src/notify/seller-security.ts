@@ -128,6 +128,18 @@ export async function planSecurityEmailRows(
     client?: PoolClient;
   },
 ): Promise<void> {
+  // THI-3863 ops.* writer invariant: these rows are account-less
+  // (notification_id NULL) — exactly the row class the delivery gate exempts
+  // for operator./ops./security. templates — so this writer must never emit
+  // a reserved ops./operator. namespace. Rows in those namespaces are
+  // written only by server-side code in src/notify/ via the account-less
+  // writer (planAccountlessEmail, module-private to operator.ts). Fail loud:
+  // a reserved namespace here is a programming error.
+  if (/^(ops|operator)\./.test(p.template)) {
+    throw new Error(
+      `planSecurityEmailRows: template "${p.template}" is in the reserved ops./operator. namespace — account-less rows in those namespaces are written only by server-side notify code via the account-less writer (planAccountlessEmail); see the ops.* writer invariant, spec THI-3863`,
+    );
+  }
   for (const to of p.tos) {
     if (!to) continue;
     const rendered = renderOrderEmail(p.template, p.payload, notifyConfig().publicBaseUrl);

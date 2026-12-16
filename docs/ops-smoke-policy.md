@@ -39,13 +39,16 @@ task. This document exists so that never needs to happen again.
    issue. Rows the sweep reports from *other* runs are their own issues'
    purge backlog — they do not satisfy your gate, and your rows must not
    join them. **Standing exceptions are sanctioned only by an explicit,
-   recorded decision** (THI-4066):
-   the thi822 feed account — the persistent first-party feed destination the
-   nightly sync authenticates as — is the sole standing fixture in prod, by
-   explicit, recorded decision on THI-822; it is recorded in
-   `scripts/synthetic-exemptions.txt` and the sweep/strip report it as
-   "exempt" instead of deletion targets. Nobody may add an exemption entry
-   without that same board approval, and nobody may use the exception as a
+   recorded decision** (THI-4066), and the list is expected to stay empty
+   permanently. The one entry it ever carried — the thi822 feed account, the
+   persistent first-party feed destination the nightly sync authenticates
+   as — was retired the day its reason lapsed (2026-12-15): the account was
+   migrated out of fixture identity space into production space (see "Two
+   identity spaces" below), so the exemption list is empty again. The file
+   remains as defense-in-depth scaffolding for future identity collisions —
+   an emergency valve, not an available carve-out: any future entry requires
+   the Security gate (the file is SECURITY-GATED, THI-4065 R4) plus an
+   explicit, recorded decision, and nobody may use a past exception as a
    precedent for leaving a new fixture alive — the default remains same-run
    deletion. If the run created items, decide first:
    - **Items that only exist to prove the smoke test worked** → they are
@@ -120,9 +123,8 @@ by item-title markers — titles are mutable; the email tag is the identity
 anchor.
 
 Standing fixtures (THI-4066): rows listed in `scripts/synthetic-exemptions.txt`
-(third-party providers that must keep a persistent seller identity, e.g. the
-thi822 feed account) are still synthetic — exemption NEVER reclassifies a row
-as organic: exempt rows stay excluded from every organic count, from
+are still synthetic — exemption NEVER reclassifies a row as
+organic: exempt rows stay excluded from every organic count, from
 `activated_callers`, and from the public feed via `is_synthetic`. What the
 exemption changes is only sweep/strip semantics: `check-fixture-leaks.sh`
 reports them with status `exempt` and excludes them from the leak verdict and
@@ -135,9 +137,41 @@ malformed line aborts with exit 2 rather than silently dropping an entry back
 into the deletion-targetable bucket). A non-empty list that matches zero live
 sellers raises a dead-exemption alarm on stderr — the exempted account changed
 its email or was deleted, and the exception silently stopped protecting.
+With the list empty — the permanent expected state (see "Two identity
+spaces") — the alarm is silent by construction and the `synthetic_exempt`
+counters read 0 in every metrics snapshot.
 
 Anything this returns that is not covered by an open ops issue is exactly the
 kind of debt those audits found — file it, do not silently delete it.
+
+## Two identity spaces — fixtures vs standing first-party accounts
+
+Seller identity comes in two disjoint spaces, and the canonical predicate
+separates them by construction:
+
+1. **Fixture space** — accounts created for a run and deleted in the same
+   run. Identity: the rule-1 disposable form `ops+thiXXX+<UTC
+   timestamp>@thingery.test`, plus the legacy/test mail domains the
+   predicate already covers. Owned by the predicate, sweep-targetable,
+   never holds real content.
+2. **Production space** — standing first-party accounts that hold real
+   content. Identity: `firstparty-<purpose>@thingery.dev` — stable,
+   non-disposable, one per purpose. The canonical predicate never matches
+   `@thingery.dev`: the domain is company-owned, so no external user can
+   hold such an address, and a production account provisioned there is
+   organic by construction — no exemption entry, no flag write, no
+   exclusion from organic counts.
+
+No carve-outs in either direction: no exemption entries for production
+accounts, no production-domain clause in the predicate. The `ops+` prefix
+is reserved to rule-1 fixtures — standing accounts never use it (an
+`ops+…@thingery.dev` address would re-match `ops+%` and re-create exactly
+the misclassification this policy exists to prevent). The contract is
+enforced in CI by `tests/synthetic-identity-spaces.test.ts`: rule-1 forms
+must match `scripts/synthetic-sellers.sql`, and `firstparty-<purpose>
+@thingery.dev` plus arbitrary personal `@thingery.dev` addresses must
+never match — the durable guard against a future predicate edit silently
+swallowing the production namespace.
 
 The predicate has one executable home: `scripts/synthetic-sellers.sql`, which
 `scripts/daily-metrics.sh` and `scripts/check-fixture-leaks.sh` load — keep

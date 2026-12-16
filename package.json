@@ -52,6 +52,7 @@
     "backfill:embeddings": "tsx scripts/backfill-embeddings.ts",
     "backfill:address-default": "tsx scripts/backfill-first-default-address.ts",
     "docs:tools": "tsx scripts/gen-tool-docs.ts",
+    "openapi:lint": "tsx scripts/gen-openapi-doc.ts && redocly lint --extends recommended .openapi-bridge.json",
     "eval:extraction": "tsx scripts/extraction-eval.ts",
     "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "ops:onboard-shop": "tsx scripts/onboard-shop.ts"
@@ -70,6 +71,7 @@
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.11.10",
+    "@redocly/cli": "^2.6.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.0"
   }

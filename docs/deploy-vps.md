@@ -525,7 +525,9 @@ pulling** for a service that has no `image:` key (the pre-THI-3066 compose), so 
 re-inspects the reference after the pull and treats a no-show as missing-everywhere; and
 the package is registry-private by default, so an anonymous/self-hoster pull needs
 `docker login ghcr.io` first (as the user running compose) — otherwise the fallback build
-covers it. `APP_IMAGE_TAG` in the VPS `.env` pins an arbitrary existing tag (e.g. the
+covers it. CI's own registry dependency (the `verify`
+service container and the Docker build) is kept off Docker Hub entirely via the
+org's verbatim ghcr mirrors — see `docs/ci-registry-mirrors.md` (THI-4401). `APP_IMAGE_TAG` in the VPS `.env` pins an arbitrary existing tag (e.g. the
 previous commit's `sha-…`) for an outage-style rollback without a git revert.
 
 **Digest-pinned deploys (THI-3442, review finding 8 on THI-3440).** Tags are mutable:

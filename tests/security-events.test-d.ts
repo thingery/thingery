@@ -24,6 +24,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/signup"
       | "/api/login"
       | "/mcp"
+      | "/openapi" // THI-4233: OpenAPI-bridge limiter 429s share the /mcp buckets.
       | "/api/items/:id/images"
       | "/api/items/:id/images/:filename" // THI-308 PR 4: delete-route limiter
       | "/api/items/:id/images/order" // THI-308 PR 4: reorder-route limiter

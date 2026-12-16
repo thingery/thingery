@@ -150,11 +150,11 @@ if (plugin) {
     const iface = ext.interface ?? {};
     const W = "interface";
     checkLen(iface, "displayName", 30, W);
-    // shortDescription: the submission docs' listing-field table still caps
-    // the subtitle at 30 chars, but the board-approved v2-3 copy (THI-3385,
-    // one-way-door gate) is a full sentence kept verbatim. Hard-failing would
-    // contradict the approved submission content, so the docs cap surfaces as
-    // a pre-submission warning (fixable in the dashboard) while a generous
+    // shortDescription: the submission docs' listing-field table caps the
+    // subtitle at 30 chars, and the portal form enforces it (THI-3385 —
+    // board directed the in-manifest trim on 2026-12-16; the shipped copy
+    // meets the cap). The docs cap still surfaces as a pre-submission
+    // warning for longer drafts (fixable in the dashboard) while a generous
     // ceiling stays a hard error to catch garbage.
     {
       const sd = iface.shortDescription;
@@ -163,7 +163,7 @@ if (plugin) {
       else if (sd.length > 200) fail(`${W}.shortDescription: ${sd.length} chars (over 200 hard ceiling)`);
       else {
         pass(`${W}.shortDescription: ${sd.length} chars`);
-        if (sd.length > 30) warnFn(`${W}.shortDescription: ${sd.length} chars — submission docs list a 30-char cap for the listing subtitle; trim in the dashboard if upload flags it (board-approved v2-3 copy kept verbatim, THI-3385)`);
+        if (sd.length > 30) warnFn(`${W}.shortDescription: ${sd.length} chars — submission docs list a 30-char cap for the listing subtitle; trim before upload (THI-3385)`);
       }
     }
     checkLen(iface, "longDescription", 4000, W);

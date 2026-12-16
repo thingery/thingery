@@ -1,0 +1,103 @@
+---
+title: "Jan"
+description: "Connect Thingery to Jan — the hosted server over streamable HTTP, or a local stdio server against your own Postgres."
+---
+
+[Jan](https://jan.ai) is a local-first desktop app (Windows, macOS, Linux) that runs models on your own machine. Jan speaks MCP both ways: it can reach the hosted Thingery server directly (streamable HTTP) and it can spawn a local Thingery server over stdio.
+
+<Note>
+Jan's own docs still describe MCP as stdio-only, but the shipped app (verified on v0.8.8) connects remote streamable HTTP servers too. The config lives in one JSON file, shown below — that file is the source of truth either way.
+</Note>
+
+## Where the config lives
+
+Jan stores MCP servers in `mcp_config.json` inside its data folder. The folder is shown in **Settings → General**; by default on Linux it is:
+
+```text
+~/.local/share/Jan/data/mcp_config.json
+```
+
+You can edit servers in the Jan UI (**Settings → MCP Servers**, with an edit-JSON mode) or edit the file directly and restart Jan. At startup, Jan connects every server that has `"active": true` — look in `logs/app.log` in the same folder for the result.
+
+## Hosted server (streamable HTTP)
+
+Add an entry to `mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "thingery": {
+      "type": "http",
+      "url": "https://thingery.dev/mcp",
+      "active": true
+    }
+  }
+}
+```
+
+For account tools, add a `headers` block with your `thg_...` key (see [Authentication](/authentication)):
+
+```json
+"headers": { "Authorization": "Bearer thg_YOUR_KEY" }
+```
+
+Jan supports OAuth for remote MCP servers as well — it offers to sign in when a server asks for it, so the header is only needed if you prefer keys.
+
+Verified live on Jan 0.8.8: with this exact entry, the app log shows `Connected to server` (protocol `2025-11-25`, server `thingery 0.3.0`) followed by `MCP server thingery started successfully`.
+
+## Local server over stdio
+
+Run the `thingery` npm package against your own Postgres (see [Self-hosting](/self-hosting/install#run-over-stdio)):
+
+```json
+{
+  "mcpServers": {
+    "thingery-local": {
+      "command": "npx",
+      "args": ["-y", "thingery"],
+      "env": {
+        "TRANSPORT": "stdio",
+        "DATABASE_URL": "postgres://thingery:thingery@localhost:5432/thingery"
+      },
+      "active": true
+    }
+  }
+}
+```
+
+Requirements:
+
+- **Node.js** on the same machine as Jan (check `node --version`).
+- A running Postgres with the [Thingery schema](https://raw.githubusercontent.com/thingery/thingery/main/db/schema.sql) — the [self-hosting install](/self-hosting/install) covers it in a few minutes.
+- `TRANSPORT: stdio` is **not optional** — the npm package defaults to HTTP. Without it the entry fails to start.
+
+Verified live on Jan 0.8.8: this entry spawned the server, `tools/list verified on attempt 1`, and the log ended with `MCP server initialization complete: 2 successful, 0 failed` (both the hosted and the local entry).
+
+## Using the tools
+
+Pick a tool-calling model in Jan, then just ask in a chat — for example *"find a second-hand film camera"*. Jan shows an approval panel before each tool call; approve `search_items` and the result appears in the conversation.
+
+`mcp_config.json` also accepts an `mcpSettings` block (`"toolCallTimeoutSeconds": 30` is the default — the first `npx` download usually fits, restarts are instant).
+
+## Verify your setup
+
+```bash
+# Linux data folder (shown in Jan → Settings → General on other platforms):
+tail -20 ~/.local/share/Jan/data/logs/app.log | grep -i "mcp server"
+# Healthy lines: "Connected to server" / "started successfully" / "initialized successfully"
+```
+
+To test the same command Jan would spawn, outside Jan:
+
+```bash
+DATABASE_URL="postgres://thingery:thingery@localhost:5432/thingery" \
+TRANSPORT=stdio \
+  npx -y thingery
+# It should sit silently waiting for JSON-RPC on stdin — that is correct.
+# Kill it with Ctrl+C; Jan launches the same process itself.
+```
+
+## Cross-links
+
+- Jan MCP docs: [jan.ai/docs/mcp](https://jan.ai/docs/mcp) (stdio-focused; the `mcp_config.json` schema above is what the app itself reads)
+- Other UIs: [index](/connect/open-source-uis)

@@ -16,6 +16,8 @@ proposes the best one. Thingery is the shared database and the MCP tools underne
 
 [![thingery/thingery MCP server](https://glama.ai/mcp/servers/thingery/thingery/badges/score.svg)](https://glama.ai/mcp/servers/thingery/thingery)
 
+<a href="https://serverdex.io/server/io-github-thingery-thingery?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="Thingery — listed on Serverdex" width="123" height="40" loading="lazy"></a>
+
 - **Free** for everyone. No take rate, no platform lock-in.
 - **Open source** (Apache-2.0). Self-host the whole thing, or use the flagship instance.
 - **Agent-native**: every capability is an MCP tool; any LLM can drive it.

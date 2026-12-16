@@ -28,3 +28,7 @@ secret/
 scripts/demo-capture.mp4
 scripts/.demo-frames/
 __pycache__/
+
+# THI-4233: generated OpenAPI bridge document (npm run openapi:lint output;
+# the live document is served per request from /openapi/mcp.json).
+.openapi-bridge.json

@@ -13,6 +13,10 @@ You can review and revoke connected apps at [thingery.dev/apps](https://thingery
 
 Claude Desktop setup has its own page with the local stdio config: [Claude Desktop](/connect/claude-desktop).
 
+## VS Code and GitHub Copilot
+
+Copilot Chat discovers Thingery's tools from VS Code's MCP configuration. Verified snippets for both the native `mcpServers` files and the legacy `.vscode/mcp.json` (including its `inputs` secrets) live on the [VS Code page](/connect/vscode).
+
 ## Claude custom connector: which sign-in option
 
 When you add Thingery as a custom connector, Claude asks how it should sign in. It may preselect **No sign-in** (marked as detected), because search works without an account. Change it:
@@ -32,6 +36,10 @@ Keep the transport on **Streamable HTTP**. Thingery does not serve the legacy SS
 ## Claude Desktop extension (one-click .mcpb)
 
 If you manage tools through Claude Desktop's extension manager, download the latest `thingery-<version>.mcpb` from [GitHub releases](https://github.com/thingery/thingery/releases) and open it with Claude Desktop (or drop it into **Settings → Extensions**). The bundle runs a tiny dependency-free local proxy that talks to this same hosted server: search and browse anonymously, and add your API key in the extension settings — it is stored in your OS keychain — to unlock listing, ordering and seller tools. Self-hosters can point the bundle at their own instance with the server URL setting.
+
+## Open-source chat UIs
+
+Running [Open WebUI](/connect/open-source-uis/open-webui), [LibreChat](/connect/open-source-uis/librechat), [Jan](/connect/open-source-uis/jan) or [AnythingLLM](/connect/open-source-uis/anythingllm)? Each has its own verified walkthrough on the [open-source UIs page](/connect/open-source-uis).
 
 ## MCP Inspector
 

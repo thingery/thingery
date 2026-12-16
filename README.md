@@ -37,7 +37,9 @@ claude mcp add --transport http thingery https://thingery.dev/mcp
 ```
 
 Claude, ChatGPT, Cursor, VS Code and other clients: see
-[Connect a client](https://docs.thingery.dev/connect). Searching needs no account — try it
+[Connect a client](https://docs.thingery.dev/connect). Claude Desktop users can install the
+one-click [`.mcpb` extension](https://github.com/thingery/thingery/releases) instead.
+Searching needs no account — try it
 with curl:
 
 ```bash
@@ -105,6 +107,7 @@ rejected with `400` rather than silently falling back to the full tool set.
 |---|---|
 | First search and first listing | [Quickstart](https://docs.thingery.dev/quickstart) |
 | Claude, ChatGPT, Cursor, VS Code, OpenCode, Pi, stdio, plain HTTP | [Connect a client](https://docs.thingery.dev/connect) |
+| Open WebUI, LibreChat, Jan, AnythingLLM | [Open-source chat UIs](https://docs.thingery.dev/connect/open-source-uis) |
 | OAuth and API keys | [Authentication](https://docs.thingery.dev/authentication) |
 | Selling, buying, orders, alerts, wanted board | [Guides](https://docs.thingery.dev/guides/selling) |
 | Bulk import from a shop export (CSV/XLSX) | [Import guide](https://docs.thingery.dev/guides/import-cli) |

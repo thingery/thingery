@@ -27,6 +27,14 @@ If the dialog asks for an **OAuth client**, keep **Use Claude's published identi
 
 Keep the transport on **Streamable HTTP**. Thingery does not serve the legacy SSE transport.
 
+## Claude Desktop extension (one-click .mcpb)
+
+If you manage tools through Claude Desktop's extension manager, download the latest `thingery-<version>.mcpb` from [GitHub releases](https://github.com/thingery/thingery/releases) and open it with Claude Desktop (or drop it into **Settings → Extensions**). The bundle runs a tiny dependency-free local proxy that talks to this same hosted server: search and browse anonymously, and add your API key in the extension settings — it is stored in your OS keychain — to unlock listing, ordering and seller tools. Self-hosters can point the bundle at their own instance with the server URL setting.
+
+## Open-source chat UIs
+
+Running [Open WebUI](/connect/open-source-uis/open-webui), [LibreChat](/connect/open-source-uis/librechat), [Jan](/connect/open-source-uis/jan) or [AnythingLLM](/connect/open-source-uis/anythingllm)? Each has its own verified walkthrough on the [open-source UIs page](/connect/open-source-uis).
+
 ## MCP Inspector
 
 ```bash
@@ -75,3 +83,7 @@ The `accept` header is required by the transport; without it the server answers 
 - [`llms.txt`](https://thingery.dev/llms.txt): the endpoint and tool reference for language models.
 - [`/.well-known/agents.json`](https://thingery.dev/.well-known/agents.json): the agent capabilities manifest.
 - The server is listed in the official MCP registry as `io.github.thingery/thingery`.
+
+## ChatGPT GPTs without the MCP connector
+
+Classic GPTs consume OpenAPI Actions. The bridge document at [`https://thingery.dev/openapi/mcp.json`](https://thingery.dev/openapi/mcp.json) exposes the read/browse tool subset as REST operations — see [ChatGPT GPT Actions](/reference/openapi-bridge).

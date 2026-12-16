@@ -129,11 +129,58 @@ describe("readMetadataDocument", () => {
   it.each([
     ["a client_id for another URL", { ...DOCUMENT, client_id: "https://evil.example/oauth/metadata" }],
     ["a confidential client", { ...DOCUMENT, token_endpoint_auth_method: "client_secret_basic" }],
+    ["a confidential client with methods_supported lacking none", {
+      ...DOCUMENT,
+      token_endpoint_auth_method: "private_key_jwt",
+      token_endpoint_auth_methods_supported: ["private_key_jwt"],
+    }],
+    ["a confidential client with a non-array methods_supported", {
+      ...DOCUMENT,
+      token_endpoint_auth_method: "private_key_jwt",
+      token_endpoint_auth_methods_supported: "none",
+    }],
+    ["a confidential client with non-string members", {
+      ...DOCUMENT,
+      token_endpoint_auth_method: "private_key_jwt",
+      token_endpoint_auth_methods_supported: ["none "],
+    }],
     ["a client_secret", { ...DOCUMENT, client_secret: "s3cret" }],
     ["an array", [DOCUMENT]],
     ["null", null],
   ])("rejects %s", (_label, document) => {
     expect(() => readMetadataDocument(document, url)).toThrow(CimdError);
+  });
+
+  // Public-capable documents (THI-4232): a client that declares a confidential method but itself
+  // advertises the "none" capability runs as a public client against our none-only AS.
+  const CHATGPT_DOCUMENT = {
+    client_id: "https://chatgpt.com/oauth/client.json",
+    client_uri: "https://chatgpt.com/",
+    redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+    client_name: "ChatGPT",
+    token_endpoint_auth_method: "private_key_jwt",
+    token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    jwks_uri: "https://chatgpt.com/oauth/jwks.json",
+  };
+
+  it("accepts ChatGPT's exact document shape (private_key_jwt + advertised none) as public", () => {
+    const url2 = new URL(CHATGPT_DOCUMENT.client_id);
+    expect(readMetadataDocument(CHATGPT_DOCUMENT, url2)).toEqual({
+      client_id: CHATGPT_DOCUMENT.client_id,
+      display_name: "chatgpt.com",
+      redirect_uris: CHATGPT_DOCUMENT.redirect_uris,
+    });
+  });
+
+  it("accepts any declared confidential method when the document advertises none", () => {
+    const doc = { ...DOCUMENT, token_endpoint_auth_method: "client_secret_basic", token_endpoint_auth_methods_supported: ["client_secret_basic", "none"] };
+    expect(readMetadataDocument(doc, url)).toEqual({
+      client_id: CLIENT_ID,
+      display_name: "claude.ai",
+      redirect_uris: DOCUMENT.redirect_uris,
+    });
   });
 });
 

@@ -28,6 +28,7 @@ import pg from "pg";
 import { mcpRoutes, TOOL_NAMES } from "../src/mcp-gate.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { registerTools, parseToolProfile, DIRECTORY_PROFILE_TOOLS, FLAG_CONDITIONAL_TOOLS, PROTECTED_TOOLS, SESSION_ONLY_TOOLS } from "../src/tools.js";
+import { buildInstructions } from "../src/server.js";
 import { apiKeyHash } from "../src/auth.js";
 
 /** THE PIN (THI-614 include list). Sorted alphabetically. Any change here is
@@ -158,6 +159,25 @@ describe("parseToolProfile (query-value semantics, THI-614)", () => {
 });
 
 describe("directory profile pin (registration-time gating)", () => {
+  // THI-1190 (board decision 2026-12-16): the SoldStack cross-promotion is
+  // trimmed from the directory profile's server instructions — Anthropic's
+  // directory review criteria reject promoting products and services, and the
+  // instructions are visible on the listing. The canonical /mcp (full)
+  // profile keeps the pointer. Same reviewed-edit policy as the tool pins.
+  describe("server instructions pin (THI-1190)", () => {
+    it("directory profile instructions contain no SoldStack promotion", () => {
+      const instructions = buildInstructions("directory");
+      expect(instructions).not.toContain("SoldStack");
+      expect(instructions).toContain("Directory profile:");
+    });
+
+    it("canonical (full) profile instructions keep the SoldStack pointer", () => {
+      const instructions = buildInstructions("full");
+      expect(instructions).toContain("SoldStack");
+      expect(instructions).not.toContain("Directory profile:");
+    });
+  });
+
   it("DIRECTORY_PROFILE_TOOLS is exactly the pinned 18-name include list", () => {
     expect([...DIRECTORY_PROFILE_TOOLS].sort()).toEqual([...DIRECTORY_PIN]);
     expect(DIRECTORY_PIN.length).toBe(18);

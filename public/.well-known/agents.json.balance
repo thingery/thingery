@@ -1,0 +1,226 @@
+{
+  "spec_version": "0.1",
+  "name": "Thingery",
+  "description": "Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods.",
+  "url": "https://thingery.dev",
+  "capabilities": [
+    {
+      "type": "mcp",
+      "transport": "http",
+      "endpoint": "https://thingery.dev/mcp",
+      "protocol": "streamable-http-stateless",
+      "method": "POST",
+      "auth": {
+        "type": "oauth2",
+        "flows": {
+          "authorization_code": {
+            "authorization_endpoint": "https://thingery.dev/oauth/authorize",
+            "token_endpoint": "https://thingery.dev/oauth/token",
+            "revocation_endpoint": "https://thingery.dev/oauth/revoke",
+            "registration_endpoint": "https://thingery.dev/oauth/register",
+            "grant_types": [
+              "authorization_code",
+              "refresh_token"
+            ],
+            "code_challenge_methods": [
+              "S256"
+            ],
+            "scopes": [
+              "mcp"
+            ]
+          }
+        },
+        "discovery": "https://thingery.dev/.well-known/oauth-authorization-server",
+        "resource_metadata": "https://thingery.dev/.well-known/oauth-protected-resource",
+        "token_format": "thgo_... (30 min) / thgr_... refresh (30 d, rotating)",
+        "legacy_bearer_key_format": "thg_...",
+        "required_for": [
+          "create_listing",
+          "add_item_image",
+          "my_listings",
+          "update_listing",
+          "draft_listing",
+          "format_listing",
+          "get_seller_balance",
+          "get_payout_setup",
+          "create_order",
+          "quote_shipping",
+          "get_order",
+          "share_shipping_address",
+          "my_orders",
+          "cancel_order",
+          "record_tracking",
+          "buy_shipping_label",
+          "confirm_payment",
+          "confirm_receipt",
+          "open_dispute",
+          "release_funds",
+          "send_order_message",
+          "list_order_messages",
+          "list_notifications",
+          "save_intent",
+          "my_intents",
+          "update_intent",
+          "delete_intent",
+          "my_matches",
+          "respond_to_wanted",
+          "create_wanted",
+          "my_wanted",
+          "update_wanted",
+          "expire_wanted",
+          "renew_wanted",
+          "list_addresses",
+          "save_address",
+          "delete_address"
+        ],
+        "notes": "OAuth one-click sign-in recommended for MCP hosts; thg_ API key is the manual/legacy path. Connected applications can be reviewed and revoked at https://thingery.dev/apps. Anonymous public reads always work; invalid credentials get HTTP 401."
+      },
+      "public_tools": [
+        "describe_category",
+        "search_items",
+        "get_item",
+        "get_seller_summary",
+        "get_seller_reviews",
+        "search_wanted",
+        "get_wanted"
+      ],
+      "seller_tools": [
+        "create_listing",
+        "add_item_image",
+        "my_listings",
+        "update_listing",
+        "draft_listing",
+        "format_listing"
+      ],
+      "required_for": [
+        "create_listing",
+        "add_item_image",
+        "my_listings",
+        "update_listing",
+        "draft_listing",
+        "format_listing",
+        "get_seller_balance",
+        "get_payout_setup",
+        "create_order",
+        "quote_shipping",
+        "get_order",
+        "share_shipping_address",
+        "my_orders",
+        "cancel_order",
+        "record_tracking",
+        "buy_shipping_label",
+        "confirm_payment",
+        "confirm_receipt",
+        "open_dispute",
+        "release_funds",
+        "send_order_message",
+        "list_order_messages",
+        "list_notifications",
+        "save_intent",
+        "my_intents",
+        "update_intent",
+        "delete_intent",
+        "my_matches",
+        "respond_to_wanted",
+        "create_wanted",
+        "my_wanted",
+        "update_wanted",
+        "expire_wanted",
+        "renew_wanted",
+        "list_addresses",
+        "save_address",
+        "delete_address"
+      ],
+      "order_tools": {
+        "get_payout_setup": "seller payout setup on this deployment (manual-payouts mode): payout activation page URL (activation_url) and balance page URL (balance_url) plus activation status; activation is optional and enables platform payment; money lands on the seller's Thingery balance — bank transfers are whole-balance only, done by the seller on the balance page or automatically at the holding limit",
+        "get_seller_balance": "your seller balance on this deployment (manual-payouts mode): per-currency available and pending amounts (minor-unit cents), last payouts (id, amount, currency, status, arrival), estimated days to the automatic holding-limit transfer, holding-limit configuration, manual-transfer minimum (manual_payout_minimum_eur, 0 = off); read-only — money moves to the bank only via whole-balance transfers the seller makes on the balance page (balance_url) or automatically at the holding limit; agents cannot move money and there is no transfer tool; rate-limited 30/hour per seller",
+        "create_order": "order an item; stripe mode returns a Checkout URL, off_platform tracks the order only; check get_item's payment_available/orderable first; a carrier address check may suggest a correction (code address_verification_suggested, no order created) — ask the buyer, re-call with that address or pass verification_choice keep_original",
+        "quote_shipping": "pre-checkout shipping estimate for a shippable item to one address; what create_order would quote (cheapest EUR carrier rate); display-only, checkout re-quotes server-side; rate-limited 20/hour per account",
+        "get_order": "one of your orders (buyer or seller side); parties only; the seller also gets shipping_address while a shipped order is sold or label_issued (off-platform: only after the buyer shares it); orders carry shipping_verification (status/checked_at both parties, a kept suggestion like shipping_address)",
+        "my_orders": "your orders, newest first; role buyer|seller|both, optional status, limit 1-100 (default 20), cursor from next_cursor",
+        "share_shipping_address": "buyer agrees to show the seller the address of one off-platform order while it is sold or label_issued; only on the buyer's explicit instruction, cannot be withdrawn",
+        "cancel_order": "cancel while cancellable (pending/sold/label_issued); paid stripe orders refund instead",
+        "record_tracking": "seller records carrier + tracking code (sold -> label_issued); auto carrier tracker when EasyPost is configured",
+        "buy_shipping_label": "seller buys a shipping label through the platform on a sold, shippable order (sold -> label_issued); cheapest EasyPost rate or carrier_preference; per-label cap, platform daily budget, 10 purchases/seller/day; off_platform orders need the buyer's address consent first; without EasyPost configured it fails with easypost_not_configured (record_tracking is the manual fallback)",
+        "confirm_payment": "seller confirms an off-platform payment (pending -> sold)",
+        "confirm_receipt": "buyer confirms delivery -> delivered; dispute window opens",
+        "open_dispute": "buyer disputes a delivered order within the window; payout held",
+        "release_funds": "buyer waives the dispute window; seller payout released immediately",
+        "send_order_message": "text the other party of one of your orders (buyer or seller side); 1-2000 chars; only while the order is unfinished; 30 messages per party per order, 20 per hour per account",
+        "list_order_messages": "the message thread of one of your orders (buyer or seller side), newest first, in any status; limit 1-50 (default 20), cursor from next_cursor; reading the first page marks the thread read for your account unless mark_read=false, last_read is your own position; each message carries sender_display_name"
+      },
+      "notification_tools": {
+        "list_notifications": "the authenticated account's notification inbox (order events, payout and account notices), newest first, with unread_count; unread_only=true to see what changed; payloads are PII-free event facts; mark-read stays on the web app"
+      },
+      "address_tools": {
+        "list_addresses": "saved shipping addresses as summaries (id, label, city, country, is_default, verification status); the full address is never returned; order with create_order's address_id",
+        "save_address": "save a shipping address for reuse in later orders; the user confirms the write in chat first; EasyPost verification is advisory (verified/suggested/unverified/not_checked); max 10 saved addresses",
+        "delete_address": "delete one saved address by id; the user confirms the write in chat first; past orders keep their own copy"
+      },
+      "buyer_alert_tools": {
+        "save_intent": "save what the buyer is looking for — a query and/or the same filters as search_items (at least one required; max 25 saved intents, 50 saves/day); new matches appear in my_matches",
+        "my_intents": "the caller's saved intents, newest first, each with its unread-match count and muted state",
+        "update_intent": "mute/unmute an intent; muting stops future matches, existing matches stay readable",
+        "delete_intent": "delete an intent; its matches are removed with it",
+        "my_matches": "new listings matching a saved intent — unread_only, mark_read, limit 1-50 (default 10); item payloads carry content_provenance user_generated"
+      },
+      "wanted_tools": {
+        "search_wanted": "public: search active wanted posts; filters category, condition, currency, budget_max_cents_gte, limit 1-50, offset",
+        "get_wanted": "public: one active wanted post by wanted_id",
+        "respond_to_wanted": "seller answers a wanted post by creating a listing linked to it",
+        "create_wanted": "publish what the buyer is looking for; max 10 active, 10 creates/day, 20 changes/hour; contact details rejected; also saves a buyer alert unless alert_me is false",
+        "my_wanted": "the caller's wanted posts, every status, with response counts and renewable",
+        "update_wanted": "edit one of your active posts; only the fields sent change; 20 edits/day",
+        "expire_wanted": "end one of your active posts now; renewable for 30 days after its expiry date",
+        "renew_wanted": "extend a post 30 days, in its final 7 days or within 30 days after expiry"
+      },
+      "payment_modes": {
+        "stripe": "platform Stripe Checkout with buyer protection; requires deployment payments + seller payout onboarding",
+        "off_platform": "parties settle payment themselves; Thingery tracks order state only"
+      }
+    }
+  ],
+  "data_conventions": {
+    "price": "integer cents (12500 = EUR 125.00)",
+    "shipping_price_cents": "optional seller-set shipping charge in integer cents (0-100000, default 0 = free shipping), paid by the buyer on top of the price; must be 0 on local pickup listings; total_price_cents on listing and order output is what the buyer pays",
+    "condition_scale": [
+      "new",
+      "like_new",
+      "good",
+      "fair",
+      "poor"
+    ],
+    "shipping_tiers": [
+      "locker",
+      "parcel",
+      "bulky",
+      "local",
+      "unknown"
+    ],
+    "item_ids": "UUID v4",
+    "attributes": "flexible JSONB object of category-specific fields; declared definitions validate types and required keys, unknown keys pass through and remain searchable (attribute filters match any key); discover per category via describe_category, whose undeclared_in_use section lists undeclared keys observed on active listings (item/seller counts, top 20 — search hints, not validated fields); writes capped at 64 entries, 128-char keys, 500-char string values (invalid_attributes beyond)",
+    "order_states": [
+      "pending",
+      "sold",
+      "label_issued",
+      "in_transit",
+      "delivered",
+      "disputed",
+      "payout_pending",
+      "paid_out",
+      "cancelled",
+      "refunded"
+    ],
+    "order_deadlines": "server-enforced: unpaid cancels (24h default), dispute window after delivery (48h default, pickups auto-confirm 14d), never-shipped disputes auto-refund (72h)"
+  },
+  "rate_limits": {
+    "authenticated_per_minute": 120,
+    "anonymous_per_minute": 30
+  },
+  "docs": {
+    "connect": "https://thingery.dev/connect.html",
+    "llms_txt": "https://thingery.dev/llms.txt",
+    "vscode": "https://docs.thingery.dev/connect/vscode",
+    "github": "https://github.com/thingery/thingery"
+  }
+}

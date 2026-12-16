@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import type Stripe from "stripe";
-import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStripeForTests } from "../src/stripe.js";
 import { cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder, OrderFlowError } from "../src/order-flow.js";
 import { itemToPublic } from "../src/tools.js";
@@ -38,7 +38,13 @@ async function dbAvailable(): Promise<boolean> {
 
 const available = await dbAvailable();
 
-const KEYS = ["CARD_ONLY_MODE", "SELLER_COUNTRY_ALLOWLIST", "STRIPE_SECRET_KEY"] as const;
+const KEYS = [
+  "CARD_ONLY_MODE",
+  "SELLER_COUNTRY_ALLOWLIST",
+  "STRIPE_SECRET_KEY",
+  "PAYPAL_DIRECT_ENABLED",
+  "PAYPAL_SELLER_COUNTRIES",
+] as const;
 
 afterEach(() => {
   for (const k of KEYS) delete process.env[k];
@@ -70,29 +76,79 @@ describe("cardOnlyPaymentsBlocker / cardOnlyOrderability precedence (THI-1625 B-
     expect(cardOnlyPaymentsBlocker(cfg(true, ["NL"]), { payoutReady: true, country: "nl " })).toBeNull(); // normalize compare
   });
 
-  it("orderability adds the price-0 rule last (D5: free after payments pass)", () => {
-    expect(cardOnlyOrderability(cfg(true, null), { priceCents: 0, payoutReady: true, country: null })).toEqual({
+  it("orderability: stripe channel when payments pass; D5 last on that arm", () => {
+    expect(cardOnlyOrderability(cfg(true, null), { priceCents: 0, payoutReady: true, country: null })).toMatchObject({
       orderable: false,
       reason: "free_item_not_orderable",
+      channel: null,
       paymentAvailable: false,
     });
-    // deeper blocker wins over free: an unconfigured deployment never blames the price
-    expect(cardOnlyOrderability(cfg(false, null), { priceCents: 0, payoutReady: true, country: null })).toEqual({
+    // deeper blocker wins over free for a non-eligible seller: an unconfigured
+    // deployment never blames the price (unchanged refusal contract)
+    expect(cardOnlyOrderability(cfg(false, null), { priceCents: 0, payoutReady: true, country: null })).toMatchObject({
       orderable: false,
       reason: "payments_not_configured",
+      channel: null,
       paymentAvailable: false,
     });
-    expect(cardOnlyOrderability(cfg(true, ["NL"]), { priceCents: 100, payoutReady: true, country: "NL" })).toEqual({
+    expect(cardOnlyOrderability(cfg(true, ["NL"]), { priceCents: 100, payoutReady: true, country: "NL" })).toMatchObject({
       orderable: true,
       reason: null,
+      channel: "stripe",
       paymentAvailable: true,
+    });
+  });
+
+  // THI-4087 (spec §3.1 precedence matrix, §8.1): the PayPal-direct arm is
+  // the card-only gate's second payments arm. Flag off (paypalEligible
+  // absent/false) ⇒ byte-identical to the pre-arm gate.
+  it("arm eligibility: stripe-blocked + eligible ⇒ paypal_direct channel (I1: orderable ≠ stripe-payable)", () => {
+    const blocked = { payoutReady: false, country: null };
+    expect(cardOnlyOrderability(cfg(true, null), { priceCents: 100, ...blocked, paypalEligible: true })).toMatchObject({
+      orderable: true,
+      reason: null,
+      channel: "paypal_direct",
+      paymentAvailable: false,
+    });
+    // I4: D5 fires BEFORE the arm — the arm never revives a free item.
+    expect(cardOnlyOrderability(cfg(true, null), { priceCents: 0, ...blocked, paypalEligible: true })).toMatchObject({
+      orderable: false,
+      reason: "free_item_not_orderable",
+      channel: null,
+    });
+    // not eligible ⇒ blocker reason unchanged (refusal contract intact)
+    expect(cardOnlyOrderability(cfg(true, null), { priceCents: 100, ...blocked, paypalEligible: false })).toMatchObject({
+      orderable: false,
+      reason: "seller_not_payout_ready",
+      channel: null,
+    });
+    // flag-off byte-identity: eligibility absent ⇒ pre-arm outputs exactly
+    expect(cardOnlyOrderability(cfg(true, null), { priceCents: 100, ...blocked })).toMatchObject({
+      orderable: false,
+      reason: "seller_not_payout_ready",
+      channel: null,
+    });
+    // card wins when both channels exist (OQ3/Stripe-first): no blocker ⇒
+    // stripe channel even for an arm-eligible seller
+    expect(cardOnlyOrderability(cfg(true, null), { priceCents: 100, payoutReady: true, country: null, paypalEligible: true })).toMatchObject({
+      orderable: true,
+      reason: null,
+      channel: "stripe",
     });
   });
 });
 
 // --- itemToPublic surfaces (no DB) ------------------------------------------
 
-function row(overrides: Partial<ItemRow> & { seller_payout_ready?: boolean; seller_stripe_country?: string | null } = {}) {
+function row(
+  overrides: Partial<ItemRow> & {
+    seller_payout_ready?: boolean;
+    seller_stripe_country?: string | null;
+    paypal_me_username?: string | null;
+    paypal_me_country?: string | null;
+    paypal_commercial_attested_at?: Date | null;
+  } = {},
+) {
   return {
     id: "00000000-0000-0000-0000-000000000001",
     seller_id: "00000000-0000-0000-0000-000000000002",
@@ -171,6 +227,7 @@ describe.skipIf(!available)("itemToPublic card-only surfaces", () => {
     expect(reserved).toMatchObject({ orderable: false, payment_available: true });
     expect(reserved).not.toHaveProperty("payment_unavailable_reason");
   });
+
 
   it("flag ON: rows without seller data keep today's shape (no card-only fields)", () => {
     process.env.CARD_ONLY_MODE = "true";
@@ -462,6 +519,67 @@ describe.skipIf(!available)("create_order via the shared predicate (B-1 regressi
     const { order, paymentUrl } = await createOrder({ buyerId: ids.buyerId, itemId: blockedId });
     expect(order.payment_mode).toBe("stripe");
     expect(paymentUrl).toBe("https://pay.test/1");
+  });
+
+  // THI-4087 (spec §8.3): the arm is reachable end-to-end through create_order.
+  // Fixture: stripe payout-blocked seller (no stripe_account_id) with complete
+  // PayPal-direct settings; items seeded via seedItem (EUR, local tier ⇒
+  // pickup ⇒ shipping 0).
+  const armSeller = async () => {
+    await db.query(
+      "UPDATE sellers SET paypal_me_username = 'mioskopasta', paypal_me_country = 'IT', paypal_commercial_attested_at = now() WHERE id = $1",
+      [ids.sellerId],
+    );
+    process.env.CARD_ONLY_MODE = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    process.env.PAYPAL_DIRECT_ENABLED = "true";
+    process.env.PAYPAL_SELLER_COUNTRIES = "IT";
+  };
+
+  it("THI-4087 §8.3a: explicit stripe on an arm-orderable item refuses stripe_unavailable_for_item BEFORE any row", async () => {
+    await armSeller();
+    const id = await seedItem();
+    await expect(createOrder({ buyerId: ids.buyerId, itemId: id, paymentMode: "stripe" })).rejects.toMatchObject({
+      code: "stripe_unavailable_for_item",
+    });
+    const count = await db.query("SELECT count(*)::int AS n FROM orders WHERE item_id = $1", [id]);
+    expect(count.rows[0].n).toBe(0); // no row written, no event, no side effect
+  });
+
+  it("THI-4087 §8.3b: derived order rides the arm — off_platform persisted, fee 0, minted link, offer event", async () => {
+    await armSeller();
+    const id = await seedItem();
+    const createSession = vi.fn(); // no Stripe session may ever be created
+    setStripeForTests({ checkout: { sessions: { create: createSession } } } as unknown as Stripe);
+    const { order, paymentUrl } = await createOrder({ buyerId: ids.buyerId, itemId: id });
+    expect(order.payment_mode).toBe("off_platform"); // persisted channel (execute)
+    expect(order.checkout_session_id).toBeNull();
+    expect(order.buyer_protection_fee_cents).toBe(0); // platform never touches this money
+    expect((order as Record<string, unknown>).payment_channel).toBe("paypal_direct"); // response channel
+    expect(paymentUrl).toBe("https://paypal.me/mioskopasta/100.00EUR"); // price only — pickup
+    expect(createSession).not.toHaveBeenCalled();
+    const ev = await db.query(
+      "SELECT dedupe_key FROM order_events WHERE order_id = $1 AND event_type = 'payment_channel_offered'",
+      [order.id],
+    );
+    expect(ev.rows[0].dedupe_key).toBe(`paypal_offer:${order.id}`);
+  });
+
+  it("THI-4087 §8.3c: price-0 + arm-eligible refuses free_item_not_orderable (D5 before the arm)", async () => {
+    await armSeller();
+    const id = await seedItem(0);
+    await expect(createOrder({ buyerId: ids.buyerId, itemId: id })).rejects.toMatchObject({
+      code: "free_item_not_orderable",
+    });
+  });
+
+  it("THI-4087: PAYPAL_DIRECT_ENABLED off ⇒ the same seller is refused exactly as pre-arm (byte-identity)", async () => {
+    await armSeller();
+    delete process.env.PAYPAL_DIRECT_ENABLED;
+    const id = await seedItem();
+    await expect(createOrder({ buyerId: ids.buyerId, itemId: id })).rejects.toMatchObject({
+      code: "seller_not_payout_ready",
+    });
   });
 
   it("config still parses fresh from env (flag mechanics unchanged)", () => {

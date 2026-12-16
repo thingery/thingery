@@ -137,7 +137,7 @@ the document itself pairs with an advertised `"none"` capability in
 client against our `none`-only AS, exactly like a declared-`none` client; documents
 with no advertised `"none"` capability and any document carrying a `client_secret`
 fail closed. Full `private_key_jwt` verification is deliberately not implemented
-(THI-4232 spec: docs/specs/cimd-public-capable-clients.md); public-client security
+(CIMD public-capable spec: docs/specs/cimd-public-capable-clients.md); public-client security
 rests on PKCE + exact redirect-URI match, and if a provider drops its advertised
 `"none"` capability the flow fails loudly again. The reserved-brand blocklist is
 intentionally **not** applied to CIMD hosts: it could not work there (a rule blocking

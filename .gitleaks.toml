@@ -52,6 +52,17 @@ tags = ["secret", "thingery"]
 # history scan still trips on the commits that introduced the wording, so the
 # allowlist (not a reword) is the durable fix — same pattern as the fixtures
 # above.
+#
+# False positive (2026-12-16): tests/mcpb-secret-scan.test.ts (THI-4309)
+# packs a credential-shaped fixture into a *binary* bundle member to assert
+# the .mcpb secret-scan gate fails closed on it. The fixture is deliberately
+# NOT generator-shaped: real seller keys from newSellerKey are always thg_ +
+# exactly 32 base64url chars (24 random bytes), so the 27-char fixture value
+# below cannot be a live key. Same all-refs failure mode as the hunter2
+# fixture above: one branch carrying it fails the gitleaks job for every
+# open PR. Scoped to the exact string so any other occurrence still fails
+# the scan.
+
 [allowlist]
 description = "Known test fixtures (fake credentials used by tests)"
 regexes = [
@@ -61,4 +72,5 @@ regexes = [
   '''byo_test_key_verify_g2''',
   '''byo_test_key_verify_g2b''',
   '''bounce/complaint''',
+  '''thg_regtest0123456789abcdef''',
 ]

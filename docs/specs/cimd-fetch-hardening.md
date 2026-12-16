@@ -244,7 +244,7 @@ Neither PR touches a protected path (`db/schema.sql`, `src/tools.ts`, `src/auth.
 (docs-site `connect.mdx` if it mentions CIMD failure behavior) gets a one-line sync by Docs
 — no user-visible error text changes, so nothing else to translate.
 
-## Addendum — document-validation notes: SEP-3149 method intersection (2026-12-16, THI-4337)
+## Addendum — document-validation notes: SEP-3149 method intersection (2026-12-16)
 
 Post-merge validation change recorded here because this spec is the CIMD reference: the
 hardening above (retry, stale-if-error, events) is untouched; only `readMetadataDocument`'s
@@ -254,7 +254,8 @@ Before: a document was rejected unless the **legacy singular** `token_endpoint_a
 was `none` or absent. ChatGPT's production document (`https://chatgpt.com/oauth/client.json`)
 carries singular `private_key_jwt` while its plural `token_endpoint_auth_methods_supported`
 lists `"none"` too — the singular-only check rejected a document the client is entitled to
-send, breaking the OpenAI-portal connect (THI-3385).
+send, breaking the OpenAI-portal connect (2026-12-16 prod failure, tracked on the ChatGPT
+plugin-submission checklist).
 
 Now: the client's usable methods are the plural `token_endpoint_auth_methods_supported`
 when it is an array, else `[singular token_endpoint_auth_method]` when present, else

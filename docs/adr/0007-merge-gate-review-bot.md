@@ -1004,6 +1004,52 @@ postdate the head's check runs; cadence sweeps handle this naturally by operatin
 exist). Residual: discovery latency stays cadence-bound (~2–4h); first check-run timing at a
 just-pushed head can briefly read S1-uncovered — harmless over-detection, one extra review task
 per stranding, deduped per head.
+
+## Amendment 2026-12-14 — Decision 7 helper contract consolidated: one submission path, one evidence model (THI-4199; THI-4191 Ruling 5 + Amendment D)
+
+**Context.** The platform submission helper (`review-submit.mjs`, the only
+sanctioned mechanical-approval path under this Decision's helper mandate)
+had grown three experimental flag spellings for its carve-outs:
+`--copy-citation-from`, `--update-merge-evidence` (schemas v1 AND v2 both
+accepted), and `--same-head-reapproval`. THI-4191 Ruling 5 (accepted
+plan revision `92461751`, Amendment D) directs a clean-break consolidation —
+one citation source, one evidence model, one supersede flag, **no deprecated
+aliases** (a retired spelling is a usage error naming its replacement, never
+silently translated).
+
+**Decision.** The helper's invocation contract is consolidated:
+
+- Citation source is exactly one of `--verdict-issue <THI-n>` or
+  `--citation-from review:<gh-review-id>` — the latter is the same R2
+  citation-copy binding this Decision mandates, renamed.
+- Evidence for the pure update-merge carve-out is schema
+  `thingery/update-merge-evidence/2` ONLY (`--patch-equivalence <file>`);
+  the v1 loader is removed — a v1 file fails closed with a migration
+  message (wrap the single attestation as a one-hop `hops` array; a one-hop
+  chain is exactly the old single covering head, so no expressiveness is
+  lost).
+- The same-head supersede carve-out is `--supersede <gh-review-id>` — the
+  same S1-stale-signature gates, renamed.
+
+**Bounds.** Every gate behind the renamed surface is byte-for-byte unchanged:
+R1–R3, the exit-code contract, per-hop live re-checks (all-or-nothing,
+fail-closed), the same-head signature gates, the merged-PR exception, and the
+advisory merge-base staleness skip. This amendment records the helper CLI
+rename; it changes no gate, no GitHub setting, no status check, and no
+module this ADR governs. The helper itself is platform-scoped (THI-2385:
+public-repo merges use raw `gh pr merge` + pre-merge coverage verification),
+so public-repo merge behavior is unaffected; the rename matters to agent
+sessions and driver tickets that compose helper invocations. Normative
+operator contract: platform `docs/ops/review-submit.md`; platform record:
+ADR 0009 addendum (THI-4199).
+
+**Rejected alternatives.** (i) Keeping deprecated aliases during a
+deprecation window — rejected: two live names for one concept is exactly the
+ambiguity Ruling 5 removes, and every caller is an agent whose invocation is
+generated per run and updated in the same merge. (ii) Accepting v1 evidence
+files indefinitely with a normalization shim — rejected: v2's one-hop chain
+expresses the v1 shape exactly, so dual-schema acceptance preserves nothing
+and keeps a second parser alive at a security boundary.
 ## Amendment 2026-12-15 — rule v2 is v2-ONLY; retirement grandfather retained (THI-4198; THI-4191 plan rev 92461751, Amendment C)
 
 This amendment supersedes the rollback posture of the 2026-12-06 activation amendment

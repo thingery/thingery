@@ -135,6 +135,17 @@ services:
       PAYOUT_MANUAL_MIN_EUR: ${PAYOUT_MANUAL_MIN_EUR:-}
       PAYOUT_SETTLE_BUFFER_DAYS: ${PAYOUT_SETTLE_BUFFER_DAYS:-}
       PAYOUT_ESCALATION_DAYS: ${PAYOUT_ESCALATION_DAYS:-}
+      # PayPal direct payments (THI-3706 P2 spec §5.4; prod wiring THI-4087 P5
+      # flip). Passthrough only — values live in the VPS .env; compose
+      # interpolation reaches the container ONLY for variables listed here,
+      # so without these two lines the .env flags are inert (silent flag-off,
+      # the THI-1814/THI-2297 trap this block mirrors). Empty/unset
+      # PAYPAL_DIRECT_ENABLED = kill switch off (code default).
+      # PAYPAL_SELLER_COUNTRIES is an ENABLEMENT list: empty/unset ⇒ INERT
+      # (nothing enabled), never unrestricted — two independent fail-closed
+      # switches (Security verdict THI-3709 Q7).
+      PAYPAL_DIRECT_ENABLED: ${PAYPAL_DIRECT_ENABLED:-}
+      PAYPAL_SELLER_COUNTRIES: ${PAYPAL_SELLER_COUNTRIES:-}
       # Order flow — EasyPost carrier automation (THI-572). Passthrough only:
       # values live in the VPS .env. Empty/unset EASYPOST_API_KEY = degraded
       # mode (no trackers, buy_shipping_label answers easypost_not_configured,

@@ -24,6 +24,26 @@ const DOCUMENT = {
   token_endpoint_auth_method: "none",
 };
 
+const CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
+// ChatGPT's live production CIMD document (fetched 2026-12-16, THI-4337): the legacy
+// singular token_endpoint_auth_method says private_key_jwt, but the plural
+// token_endpoint_auth_methods_supported lists "none" too — per the SEP-3149 method
+// intersection the server accepts when "none" (its only supported method) is among the
+// client's usable methods, and the client connects with public PKCE.
+const CHATGPT_DOCUMENT = {
+  client_id: CHATGPT_CLIENT_ID,
+  client_uri: "https://chatgpt.com/",
+  redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+  client_name: "ChatGPT",
+  logo_uri: "https://persistent.oaistatic.com/sonic/misc/openai-logo.png",
+  token_endpoint_auth_method: "private_key_jwt",
+  token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+  grant_types: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+  response_types: ["code"],
+  token_endpoint_auth_signing_alg: "RS256",
+  jwks_uri: "https://chatgpt.com/oauth/jwks.json",
+};
+
 describe("parseMetadataDocumentUrl", () => {
   it("accepts an https URL with a path", () => {
     expect(parseMetadataDocumentUrl(CLIENT_ID)?.href).toBe(CLIENT_ID);
@@ -126,6 +146,52 @@ describe("readMetadataDocument", () => {
     });
   });
 
+  // SEP-3149 method intersection (THI-4337): accept when "none" is among the client's
+  // usable methods — plural list when present, else the legacy singular field, else none
+  // advertised at all (today's implied-public behavior).
+  describe("token_endpoint_auth_method intersection", () => {
+    it("accepts ChatGPT's production document (singular private_key_jwt, plural with none)", () => {
+      expect(readMetadataDocument(CHATGPT_DOCUMENT, new URL(CHATGPT_CLIENT_ID))).toEqual({
+        client_id: CHATGPT_CLIENT_ID,
+        display_name: "chatgpt.com",
+        redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+      });
+    });
+
+    it("accepts a singular none (regression)", () => {
+      expect(readMetadataDocument(DOCUMENT, url)).toMatchObject({ client_id: CLIENT_ID });
+    });
+
+    it("accepts a document with no auth-method field at all (regression: implied public)", () => {
+      const { token_endpoint_auth_method: _omitted, ...impliedPublic } = DOCUMENT;
+      expect(readMetadataDocument(impliedPublic, url)).toMatchObject({ client_id: CLIENT_ID });
+    });
+
+    it("accepts a singular private_key_jwt when the plural list includes none (the fix)", () => {
+      expect(
+        readMetadataDocument(
+          { ...DOCUMENT, token_endpoint_auth_method: "private_key_jwt", token_endpoint_auth_methods_supported: ["none", "private_key_jwt"] },
+          url,
+        ),
+      ).toMatchObject({ client_id: CLIENT_ID });
+    });
+
+    it.each([
+      ["a singular client_secret_basic with no plural", { ...DOCUMENT, token_endpoint_auth_method: "client_secret_basic" }],
+      ["a plural list without none", { ...DOCUMENT, token_endpoint_auth_methods_supported: ["client_secret_basic"] }],
+      ["a singular private_key_jwt with a plural lacking none", { ...DOCUMENT, token_endpoint_auth_method: "private_key_jwt", token_endpoint_auth_methods_supported: ["private_key_jwt"] }],
+      ["an empty plural list", { ...DOCUMENT, token_endpoint_auth_methods_supported: [] }],
+    ])("rejects %s", (_label, document) => {
+      expect(() => readMetadataDocument(document, url)).toThrow(CimdError);
+    });
+
+    it("still rejects a client_secret even when the plural list includes none", () => {
+      expect(() =>
+        readMetadataDocument({ ...CHATGPT_DOCUMENT, client_secret: "s3cret" }, new URL(CHATGPT_CLIENT_ID)),
+      ).toThrow(CimdError);
+    });
+  });
+
   it.each([
     ["a client_id for another URL", { ...DOCUMENT, client_id: "https://evil.example/oauth/metadata" }],
     ["a confidential client", { ...DOCUMENT, token_endpoint_auth_method: "client_secret_basic" }],
@@ -134,6 +200,10 @@ describe("readMetadataDocument", () => {
     ["null", null],
   ])("rejects %s", (_label, document) => {
     expect(() => readMetadataDocument(document, url)).toThrow(CimdError);
+  });
+
+  it("rejects a client_id mismatch on the ChatGPT document too (regression)", () => {
+    expect(() => readMetadataDocument(CHATGPT_DOCUMENT, url)).toThrow(CimdError);
   });
 });
 

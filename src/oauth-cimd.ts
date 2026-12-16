@@ -224,7 +224,21 @@ export function readMetadataDocument(document: unknown, url: URL): MetadataDocum
   if (doc.client_id !== url.href) {
     throw new CimdError("invalid_document", "client_id in the document does not match its URL");
   }
-  if (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== "none") {
+  // SEP-3149 method intersection (THI-4337): the plural token_endpoint_auth_methods_supported
+  // lists every method the client can use; the legacy singular field names just one. Thingery
+  // supports only public clients, so the document is usable when "none" — our sole method —
+  // is among the client's usable methods: the intersection is then non-empty and the client
+  // uses public PKCE, exactly like a singular-none document. ChatGPT's production document is
+  // the motivating case: a legacy singular "private_key_jwt" beside a plural ["none",
+  // "private_key_jwt"]. A document naming neither field keeps today's behavior (treated as
+  // public); a usable-methods list without "none" is rejected. A client_secret is rejected
+  // regardless of the advertised methods (check below).
+  const usableAuthMethods = Array.isArray(doc.token_endpoint_auth_methods_supported)
+    ? doc.token_endpoint_auth_methods_supported
+    : doc.token_endpoint_auth_method !== undefined
+      ? [doc.token_endpoint_auth_method]
+      : ["none"];
+  if (!usableAuthMethods.includes("none")) {
     throw new CimdError("invalid_document", "only public clients (token_endpoint_auth_method none) are supported");
   }
   if (doc.client_secret !== undefined) {

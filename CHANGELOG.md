@@ -12,6 +12,18 @@ may change without a major version bump.
 
 ### Security
 
+- **CIMD client documents are now accepted via the SEP-3149 auth-method intersection
+  (THI-4337).** The Client ID Metadata Document check rejected any document whose legacy
+  singular `token_endpoint_auth_method` was not `none` — which wrongly rejected ChatGPT's
+  production document (singular `private_key_jwt`, plural
+  `token_endpoint_auth_methods_supported` listing `"none"`) and blocked the
+  OpenAI-portal connect. The validator now computes the client's usable methods (plural
+  list when present, else the singular field, else implied `none`) and accepts when
+  `none` — the only method this server supports — is among them, so such clients connect
+  with public PKCE. Documents whose usable methods exclude `none` are still rejected,
+  and a `client_secret` is still rejected regardless of advertised methods; URL
+  matching, SSRF containment, caching and redirect validation are unchanged.
+
 - **The RA5 ops fraud withhold is now enforced on every whole-balance payout
   path (THI-2662, THI-2659 F2).** `metadata.payout_fraud_hold` on a seller's
   connected account (the ops withhold runbook, docs/deploy-vps.md §5.7) was

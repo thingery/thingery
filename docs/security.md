@@ -129,7 +129,19 @@ apps is the document's **host, which the fetch itself proved** — to display as
 `claude.ai` a client must serve the document from `claude.ai` — never the document's
 self-declared `client_name`, which is discarded entirely (`client_uri` stored NULL).
 The document must also name its own URL as its `client_id` (no identity borrowing
-between documents) and be a public client (no secret). The reserved-brand blocklist is
+between documents) and be usable as a public client. "Usable as a public client" is a
+method **intersection**, not a singular-field match (SEP-3149 transition, THI-4337): a
+client may advertise the token-endpoint auth methods it can use as the plural
+`token_endpoint_auth_methods_supported` (the legacy singular
+`token_endpoint_auth_method` names just one, and a document naming neither is treated
+as public, as always). Thingery supports only `none`, so a document is accepted exactly
+when `none` is among the client's usable methods — the intersection with our supported
+methods is then non-empty and the client connects with public PKCE. ChatGPT's
+production document (`https://chatgpt.com/oauth/client.json`) is the motivating case: a
+legacy singular `private_key_jwt` beside a plural `["none", "private_key_jwt"]` — the
+pre-intersection check rejected it and broke the OpenAI-portal connect. A document
+whose usable methods exclude `none` is rejected, and a `client_secret` is rejected
+regardless of the advertised methods. The reserved-brand blocklist is
 intentionally **not** applied to CIMD hosts: it could not work there (a rule blocking
 the substring "claude" would block `claude.ai` itself) and need not — a DNS name is
 self-verifying in a way free text never was. Residual: a changed document takes effect

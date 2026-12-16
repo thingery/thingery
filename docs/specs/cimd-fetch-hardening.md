@@ -243,3 +243,28 @@ Neither PR touches a protected path (`db/schema.sql`, `src/tools.ts`, `src/auth.
 `src/routes.ts`); both stay well under 300 lines. Docs: after merge, the MCP/OAuth reference
 (docs-site `connect.mdx` if it mentions CIMD failure behavior) gets a one-line sync by Docs
 — no user-visible error text changes, so nothing else to translate.
+
+## Addendum — document-validation notes: SEP-3149 method intersection (2026-12-16, THI-4337)
+
+Post-merge validation change recorded here because this spec is the CIMD reference: the
+hardening above (retry, stale-if-error, events) is untouched; only `readMetadataDocument`'s
+auth-method check changed.
+
+Before: a document was rejected unless the **legacy singular** `token_endpoint_auth_method`
+was `none` or absent. ChatGPT's production document (`https://chatgpt.com/oauth/client.json`)
+carries singular `private_key_jwt` while its plural `token_endpoint_auth_methods_supported`
+lists `"none"` too — the singular-only check rejected a document the client is entitled to
+send, breaking the OpenAI-portal connect (THI-3385).
+
+Now: the client's usable methods are the plural `token_endpoint_auth_methods_supported`
+when it is an array, else `[singular token_endpoint_auth_method]` when present, else
+`['none']` (absent-field behavior unchanged). The document is accepted when `none` —
+Thingery's only supported method — is among them: the SEP-3149 intersection with our
+supported methods is non-empty, and the client uses public PKCE. Everything else in the
+pipeline is unchanged: `client_secret` presence still rejects regardless of advertised
+methods, `client_id` must still equal the document URL, and the SSRF containment, caching,
+stale-if-error and redirect validation (`validateClientRegistration`) are untouched. The
+rejection keeps the existing `invalid_document` reason and message wording (resolver-
+internal text — standing security-review condition on `src/oauth-cimd.ts`). Tests:
+`tests/oauth-cimd.test.ts`, `readMetadataDocument` → "token_endpoint_auth_method
+intersection" (live ChatGPT fixture + singular/plural accept/reject matrix + regressions).

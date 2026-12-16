@@ -101,6 +101,7 @@
       {
         "group": "Reference",
         "pages": [
+          "reference/openapi-bridge",
           "reference/data-conventions",
           "reference/troubleshooting"
         ]

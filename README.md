@@ -107,6 +107,7 @@ rejected with `400` rather than silently falling back to the full tool set.
 |---|---|
 | First search and first listing | [Quickstart](https://docs.thingery.dev/quickstart) |
 | Claude, ChatGPT, Cursor, VS Code, OpenCode, Pi, stdio, plain HTTP | [Connect a client](https://docs.thingery.dev/connect) |
+| VS Code / GitHub Copilot Chat: verified mcp.json snippets | [VS Code](https://docs.thingery.dev/connect/vscode) |
 | Open WebUI, LibreChat, Jan, AnythingLLM | [Open-source chat UIs](https://docs.thingery.dev/connect/open-source-uis) |
 | Self-hosted assistants: OpenClaw, Hermes Agent | [OpenClaw](https://docs.thingery.dev/connect/openclaw) · [Hermes Agent](https://docs.thingery.dev/connect/hermes) |
 | OAuth and API keys | [Authentication](https://docs.thingery.dev/authentication) |

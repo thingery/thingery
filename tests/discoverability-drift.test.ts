@@ -346,6 +346,31 @@ describe("connect.html cross-links (THI-4227 PR 3) on every discoverability surf
   });
 });
 
+// THI-4232: the ChatGPT guide (public/chatgpt.html) is the per-host walkthrough
+// for ChatGPT's custom-MCP-connector flow. Same pin pattern as the connect
+// page: every discoverability surface keeps a link, and the page itself keeps
+// the MCP URL + canonical sentence so it can never silently rot.
+describe("chatgpt.html cross-links (THI-4232) on every discoverability surface", () => {
+  const chatgptPage = readFileSync(new URL("../public/chatgpt.html", import.meta.url), "utf8");
+  const connectPage = readFileSync(new URL("../public/connect.html", import.meta.url), "utf8");
+
+  it("the ChatGPT guide exists and advertises the MCP URL", () => {
+    expect(chatgptPage).toContain("https://thingery.dev/mcp");
+    expect(chatgptPage).toContain("Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods.");
+    expect(chatgptPage).toContain("Add custom MCP server");
+  });
+
+  it("both llms.txt variants link the ChatGPT guide", () => {
+    for (const [label, txt] of [["express", llmsExpress], ["balance", llmsBalance]] as const) {
+      expect(txt, `llms.txt.${label} lost the chatgpt.html link`).toContain("chatgpt.html");
+    }
+  });
+
+  it("the connect page links the ChatGPT guide", () => {
+    expect(connectPage, "connect.html lost the chatgpt.html link").toContain("chatgpt.html");
+  });
+});
+
 // THI-4227: the two OAuth discovery documents are generated in src/oauth.ts
 // (not hand-maintained), but nothing pinned their SHAPE — a renamed field or
 // dropped endpoint would silently break client discovery the same way an

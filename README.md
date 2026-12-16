@@ -37,7 +37,9 @@ claude mcp add --transport http thingery https://thingery.dev/mcp
 ```
 
 Claude, ChatGPT, Cursor, VS Code and other clients: see
-[Connect a client](https://docs.thingery.dev/connect). Searching needs no account — try it
+[Connect a client](https://docs.thingery.dev/connect). Claude Desktop users can install the
+one-click [`.mcpb` extension](https://github.com/thingery/thingery/releases) instead.
+Searching needs no account — try it
 with curl:
 
 ```bash

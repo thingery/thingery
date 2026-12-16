@@ -46,6 +46,24 @@ if (apiKey && !/^thg_[A-Za-z0-9]+$/.test(apiKey)) {
   console.error("thingery-mcp-proxy: THINGERY_API_KEY looks malformed (expected thg_…); sending it anyway.");
 }
 
+// Credential-hygiene guard (THI-4309): a misconfigured THINGERY_URL — an
+// http:// LAN endpoint or a third-party host — would still receive the
+// `Authorization: Bearer thg_…` header on seller calls. Never block:
+// self-hosted plain-http endpoints are legitimate. Warn on stderr, where the
+// user actually looks, and keep the secure default (https) intact.
+try {
+  const { protocol, host } = new URL(remoteUrl);
+  if (protocol !== "https:") {
+    console.error(
+      `thingery-mcp-proxy: THINGERY_URL is not https (${protocol}//${host}) — the API key, if set, travels in cleartext. Continuing (self-hosted http endpoints are allowed).`,
+    );
+  }
+} catch {
+  console.error(
+    `thingery-mcp-proxy: THINGERY_URL is not a valid URL (${remoteUrl}); requests will fail until it is fixed.`,
+  );
+}
+
 let sessionId; // Mcp-Session-Id from the remote, once initialize completes
 let protocolVersion; // negotiated version from the initialize result
 
@@ -78,6 +96,31 @@ function forwardSseData(text, origin) {
   }
 }
 
+// A hung upstream must not stall a pending JSON-RPC request past the client's
+// own timeout (THI-4309). The deadline covers only the time to response
+// headers — cleared once headers arrive — so legitimate SSE streams are not
+// cut off mid-session; only a connect/header hang fails fast.
+const UPSTREAM_TIMEOUT_MS = 120_000;
+
+async function fetchUpstream(init) {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error(`upstream sent no response headers within ${UPSTREAM_TIMEOUT_MS}ms`)),
+    UPSTREAM_TIMEOUT_MS,
+  );
+  try {
+    return await fetch(remoteUrl, init);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Session ids are opaque server tokens echoed back on later requests. undici
+// already rejects header-unsafe control characters, so injection is not
+// exploitable today; this allowlist keeps that guarantee local to the proxy
+// and bounds the echoed value (THI-4309 defense in depth).
+const SESSION_ID_PATTERN = /^[A-Za-z0-9._~-]{1,255}$/;
+
 function headersFor(outgoing) {
   const headers = {
     "content-type": "application/json",
@@ -93,8 +136,10 @@ function headersFor(outgoing) {
  * captures the session id, and resolves once the body is fully consumed. */
 async function handleResponse(response, requestMessage) {
   const contentType = String(response.headers.get("content-type") ?? "");
-  if (response.headers.get("mcp-session-id")) {
-    sessionId = response.headers.get("mcp-session-id");
+  const upstreamSessionId = response.headers.get("mcp-session-id");
+  if (upstreamSessionId) {
+    if (SESSION_ID_PATTERN.test(upstreamSessionId)) sessionId = upstreamSessionId;
+    else log("upstream sent a malformed mcp-session-id; ignored");
   }
 
   if (response.status === 202) {
@@ -151,7 +196,7 @@ async function handleResponse(response, requestMessage) {
 async function postMessage(message) {
   let response;
   try {
-    response = await fetch(remoteUrl, {
+    response = await fetchUpstream({
       method: "POST",
       headers: headersFor(message),
       body: JSON.stringify(message),
@@ -183,7 +228,7 @@ async function postMessage(message) {
 async function terminateSession() {
   if (!sessionId) return;
   try {
-    await fetch(remoteUrl, { method: "DELETE", headers: headersFor({}) });
+    await fetchUpstream({ method: "DELETE", headers: headersFor({}) });
   } catch {
     /* shutdown path — ignore */
   }

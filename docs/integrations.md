@@ -10,3 +10,7 @@ This guide moved to the docs site:
 - **Troubleshooting**: https://docs.thingery.dev/reference/troubleshooting
 
 Its source is in [`docs-site/`](../docs-site/).
+
+Category-specific integration packages (ambient personal agents etc.) live in [`integrations/`](../integrations/):
+
+- **Muse Dots / ambient personal agents**: [`integrations/musedots/`](../integrations/musedots/) — manifest, OAuth/API-key auth mapping, ambient-tiered tool descriptions.

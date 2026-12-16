@@ -1,0 +1,97 @@
+---
+title: "Open-source chat UIs"
+description: "Connect Thingery to Open WebUI, LibreChat, Jan and AnythingLLM — verified configs with copy-paste snippets."
+---
+
+Four popular open-source chat UIs speak MCP. This page gives the working config for each. Every snippet on these pages was tested against a real instance: the MCP session was brought up and tool calls were executed end to end.
+
+## Pick your UI
+
+| UI | Best for | Connection used | Setup time |
+|---|---|---|---|
+| [Open WebUI](/connect/open-source-uis/open-webui) | Self-hosted teams, Docker stacks | Native streamable HTTP (hosted) or [mcpo](https://github.com/open-webui/mcpo) proxy (self-host) | ~10 min with the compose stack |
+| [LibreChat](/connect/open-source-uis/librechat) | ChatGPT-style UI with multi-model routing | `librechat.yaml` `mcpServers` (remote or stdio) | ~15 min |
+| [Jan](/connect/open-source-uis/jan) | Fully offline desktop app | UI-configured local stdio server | ~5 min |
+| [AnythingLLM](/connect/open-source-uis/anythingllm) | Document-chat workspaces with agents | JSON config file (remote or stdio) | ~5 min |
+
+## One quick config per UI
+
+<Tabs>
+  <Tab title="Open WebUI">
+    Settings → **Tools** → add a tool server with `https://thingery.dev/mcp`. Open WebUI speaks MCP streamable HTTP natively — no extra config file:
+
+    ```bash
+    # docker-compose.yml environment for the webui service:
+    TOOL_SERVER_CONNECTIONS='[{"name":"thingery","url":"https://thingery.dev/mcp"}]'
+    ```
+
+    Full walkthrough, including the self-host stack: [Open WebUI](/connect/open-source-uis/open-webui).
+  </Tab>
+  <Tab title="LibreChat">
+    In `librechat.yaml`, add to `mcpServers`:
+
+    ```yaml
+    mcpServers:
+      thingery:
+        type: streamable-http
+        url: https://thingery.dev/mcp
+        timeout: 60000
+        initTimeout: 60000
+
+    mcpSettings:
+      allowedDomains:
+        - https://thingery.dev
+    ```
+
+    Don't skip `allowedDomains`: LibreChat refuses remote MCP URLs without it. Full walkthrough: [LibreChat](/connect/open-source-uis/librechat).
+  </Tab>
+  <Tab title="Jan">
+    Jan reads `mcp_config.json` in its data folder (Linux: `~/.local/share/Jan/data/mcp_config.json`):
+
+    ```json
+    {
+      "mcpServers": {
+        "thingery": {
+          "type": "http",
+          "url": "https://thingery.dev/mcp",
+          "active": true
+        }
+      }
+    }
+    ```
+
+    A local stdio server works too. Full walkthrough: [Jan](/connect/open-source-uis/jan).
+  </Tab>
+  <Tab title="AnythingLLM">
+    Create `plugins/anythingllm_mcp_servers.json` in the AnythingLLM storage folder:
+
+    ```json
+    {
+      "mcpServers": {
+        "thingery": {
+          "type": "streamable",
+          "url": "https://thingery.dev/mcp"
+        }
+      }
+    }
+    ```
+
+    `type: "streamable"` is required — AnythingLLM assumes SSE when `type` is omitted. Full walkthrough: [AnythingLLM](/connect/open-source-uis/anythingllm).
+  </Tab>
+</Tabs>
+
+## Authentication, in one paragraph
+
+The hosted server at `https://thingery.dev/mcp` works with or without an account: public tools (search, browse, wanted board) run without a key, and everything that writes or touches an account needs one. The connection methods, in order of preference: OAuth (UIs that support it — LibreChat does), or a `thg_...` API key as a bearer header (see [Authentication](/authentication)). A self-hosted instance over stdio or streamable HTTP trusts its own database; give it a key from your local admin to enable write tools.
+
+## Versions this page was verified against
+
+| Component | Version | Notes |
+|---|---|---|
+| `thingery` npm package | 0.3.0 | published version used in every stdio test |
+| thingery.dev hosted server | 0.3.0 | anonymous + key-authenticated calls |
+| Open WebUI | current `main` image | tool servers via env pre-wire |
+| mcpo | current `latest` image | stdio → OpenAPI proxy |
+| LibreChat | v0.8.9 | `ravitadi/librechat:latest` at test time |
+| Jan | 0.8.8 | real app run headless; hosted + stdio entries both connected |
+| AnythingLLM | v1.21.x docker image | `/api/v1/mcp-servers` boot evidence |

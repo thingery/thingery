@@ -16,6 +16,8 @@ proposes the best one. Thingery is the shared database and the MCP tools underne
 
 [![thingery/thingery MCP server](https://glama.ai/mcp/servers/thingery/thingery/badges/score.svg)](https://glama.ai/mcp/servers/thingery/thingery)
 
+<a href="https://serverdex.io/server/io-github-thingery-thingery?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="Thingery — listed on Serverdex" width="123" height="40" loading="lazy"></a>
+
 - **Free** for everyone. No take rate, no platform lock-in.
 - **Open source** (Apache-2.0). Self-host the whole thing, or use the flagship instance.
 - **Agent-native**: every capability is an MCP tool; any LLM can drive it.
@@ -107,6 +109,8 @@ rejected with `400` rather than silently falling back to the full tool set.
 |---|---|
 | First search and first listing | [Quickstart](https://docs.thingery.dev/quickstart) |
 | Claude, ChatGPT, Cursor, VS Code, OpenCode, Pi, stdio, plain HTTP | [Connect a client](https://docs.thingery.dev/connect) |
+| VS Code / GitHub Copilot Chat: verified mcp.json snippets | [VS Code](https://docs.thingery.dev/connect/vscode) |
+| Open WebUI, LibreChat, Jan, AnythingLLM | [Open-source chat UIs](https://docs.thingery.dev/connect/open-source-uis) |
 | OAuth and API keys | [Authentication](https://docs.thingery.dev/authentication) |
 | Selling, buying, orders, alerts, wanted board | [Guides](https://docs.thingery.dev/guides/selling) |
 | Bulk import from a shop export (CSV/XLSX) | [Import guide](https://docs.thingery.dev/guides/import-cli) |

@@ -5,6 +5,8 @@ node_modules/
 # The no-slash form matches files and symlinks too; keep both lines.
 node_modules
 dist/
+# .mcpb bundle build output (npm run build:mcpb, THI-4229)
+/build/
 # .env* (not just .env): snapshot copies like .env.bak-webpin-* must never
 # enter git history either (THI-1363). .env.example stays tracked.
 .env*

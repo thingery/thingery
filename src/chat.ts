@@ -18,8 +18,10 @@ import {
   MAX_ORDER_LIST_LIMIT,
   OrderFlowError,
   ORDER_ROLES,
+  paypalEligibleFor,
   sellerPayoutGate,
   sellerPayoutReady,
+  sellerPayPalDirectSettings,
   shareShippingAddress,
   shippingAddressConsent,
   shippingAddressForSeller,
@@ -1921,19 +1923,34 @@ export async function orderWriteGate(
     let paysByCard: boolean;
     if (cardCfg.cardOnlyMode) {
       const payout = await sellerPayoutGate(item.seller_id).catch(() => ({ ready: false, country: null }));
+      // THI-4087 (spec §3.1, I3): the preview feeds the SAME gate the execute
+      // refuses on, including the PayPal-direct arm input — the ONE predicate
+      // over the seller's live settings, so a preview can never disagree with
+      // create_order on an arm-orderable listing.
+      const ppSettings = cardCfg.paypalDirectEnabled
+        ? await sellerPayPalDirectSettings(item.seller_id).catch(() => null)
+        : null;
       const gate = cardOnlyOrderability(cardCfg, {
         priceCents: item.price_cents,
         payoutReady: payout.ready,
         country: payout.country,
+        paypalEligible: paypalEligibleFor(cardCfg, ppSettings, item.currency),
       });
       if (args.payment_mode === "off_platform") {
         cardOnlyNote = "this deployment accepts card payment only for new orders — payment_mode 'off_platform' is disabled";
+        paysByCard = false;
+      } else if (args.payment_mode === "stripe" && gate.orderable && gate.channel === "paypal_direct") {
+        // THI-4087 (Security F2): mirror the execute refusal before it fires.
+        cardOnlyNote = "payment_mode 'stripe' is unavailable for this item (stripe_unavailable_for_item) — the seller can be paid directly via their PayPal link";
         paysByCard = false;
       } else if (!gate.orderable) {
         cardOnlyNote = `not orderable on this deployment (${gate.reason})`;
         paysByCard = false;
       } else {
-        paysByCard = true;
+        // THI-4087: the channel decides — card checkout only on the stripe
+        // channel; the PayPal-direct arm pays the seller directly (no card
+        // checkout), so it falls to the direct-payment wording below.
+        paysByCard = gate.channel === "stripe";
       }
     } else {
       paysByCard =

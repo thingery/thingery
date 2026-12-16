@@ -27,6 +27,10 @@ If the dialog asks for an **OAuth client**, keep **Use Claude's published identi
 
 Keep the transport on **Streamable HTTP**. Thingery does not serve the legacy SSE transport.
 
+## Claude Desktop extension (one-click .mcpb)
+
+If you manage tools through Claude Desktop's extension manager, download the latest `thingery-<version>.mcpb` from [GitHub releases](https://github.com/thingery/thingery/releases) and open it with Claude Desktop (or drop it into **Settings → Extensions**). The bundle runs a tiny dependency-free local proxy that talks to this same hosted server: search and browse anonymously, and add your API key in the extension settings — it is stored in your OS keychain — to unlock listing, ordering and seller tools. Self-hosters can point the bundle at their own instance with the server URL setting.
+
 ## MCP Inspector
 
 ```bash

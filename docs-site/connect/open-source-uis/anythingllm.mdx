@@ -1,0 +1,114 @@
+---
+title: "AnythingLLM"
+description: "Connect Thingery to AnythingLLM — a JSON config file pointing at the hosted server or a local stdio server."
+---
+
+[AnythingLLM](https://anythingllm.com) is an open-source document-chat workspace with agent support and MCP tool loading (v1.8.0 and newer). AnythingLLM reads its MCP servers from one JSON file in the storage folder:
+
+```text
+<storage folder>/plugins/anythingllm_mcp_servers.json
+```
+
+Desktop and Docker differ only in where that storage folder is:
+
+| Install | Storage folder |
+|---|---|
+| Desktop | the folder shown in **Settings → General → Storage location** |
+| Docker | the path mounted at `/app/server/storage` (the official image sets `STORAGE_DIR` there) |
+
+## Hosted server (streamable HTTP)
+
+Create `plugins/anythingllm_mcp_servers.json`:
+
+```json
+{
+  "mcpServers": {
+    "thingery": {
+      "type": "streamable",
+      "url": "https://thingery.dev/mcp"
+    }
+  }
+}
+```
+
+<Warning>
+`"type": "streamable"` is **required**, even though the JSON schema marks it optional. AnythingLLM assumes the legacy SSE transport when `type` is omitted, and Thingery does not serve SSE — the server will fail to connect.
+</Warning>
+
+For account tools, add your key as a header (get one at [thingery.dev/login.html](https://thingery.dev/login.html) — see [Authentication](/authentication)):
+
+```json
+{
+  "mcpServers": {
+    "thingery": {
+      "type": "streamable",
+      "url": "https://thingery.dev/mcp",
+      "headers": { "Authorization": "Bearer thg_YOUR_KEY" }
+    }
+  }
+}
+```
+
+Verified live: both entries booted inside an AnythingLLM v1.21.x Docker container — the hosted one exposed 44 tools, and a live `search_items` call against thingery.dev through the same session returned a real listing.
+
+## Local server over stdio
+
+To run the `thingery` npm package against your own Postgres instead (see [Self-hosting](/self-hosting/install#run-over-stdio)), add a command entry to the same file:
+
+```json
+{
+  "mcpServers": {
+    "thingery-local": {
+      "command": "npx",
+      "args": ["-y", "thingery"],
+      "env": {
+        "TRANSPORT": "stdio",
+        "DATABASE_URL": "postgres://thingery:thingery@host.docker.internal:5432/thingery"
+      }
+    }
+  }
+}
+```
+
+Notes for this variant:
+
+- `npx` and a reachable Postgres must exist **on the machine AnythingLLM runs on**. In the Docker install, `host.docker.internal` reaches a database on the host; on Linux add `extra_hosts: ["host.docker.internal:host-gateway"]` to the service.
+- `TRANSPORT: stdio` is **not optional** — the npm package defaults to HTTP. Without it the MCP server never starts.
+
+<Warning>
+Docker install, stdio entry: the AnythingLLM container sets `NODE_ENV=production`, which the spawned `thingery` process inherits — and a production-mode server refuses to start without `SESSION_SECRET`. Add one more env entry (any random string works for stdio; generate it with `openssl rand -hex 24`):
+
+```json
+"SESSION_SECRET": "any-random-string"
+```
+
+The desktop install does not set `NODE_ENV`, so it is unaffected.
+</Warning>
+
+Verified live: the stdio entry connected inside the Docker container (43 tools) once `SESSION_SECRET` was present; without it the server fails with `FATAL: SESSION_SECRET is not set but NODE_ENV=production`.
+
+## Loading and using the tools
+
+AnythingLLM starts MCP servers lazily: when you open **Agent Skills** in the settings, or the first time an agent needs a tool. If your file edit is not picked up, restart AnythingLLM or toggle the server off/on on the same page.
+
+Then use the tools from any chat with a tool-calling model by mentioning `@agent` (for example "@agent find a second-hand film camera"). AnythingLLM shows an approval panel per tool call. Tools can be switched off individually per server (`"anythingllm": { "suppressedTools": ["create_listing"] }`).
+
+<Note>
+AnythingLLM loads MCP **tools** only — not resources or prompts. That is all Thingery exposes, so nothing is lost.
+</Note>
+
+## Verify your setup
+
+```bash
+# Docker install: list MCP servers, their status and tools (needs an AnythingLLM API key,
+# created in Settings → Tools → API Keys (or Developer API); full-access key required):
+curl -s http://localhost:3001/api/v1/mcp-servers \
+  -H "Authorization: Bearer $ANYTHINGLLM_API_KEY" | jq '.servers[] | {name, running, tools: (.tools | length)}'
+```
+
+A healthy entry shows `"running": true` and a non-empty tool list; the `error` field names the problem when it is not.
+
+## Cross-links
+
+- AnythingLLM MCP docs: [Desktop](https://docs.anythingllm.com/mcp-compatibility/desktop) · [Docker](https://docs.anythingllm.com/mcp-compatibility/docker)
+- Other UIs: [index](/connect/open-source-uis)

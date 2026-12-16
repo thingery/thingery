@@ -90,7 +90,7 @@ first upgrade; review the shipped registry in
 
 ## Run over stdio
 
-The package also runs as a local stdio MCP server, with no web server, which clients like Claude Desktop can start themselves:
+The package also runs as a local stdio MCP server, with no web server, which clients like Claude Desktop can start themselves. Set `TRANSPORT: stdio` — without it the package starts its HTTP server instead:
 
 ```json
 {

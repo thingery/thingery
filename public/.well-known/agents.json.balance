@@ -41,6 +41,7 @@
           "update_listing",
           "draft_listing",
           "format_listing",
+          "get_seller_balance",
           "get_payout_setup",
           "create_order",
           "quote_shipping",
@@ -98,6 +99,7 @@
         "update_listing",
         "draft_listing",
         "format_listing",
+        "get_seller_balance",
         "get_payout_setup",
         "create_order",
         "quote_shipping",
@@ -130,7 +132,8 @@
         "delete_address"
       ],
       "order_tools": {
-        "get_payout_setup": "seller payout setup: Stripe Express onboarding URL + status; optional, enables platform payment",
+        "get_payout_setup": "seller payout setup on this deployment (manual-payouts mode): payout activation page URL (activation_url) and balance page URL (balance_url) plus activation status; activation is optional and enables platform payment; money lands on the seller's Thingery balance — bank transfers are whole-balance only, done by the seller on the balance page or automatically at the holding limit",
+        "get_seller_balance": "your seller balance on this deployment (manual-payouts mode): per-currency available and pending amounts (minor-unit cents), last payouts (id, amount, currency, status, arrival), estimated days to the automatic holding-limit transfer, holding-limit configuration, manual-transfer minimum (manual_payout_minimum_eur, 0 = off); read-only — money moves to the bank only via whole-balance transfers the seller makes on the balance page (balance_url) or automatically at the holding limit; agents cannot move money and there is no transfer tool; rate-limited 30/hour per seller",
         "create_order": "order an item; stripe mode returns a Checkout URL, off_platform tracks the order only; check get_item's payment_available/orderable first; a carrier address check may suggest a correction (code address_verification_suggested, no order created) — ask the buyer, re-call with that address or pass verification_choice keep_original",
         "quote_shipping": "pre-checkout shipping estimate for a shippable item to one address; what create_order would quote (cheapest EUR carrier rate); display-only, checkout re-quotes server-side; rate-limited 20/hour per account",
         "get_order": "one of your orders (buyer or seller side); parties only; the seller also gets shipping_address while a shipped order is sold or label_issued (off-platform: only after the buyer shares it); orders carry shipping_verification (status/checked_at both parties, a kept suggestion like shipping_address)",
@@ -215,8 +218,8 @@
     "anonymous_per_minute": 30
   },
   "docs": {
+    "connect": "https://thingery.dev/connect.html",
     "llms_txt": "https://thingery.dev/llms.txt",
-    "claude_desktop": "https://docs.thingery.dev/connect/claude-desktop",
     "github": "https://github.com/thingery/thingery"
   }
 }

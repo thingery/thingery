@@ -10,6 +10,10 @@ Connect to the hosted server over streamable HTTP:
 - **Auth:** OAuth 2.1. Direct the client to the URL — it discovers the flow via `/.well-known/oauth-protected-resource` and opens sign-in in a browser. Public reads (search) stay anonymous; listing, ordering and seller tools need a free account.
 - **API-key alternative** (for clients without OAuth): send header `Authorization: Bearer thg_YOUR_KEY`. Get a key at [thingery.dev](https://thingery.dev) — see [Authentication](https://docs.thingery.dev/authentication).
 
+## Claude Desktop extension
+
+One-click install bundle (`.mcpb`) wrapping a tiny local proxy to the hosted server: download `thingery-<version>.mcpb` from the [GitHub releases](https://github.com/thingery/thingery/releases) and open it with Claude Desktop. Public reads stay anonymous; a Thingery API key entered in the extension settings (stored in your OS keychain) unlocks seller tools. Self-hosters can point the bundle at their own instance with the server URL setting.
+
 ## Directory profile
 
 Clients or directories whose policies exclude money-transfer tools should connect to the directory-profile URL instead:

@@ -1,6 +1,6 @@
-# Spec: Accept public-capable CIMD clients (ChatGPT connector) — THI-4232
+# Spec: Accept public-capable CIMD clients (ChatGPT connector)
 
-**Status:** draft for Security review · **Owner:** Architect · **Work directed by:** Isaac Rallo
+**Status:** draft for Security review · **Owner:** Architect
 **Scope:** `src/oauth-cimd.ts` (validator), tests, one docs line. No protected paths (`db/schema.sql`, `src/tools.ts`, `src/auth.ts`, `src/routes.ts` untouched). No schema change.
 
 ## 1. Problem
@@ -29,7 +29,8 @@ ChatGPT's document (fetched 2026-12-16) declares:
 
 Our validator (`readMetadataDocument`, src/oauth-cimd.ts) hard-rejects any declared
 `token_endpoint_auth_method` other than `none` — so every ChatGPT connect fails, deterministically,
-before the consent screen. AC2/AC3 of THI-4232 are blocked by this server-side rejection.
+before the consent screen. The connector integration's configure-and-call acceptance
+steps are blocked by this server-side rejection.
 
 ## 2. Proposed design
 
@@ -102,13 +103,13 @@ Unit (`tests/oauth-cimd.test.ts`):
 
 E2E (post-merge, live): complete authorize → consent → code exchange against production with
 `client_id = https://chatgpt.com/oauth/client.json` from a test account (same probe harness used in
-THI-4227): expect consent page rendering, code issued, token exchange 200 with PKCE verifier, no
+the earlier live OAuth readiness probes): expect consent page rendering, code issued, token exchange 200 with PKCE verifier, no
 `cimd_rejected` event. Then Isaac re-runs the ChatGPT UI walkthrough for AC2/AC3 evidence.
 
 ## 6. Rollout / rollback
 
 - **Rollout:** ordinary feature branch → PR → CI → Security APPROVE → counted machine approval →
-  merge. Deploy per docs/deploy-vps.md runbook (agent authority, THI-705). Change is additive
+  merge. Deploy per docs/deploy-vps.md runbook (agent deploy authority). Change is additive
   validation logic; no migration, no destructive step.
 - **Rollback:** revert the single commit; CIMD acceptance returns to public-only (claude.ai
   unaffected either way — its documents declare `none`).
@@ -124,4 +125,4 @@ THI-4227): expect consent page rendering, code issued, token exchange 200 with P
 1. **PR (this one):** validator rule + header-comment update + unit tests + one line in
    docs/security.md §2a (CIMD trust story gains "public-capable" note). ~40 lines.
 2. **Follow-up (backlog, not this PR):** live e2e probe + Isaac's ChatGPT walkthrough evidence
-   (screenshots commit for `/chatgpt.html`) — tracked on THI-4232 itself.
+   (screenshots commit for `/chatgpt.html`) — tracked on the connector integration task itself.

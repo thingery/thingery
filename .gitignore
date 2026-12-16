@@ -5,6 +5,8 @@ node_modules/
 # The no-slash form matches files and symlinks too; keep both lines.
 node_modules
 dist/
+# .mcpb bundle build output (npm run build:mcpb, THI-4229)
+/build/
 # .env* (not just .env): snapshot copies like .env.bak-webpin-* must never
 # enter git history either (THI-1363). .env.example stays tracked.
 .env*
@@ -26,3 +28,7 @@ secret/
 scripts/demo-capture.mp4
 scripts/.demo-frames/
 __pycache__/
+
+# THI-4233: generated OpenAPI bridge document (npm run openapi:lint output;
+# the live document is served per request from /openapi/mcp.json).
+.openapi-bridge.json

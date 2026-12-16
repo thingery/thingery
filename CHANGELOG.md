@@ -111,6 +111,21 @@ may change without a major version bump.
 
 ### Changed
 
+- **Registry content: finer leaves, narrowed facets, enum sizes (THI-612 PR-3).** The seed
+  gains five leaves — `baby-gear` (kids), `appliances`, `furniture`, `garden-diy` (home) and
+  `outdoor` (sports) — bringing the registry to 39 rows (8 departments, 31 leaves). Facets
+  narrow to their shipped shape: `department` is declared on every fashion leaf and accepts
+  only `women`/`men`/`unisex` (the `kids` value is gone — kids' fashion is the `kids`
+  subtree, with `kids-clothing` taking age sizes `0-3m`–`16y`); `clothing` `size` becomes an
+  enum (letter XXS–5XL, EU 34–60 in even steps, or "One Size" — free-text sizes are no
+  longer accepted); `accessories`, `bikes` and `pets` retire their legacy `type` key in
+  favor of `accessory_type`/`bike_type`/`pet_type`. Stored values keep searching (attributes
+  are not deleted), and new undeclared keys still pass through unvalidated, so no existing
+  listing becomes invalid — but agents should send the new keys on create/update.
+  `describe_category` now exposes children slugs and child definitions on departments.
+  Self-hosters: re-running `npm run db:migrate` converges the registry to these rows (the
+  `categories` table is managed — unchanged contract, see the data-conventions reference).
+
 - **Category search filters match the whole subtree (THI-612 PR-2).** A
   `category` filter on `search_items`/`search_wanted` now matches the slug
   plus every descendant, so `fashion` reaches `sneakers` again after PR-1's

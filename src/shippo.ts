@@ -133,6 +133,11 @@ export interface ShippoBoughtLabel {
   labelUrl: string; // https-only, checked below (F16)
   trackerId: string; // synthesized — webhook resolution key (F4)
   trackingCode: string;
+  /** The transaction's object_id — the void/refund endpoint keys on it
+   *  (label-void spec D2). Optional: a SUCCESS payload missing it is still a
+   *  usable label; the snapshot omits the key and lazy resolution recovers
+   *  the id from the tracking code later. */
+  transactionId?: string;
 }
 
 export interface ShippoTrackerRef {
@@ -475,6 +480,7 @@ export async function buyShippoLabel(
     labelUrl,
     trackerId: shippoTrackerId(rate.carrier, trackingCode),
     trackingCode,
+    ...(typeof body.object_id === "string" && body.object_id.length > 0 ? { transactionId: body.object_id } : {}),
   };
 }
 
@@ -634,4 +640,74 @@ export async function validateShippoAddressRaw(
   };
   if (input.line2) params.address_line_2 = input.line2;
   return shippoGetJson("/v2/addresses/validate", params, opts, "address validation", signal);
+}
+
+// ---------------------------------------------------------------------------
+// Transaction lookup for legacy-snapshot lazy resolution (label-void spec D2)
+// ---------------------------------------------------------------------------
+
+/** Upper page bound for findShippoTransaction's account scan. The account's
+ *  transaction list is paginated oldest-first; a legacy snapshot to resolve is
+ *  recent by construction (bought_at within the order's life), so 3 pages of
+ *  100 bound the scan while keeping the cost flat (≤3 list calls + ≤3 rate
+ *  reads for tracking-matched candidates). */
+export const MAX_TRANSACTION_SCAN_PAGES = 3;
+
+/** One transaction from the account's list — only what carrier classification
+ *  needs; raw provider response fields never leave this module. */
+export interface ShippoTransactionRef {
+  transactionId: string;
+  trackingNumber: string;
+  rateId: string;
+}
+
+function parseTransactionRef(raw: unknown): ShippoTransactionRef | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const t = raw as Record<string, unknown>;
+  const transactionId = typeof t.object_id === "string" ? t.object_id : undefined;
+  const trackingNumber = typeof t.tracking_number === "string" ? t.tracking_number : undefined;
+  const rateId = typeof t.rate === "string" ? t.rate : undefined;
+  return transactionId && trackingNumber && rateId ? { transactionId, trackingNumber, rateId } : null;
+}
+
+/**
+ * Scans the account's `GET /transactions` for the transaction that minted
+ * `trackingCode` and classifies it by carrier — the lazy resolution of legacy
+ * label_purchase snapshots that predate the `provider`/`transaction_id` keys
+ * (label-void spec D2/R5). Exact tracking_code AND carrier match (the rate is
+ * read per tracking-matched candidate, bounded at one read per candidate
+ * page hit) so a re-used tracking code from another carrier cannot
+ * misclassify. Returns the transaction id, or null on a bounded miss (the
+ * caller negative-caches it). Throws on transport/HTTP errors — an error is
+ * NOT a miss; the caller must not negative-cache an unresolved scan. List
+ * params (`results`/`page`) are the wire-freeze surface at provisioning
+ * (THI-1827 precedent). GET /transactions is account-scoped by the auth
+ * token, so any hit IS the platform's own transaction (spec D3 guard 2).
+ */
+export async function findShippoTransaction(
+  carrier: string,
+  trackingCode: string,
+  opts: ShippoOptions = {},
+): Promise<string | null> {
+  const apiKey = opts.apiKey ?? envValue("SHIPPO_API_KEY");
+  if (apiKey === undefined) return null; // degraded mode — caller decides
+  let rateReads = 0;
+  for (let page = 1; page <= MAX_TRANSACTION_SCAN_PAGES; page++) {
+    const body = await shippoGetJson(
+      "/transactions",
+      { results: "100", page: String(page) },
+      opts,
+      "transaction lookup",
+    );
+    const results = Array.isArray(body.results) ? body.results : [];
+    for (const raw of results) {
+      const ref = parseTransactionRef(raw);
+      if (!ref || ref.trackingNumber !== trackingCode) continue;
+      if (rateReads >= MAX_TRANSACTION_SCAN_PAGES) break; // bounded carrier checks
+      rateReads++;
+      const rate = parseRate(await shippoRequest("GET", `/rates/${encodeURIComponent(ref.rateId)}`, undefined, opts, "rate lookup"));
+      if (rate?.carrier === carrier) return ref.transactionId;
+    }
+  }
+  return null;
 }

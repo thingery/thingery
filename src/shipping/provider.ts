@@ -90,6 +90,12 @@ export interface BoughtLabel {
   labelUrl: string; // https-only, enforced by the adapter (F16)
   trackerId: string; // provider tracker id — webhook resolution key (F4)
   trackingCode: string;
+  /** The carrier's purchase transaction id (Shippo POST /transactions
+   *  `object_id`) — the void/refund endpoint keys on it (label-void spec D2).
+   *  Optional: EasyPost has no equivalent and a malformed-but-successful
+   *  Shippo payload must not turn into a purchase failure (the snapshot
+   *  simply omits it; lazy resolution recovers it from the tracking code). */
+  transactionId?: string;
 }
 
 /** Normalized label-refund status (label-void spec D1, THI-4120). `unknown`

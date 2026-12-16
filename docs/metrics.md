@@ -24,6 +24,19 @@ synthetic and fixture leaks surface in the daily cron output; identities via
 `scripts/check-fixture-leaks.sh`. Definitions in
 [ops-smoke-policy.md](ops-smoke-policy.md) "Audit".
 
+**Standing first-party accounts are organic by construction:** production
+accounts provisioned under the ops-smoke-policy production-space convention
+(`firstparty-<purpose>@thingery.dev`) never match the canonical predicate —
+the domain is company-owned, the predicate has no clause for it, and no
+exemption entry is ever needed. The first-party feed account (migrated out
+of fixture identity space on 2026-12-15) therefore counts in these numbers:
+its successful sync calls count in `activated_callers` (one stable, bounded
+caller), and its inventory counts in the organic `sql_*`/`liquidity.*`
+metrics while the items remain `stored` (owner-private) — classification
+affects counting, not visibility; visibility is the item state machine (ADR
+0005). The `synthetic_exempt` counters read 0 in a healthy snapshot: the
+exemption list behind them is expected to remain empty permanently.
+
 | Metric | Definition | Source |
 |---|---|---|
 | `activated_callers` | Sellers with ≥ 1 **successful** (`ok:true`) tool call in window — first useful action; per-seller first-useful timestamps are derivable from the same lines | `tool_result` lines |

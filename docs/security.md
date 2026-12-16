@@ -129,7 +129,17 @@ apps is the document's **host, which the fetch itself proved** — to display as
 `claude.ai` a client must serve the document from `claude.ai` — never the document's
 self-declared `client_name`, which is discarded entirely (`client_uri` stored NULL).
 The document must also name its own URL as its `client_id` (no identity borrowing
-between documents) and be a public client (no secret). The reserved-brand blocklist is
+between documents) and be operable as a public client: a declared
+`token_endpoint_auth_method` of `none` (or absent), or a declared confidential method
+the document itself pairs with an advertised `"none"` capability in
+`token_endpoint_auth_methods_supported` (e.g. ChatGPT's connector document:
+`private_key_jwt` + `["none", "private_key_jwt"]`) — such a client runs as a public
+client against our `none`-only AS, exactly like a declared-`none` client; documents
+with no advertised `"none"` capability and any document carrying a `client_secret`
+fail closed. Full `private_key_jwt` verification is deliberately not implemented
+(CIMD public-capable spec: docs/specs/cimd-public-capable-clients.md); public-client security
+rests on PKCE + exact redirect-URI match, and if a provider drops its advertised
+`"none"` capability the flow fails loudly again. The reserved-brand blocklist is
 intentionally **not** applied to CIMD hosts: it could not work there (a rule blocking
 the substring "claude" would block `claude.ai` itself) and need not — a DNS name is
 self-verifying in a way free text never was. Residual: a changed document takes effect
@@ -545,6 +555,18 @@ routes in `src/auth.ts` + `src/routes.ts`). Addresses that are unverified, absen
 store only — the delivery sweep marks those sends `skipped`, never sends
 (`src/notify/delivery.ts`). Automatic provider-bounce marking lands with Phase 2; the
 suppression column is honored today.
+
+**ops.* writer invariant — live (THI-3863).** Account-less `operator.*` / `ops.*` rows are
+exempt from the verification gate by design (internal operator and report mailboxes, not
+marketplace accounts), so the namespace is pinned: every `ops.*` outbox row is written by
+server-side notify code only (`src/notify/`, through the account-less writer
+`planAccountlessEmail`), recipients resolved server-side — never from request, MCP, or
+webhook input; user-influenced content enters `ops.*` payloads only through reviewed,
+length-capped, HTML-escaped fields (today: the report motivation, 10–1000 chars, escaped by
+the template). The two generic notification writers reject the reserved
+`ops.*`/`operator.*` namespaces at plan time, and the outbox-writer file set plus the
+single pinned `ops.*` template are CI-enforced (`tests/notify-outbox-writers.test.ts`) —
+a new writer lands only by consciously updating that allowlist.
 
 **Policy classes — planned (Phase 2).** Money/security-critical mail (receipts,
 refunds, disputes, chargebacks) will not be disableable; ordinary transactional mail

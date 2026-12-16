@@ -6,6 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { buildServer } from "./server.js";
 import { sellerFromApiKey } from "./auth.js";
 import { mcpRoutes } from "./mcp-gate.js";
+import { openapiBridgeRoutes } from "./openapi-bridge.js";
 import { asyncHandler, mountOauthRoutes } from "./oauth.js";
 import { startOauthSweepTimer } from "./oauth-sweep.js";
 import { startIntentSweepTimer } from "./intent-sweep.js";
@@ -43,6 +44,7 @@ import {
 } from "./web-pages.js";
 import { wantedDemandHandler, wantedDemandRateLimit } from "./wanted-feed.js";
 import { uploadsDir } from "./images.js";
+import { agentsJsonHandler } from "./agents-json.js";
 import { llmsTxtHandler } from "./llms-txt.js";
 import { securityHeaders } from "./security-headers.js";
 import { installProcessSafetyNet } from "./process-safety.js";
@@ -105,6 +107,12 @@ function runHttp(): void {
   // cap, parsed body handed to the transport. Mounts before any
   // body-parsing middleware — the gate consumes the raw stream itself.
   app.use(mcpRoutes({ authedLimiter, anonLimiter }));
+
+  // THI-4233: MCP-to-OpenAPI bridge — the classic ChatGPT GPT-builder
+  // Actions route into the same read/browse tool subset. Same raw-body-
+  // before-JSON-parser constraint as /mcp: the bridge consumes the stream
+  // itself, under its own tight 64 KiB cap (read-tool arguments only).
+  app.use("/openapi", openapiBridgeRoutes({ authedLimiter, anonLimiter }));
 
   // Stripe webhook (spec THI-3 §4.3): raw-body mount BEFORE the global JSON
   // parser — signatures are computed over raw bytes. Fail-closed 503 stub
@@ -231,9 +239,13 @@ function runHttp(): void {
   const publicDir = path.resolve(__dirname, "..", "public");
   // THI-2294 SB-10 (§S7): /llms.txt is served from one of two repo variants,
   // selected at request time by SELLER_MANUAL_PAYOUTS — see src/llms-txt.ts.
-  // The route registers before the static mount so it owns the path; the
+  // THI-4227: /.well-known/agents.json likewise (src/agents-json.ts) — the
+  // flag-conditional get_seller_balance registers only on flag-on
+  // deployments, so a single static manifest drifts against one mode.
+  // Both routes register before the static mount so they own the path; the
   // variant files themselves stay servable statics for byte-parity tests.
   app.get("/llms.txt", llmsTxtHandler);
+  app.get("/.well-known/agents.json", agentsJsonHandler);
   app.use(express.static(publicDir, { extensions: ["html"], dotfiles: "allow" }));
 
   // THI-54: terminal error middleware for the website surface, mounted last.

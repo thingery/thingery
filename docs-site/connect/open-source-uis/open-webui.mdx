@@ -1,0 +1,142 @@
+---
+title: "Open WebUI"
+description: "Connect Thingery to Open WebUI — native MCP tool servers, or the mcpo proxy for a self-hosted server."
+---
+
+[Open WebUI](https://github.com/open-webui/open-webui) is a self-hosted chat UI (Ollama, OpenAI-compatible backends). It speaks MCP streamable HTTP **natively** since mid-2025, so the hosted Thingery server needs zero extra infrastructure.
+
+<Note>
+mcpo — the proxy from the Open WebUI team that turns stdio MCP servers into OpenAPI endpoints — was for a long time the standard path. With native tool servers, upstream recommends it only for servers that don't offer streamable HTTP. The hosted Thingery server does; a local stdio server does not, and that is where mcpo still earns its keep (below).
+</Note>
+
+## Option 1: hosted server (native, recommended)
+
+In the Open WebUI UI: **Settings → Tools → Add Connection** (admins: **Admin Panel → Settings → Tool Servers**), then:
+
+| Field | Value |
+|---|---|
+| URL | `https://thingery.dev/mcp` |
+| Auth | None for public tools. For account tools: **Bearer** with a `thg_...` key (see [Authentication](/authentication)) |
+
+Or pre-wire it for a Docker deployment with an environment variable:
+
+```bash
+TOOL_SERVER_CONNECTIONS='[{"name":"thingery","url":"https://thingery.dev/mcp"}]'
+```
+
+Open WebUI discovers the tools at boot (look for `Initialized 1 tool server(s)` in the logs). Verified live: `search_items` against thingery.dev returned a real listing through this path.
+
+## Option 2: self-hosted server via mcpo (full stack)
+
+This compose file boots the whole set: Postgres + schema, a `thingery` stdio server, [mcpo](https://github.com/open-webui/mcpo) in front of it, and Open WebUI. No secrets inline — they come from an env file.
+
+**Prerequisites:** Docker with Compose v2, and [db/schema.sql](https://raw.githubusercontent.com/thingery/thingery/main/db/schema.sql) downloaded next to the compose file.
+
+**Files:**
+
+```text
+thingery-openwebui/
+├── docker-compose.yml
+├── .env              # copied from .env.example (below)
+└── db/
+    └── schema.sql    # downloaded from the repo
+```
+
+**docker-compose.yml**
+
+```yaml
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: thingery
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: thingery
+    volumes:
+      - thingery_pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U thingery"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mcpo:
+    image: ghcr.io/open-webui/mcpo:main
+    command: ["--port", "8000", "--api-key", "${MCPO_API_KEY}", "--", "npx", "-y", "thingery"]
+    environment:
+      TRANSPORT: stdio
+      DATABASE_URL: postgres://thingery:${POSTGRES_PASSWORD}@db:5432/thingery
+      # Optional: seller tools need a key; without it the server is read-only.
+      THINGERY_API_KEY: ${THINGERY_API_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    ports:
+      - "3000:8080"
+    environment:
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?set WEBUI_SECRET_KEY in .env}
+      # Pre-wires the mcpo connector so the tools exist on first boot.
+      TOOL_SERVER_CONNECTIONS: '[{"url":"http://mcpo:8000","path":"openapi.json","type":"openapi","auth_type":"bearer","key":"${MCPO_API_KEY}","config":{"enable":true},"info":{"id":"thingery-local","name":"Thingery (local)"}}]'
+    volumes:
+      - open_webui_data:/app/backend/data
+    depends_on:
+      - mcpo
+
+volumes:
+  thingery_pgdata:
+  open_webui_data:
+```
+
+**.env.example** — copy to `.env` and fill:
+
+```bash
+# Generate values with: openssl rand -hex 24
+POSTGRES_PASSWORD=change-me
+MCPO_API_KEY=change-me
+WEBUI_SECRET_KEY=change-me
+# Optional — needed only for seller tools (create/update listings)
+THINGERY_API_KEY=
+```
+
+**Boot:**
+
+```bash
+curl -sLO https://raw.githubusercontent.com/thingery/thingery/main/db/schema.sql
+mkdir -p db && mv schema.sql db/
+cp .env.example .env   # then edit .env
+docker compose up -d
+# Open WebUI: http://localhost:3000 — tools appear under the "+" tools icon in chat
+```
+
+Verified live: this stack was booted end to end, a listing seeded into the Postgres database, and `GET /search_items` through mcpo returned it (the mcpo OpenAPI schema exposed 43 tool endpoints).
+
+## Gotchas (each verified the hard way)
+
+| Gotcha | Why | Fix |
+|---|---|---|
+| `npx thingery` starts HTTP, not stdio | The npm package defaults to `TRANSPORT=http`; as an MCP stdio server it also needs `SESSION_SECRET` when the container sets `NODE_ENV=production` | Keep `TRANSPORT: stdio` in the mcpo environment (as above) |
+| mcpo binds to `127.0.0.1` by default | Inside Docker, Open WebUI can't reach a localhost-bound mcpo | In Docker the image's entrypoint already passes `--host 0.0.0.0`; if you run mcpo outside Docker, add it yourself |
+| Tool call shows "loading" but fails | First `npx -y thingery` run downloads the package (~10s) | Keep mcpo's default timeouts; the second call is instant |
+
+## Verify your setup
+
+```bash
+# The mcpo OpenAPI document lists one endpoint per MCP tool:
+curl -s http://localhost:8000/docs  # (from inside the compose network: http://mcpo:8000)
+
+# A live tool call (no account needed for search):
+curl -s -X POST http://localhost:8000/search_items \
+  -H "Authorization: Bearer $MCPO_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"q":"camera"}'
+```
+
+## Cross-links
+
+- Open WebUI tool server docs: [docs.openwebui.com → Tool Servers](https://docs.openwebui.com/getting-started/integrations/)
+- mcpo upstream: [github.com/open-webui/mcpo](https://github.com/open-webui/mcpo)
+- Other UIs: [index](/connect/open-source-uis)

@@ -6,6 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { buildServer } from "./server.js";
 import { sellerFromApiKey } from "./auth.js";
 import { mcpRoutes } from "./mcp-gate.js";
+import { openapiBridgeRoutes } from "./openapi-bridge.js";
 import { asyncHandler, mountOauthRoutes } from "./oauth.js";
 import { startOauthSweepTimer } from "./oauth-sweep.js";
 import { startIntentSweepTimer } from "./intent-sweep.js";
@@ -106,6 +107,12 @@ function runHttp(): void {
   // cap, parsed body handed to the transport. Mounts before any
   // body-parsing middleware — the gate consumes the raw stream itself.
   app.use(mcpRoutes({ authedLimiter, anonLimiter }));
+
+  // THI-4233: MCP-to-OpenAPI bridge — the classic ChatGPT GPT-builder
+  // Actions route into the same read/browse tool subset. Same raw-body-
+  // before-JSON-parser constraint as /mcp: the bridge consumes the stream
+  // itself, under its own tight 64 KiB cap (read-tool arguments only).
+  app.use("/openapi", openapiBridgeRoutes({ authedLimiter, anonLimiter }));
 
   // Stripe webhook (spec THI-3 §4.3): raw-body mount BEFORE the global JSON
   // parser — signatures are computed over raw bytes. Fail-closed 503 stub

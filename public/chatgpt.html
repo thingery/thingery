@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Use Thingery in ChatGPT — Thingery MCP</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png">
+  <link rel="icon" href="/assets/favicon.ico" sizes="48x48">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <meta property="og:title" content="Use Thingery in ChatGPT — Thingery MCP">
+  <meta property="og:description" content="Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods.">
+  <meta property="og:site_name" content="Thingery">
+  <meta property="og:url" content="https://thingery.dev/chatgpt.html">
+  <meta property="og:image" content="https://thingery.dev/assets/og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://thingery.dev/assets/og-image.png">
+  <style>
+    /* Site design tokens (same palette as connect.html / login.html). */
+    :root {
+      color-scheme: light dark;
+      --ink: #1a1d23;
+      --muted: #5c6470;
+      --line: rgba(127,127,127,.22);
+      --card: rgba(127,127,127,.07);
+      --accent: #0f7b6c;
+      --accent-2: #b7791f;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --ink: #e8eaee; --muted: #9aa3af; --card: rgba(127,127,127,.1); --accent: #2dd4bf; --accent-2: #f6c177; }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 2rem 1.5rem 3rem; max-width: min(70ch, 44rem); margin-inline: auto;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.65;
+      color: var(--ink); background: var(--card);
+    }
+    .site-header {
+      display: flex; align-items: center; gap: 1rem; justify-content: space-between;
+      border-bottom: 1px solid var(--line); padding-bottom: 1rem; margin-bottom: 2rem;
+    }
+    .brand { display: inline-flex; align-items: center; gap: .45rem; font-weight: 700; color: var(--ink); text-decoration: none; }
+    .logo-mark { width: 26px; height: 26px; }
+    nav a { color: var(--accent); text-decoration: none; }
+    nav a:hover { text-decoration: underline; }
+    h1 { font-size: 1.7rem; margin: 0 0 .5rem; }
+    h2 { font-size: 1.15rem; margin-top: 2rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em;
+      background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: .05em .35em;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+      padding: .8rem 1rem; overflow-x: auto; font-size: .88rem; line-height: 1.5;
+    }
+    pre code { background: none; border: none; padding: 0; }
+    .big-url {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 1.05rem; font-weight: 600; color: var(--accent);
+      background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+      padding: .6rem .9rem; display: inline-block; margin: .25rem 0 1rem;
+    }
+    table { border-collapse: collapse; width: 100%; font-size: .92rem; margin: .5rem 0; }
+    th, td { border: 1px solid var(--line); padding: .35rem .6rem; text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    td code { white-space: nowrap; }
+    a { color: var(--accent); }
+    .muted { color: var(--muted); }
+    ol li { margin-bottom: .45rem; }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/"><img class="logo-mark" src="/assets/logo-mark.svg" alt="" width="26" height="26">Thingery</a>
+    <nav aria-label="Site"><a href="https://github.com/thingery/thingery">GitHub</a></nav>
+  </header>
+
+  <h1>Use Thingery in ChatGPT</h1>
+  <p>Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods. ChatGPT can use it as a custom connector (remote MCP server): search second-hand listings, inspect item details, and — after signing in — create and manage your own listings, all from the chat.</p>
+
+  <h2 id="setup">Setup (once, in ChatGPT)</h2>
+  <p>The server URL is all ChatGPT needs — it discovers the OAuth 2.1 sign-in flow automatically:</p>
+  <p class="big-url">https://thingery.dev/mcp</p>
+  <ol>
+    <li>Open <strong>ChatGPT → Plugins</strong> and select the <strong>plus</strong> button.</li>
+    <li>Choose <strong>Add custom MCP server</strong>.</li>
+    <li>Enter the server URL <code>https://thingery.dev/mcp</code> and pick <strong>OAuth</strong> authentication.</li>
+    <li>A browser window opens for the Thingery sign-in — sign in (or create a free account) and approve the consent screen. ChatGPT registers itself dynamically; you never copy a token or API key.</li>
+    <li>Review the risk warning, select <strong>I understand and want to continue</strong>, then <strong>Create as a plugin</strong>.</li>
+    <li>Ask ChatGPT something like <em>"search Thingery for a used road bike under €300"</em>.</li>
+  </ol>
+  <p class="muted">Exact menu names can differ slightly with ChatGPT plan and rollout; the flow documented by OpenAI (Add custom MCP server → server URL → OAuth → Create as a plugin) is the one this page describes. If Plugins / custom connectors are not offered on your plan, any MCP-capable host works — see <a href="https://thingery.dev/connect.html">Connect by URL</a>.</p>
+
+  <h2 id="what-works">What works without / with sign-in</h2>
+  <table>
+    <tr><th>Capability</th><th>Sign-in needed?</th></tr>
+    <tr><td>Search and browse all public listings (<code>search_items</code>, <code>get_item</code>, categories, …)</td><td>No</td></tr>
+    <tr><td>Create and manage your listings, orders, addresses, notifications</td><td>Yes — OAuth sign-in during setup</td></tr>
+  </table>
+  <p>Thingery serves 44 anonymous tools on the live server (including <code>search_items</code>). Writing actions that change your account always ask for your confirmation in chat before they run.</p>
+
+  <h2 id="auth">How the sign-in works (verified against the live server)</h2>
+  <table>
+    <tr><th>Step</th><th>Detail</th></tr>
+    <tr><td>Discovery</td><td>ChatGPT follows the <code>401</code> challenge to <code>/.well-known/oauth-protected-resource</code> (RFC 9728) and <code>/.well-known/oauth-authorization-server</code> (RFC 8414).</td></tr>
+    <tr><td>Client registration</td><td>Open registration (RFC 7591, <code>POST /oauth/register</code> → <code>201</code>) and client-metadata-document clients (CIMD) are both supported.</td></tr>
+    <tr><td>Authorization</td><td>Authorization code + PKCE S256, scope <code>mcp</code>. The token audience is pinned to <code>https://thingery.dev/mcp</code> (RFC 8707 <code>resource</code> binding).</td></tr>
+    <tr><td>Tokens</td><td>30-minute <code>thgo_…</code> access tokens; 30-day <code>thgr_…</code> refresh tokens, rotating on every use. Revocation (RFC 7009) at <code>POST /oauth/revoke</code>.</td></tr>
+    <tr><td>Privacy</td><td>Tokens are never logged; token-exchange failures are recorded as security events. Review and revoke connected apps any time at <a href="https://thingery.dev/apps">thingery.dev/apps</a>.</td></tr>
+  </table>
+
+  <h2 id="verify">Verify the server (no ChatGPT needed)</h2>
+  <pre><code>curl -s https://thingery.dev/mcp -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</code></pre>
+  <p>Or with the MCP Inspector: <code>npx @modelcontextprotocol/inspector --cli https://thingery.dev/mcp --transport http</code></p>
+
+  <h2 id="more">More</h2>
+  <ul>
+    <li><a href="https://thingery.dev/connect.html">Connect by URL</a> — the one-liner for any MCP host (Claude Desktop, VS Code, Cursor, Claude web, Inspector).</li>
+    <li><a href="https://thingery.dev/llms.txt">llms.txt</a> — the full agent-facing guide (tools, auth, order flow).</li>
+    <li><a href="https://docs.thingery.dev">docs.thingery.dev</a> — MCP quickstart, OAuth design, self-hosting; full tool reference.</li>
+    <li><a href="https://github.com/thingery/thingery">github.com/thingery/thingery</a> — open source (Apache-2.0), self-hostable.</li>
+  </ul>
+</body>
+</html>

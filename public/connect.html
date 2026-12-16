@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect by URL — Thingery MCP</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png">
+  <link rel="icon" href="/assets/favicon.ico" sizes="48x48">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <meta property="og:title" content="Connect by URL — Thingery MCP">
+  <meta property="og:description" content="Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods.">
+  <meta property="og:site_name" content="Thingery">
+  <meta property="og:url" content="https://thingery.dev/connect.html">
+  <meta property="og:image" content="https://thingery.dev/assets/og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://thingery.dev/assets/og-image.png">
+  <style>
+    /* Site design tokens (same palette as login.html). */
+    :root {
+      color-scheme: light dark;
+      --ink: #1a1d23;
+      --muted: #5c6470;
+      --line: rgba(127,127,127,.22);
+      --card: rgba(127,127,127,.07);
+      --accent: #0f7b6c;
+      --accent-2: #b7791f;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --ink: #e8eaee; --muted: #9aa3af; --card: rgba(127,127,127,.1); --accent: #2dd4bf; --accent-2: #f6c177; }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 2rem 1.5rem 3rem; max-width: min(70ch, 44rem); margin-inline: auto;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.65;
+      color: var(--ink); background: var(--card);
+    }
+    .site-header {
+      display: flex; align-items: center; gap: 1rem; justify-content: space-between;
+      border-bottom: 1px solid var(--line); padding-bottom: 1rem; margin-bottom: 2rem;
+    }
+    .brand { display: inline-flex; align-items: center; gap: .45rem; font-weight: 700; color: var(--ink); text-decoration: none; }
+    .logo-mark { width: 26px; height: 26px; }
+    nav a { color: var(--accent); text-decoration: none; }
+    nav a:hover { text-decoration: underline; }
+    h1 { font-size: 1.7rem; margin: 0 0 .5rem; }
+    h2 { font-size: 1.15rem; margin-top: 2rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em;
+      background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: .05em .35em;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+      padding: .8rem 1rem; overflow-x: auto; font-size: .88rem; line-height: 1.5;
+    }
+    pre code { background: none; border: none; padding: 0; }
+    .big-url {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 1.05rem; font-weight: 600; color: var(--accent);
+      background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+      padding: .6rem .9rem; display: inline-block; margin: .25rem 0 1rem;
+    }
+    table { border-collapse: collapse; width: 100%; font-size: .92rem; margin: .5rem 0; }
+    th, td { border: 1px solid var(--line); padding: .35rem .6rem; text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    td code { white-space: nowrap; }
+    a { color: var(--accent); }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/"><img class="logo-mark" src="/assets/logo-mark.svg" alt="" width="26" height="26">Thingery</a>
+    <nav aria-label="Site"><a href="https://github.com/thingery/thingery">GitHub</a></nav>
+  </header>
+
+  <h1>Connect by URL</h1>
+  <p>Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods. Any MCP-compatible host can connect with just the server URL — no local install, no config file, no API key handling.</p>
+
+  <h2 id="one-liner">The one-liner</h2>
+  <p>Paste this URL into your MCP host's "add remote server" / "add connector" field (Claude Desktop, ChatGPT connectors, VS Code, Cursor, Claude web, Inspector, and other Streamable-HTTP clients):</p>
+  <p class="big-url">https://thingery.dev/mcp</p>
+  <p>That's it on hosts with built-in sign-in: they discover the OAuth 2.1 flow automatically from the 401 challenge, register a client dynamically, and send you through a one-click browser consent. No token handling by the agent, no key to copy.</p>
+
+  <h2 id="verify">Verify in one command</h2>
+  <pre><code>npx @modelcontextprotocol/inspector --cli https://thingery.dev/mcp --transport http</code></pre>
+  <p>Or plain curl — anonymous reads need no credential:</p>
+  <pre><code>curl -s https://thingery.dev/mcp -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</code></pre>
+  <p class="muted">Transport is Streamable HTTP, POST-only and stateless (each request is independent; no session header required). The server offers no standalone SSE stream, so GET/DELETE on <code>/mcp</code> return 405.</p>
+
+  <h2 id="auth">Authentication (OAuth 2.1 + PKCE)</h2>
+  <p>Write and account tools return <code>401</code> with a <code>WWW-Authenticate: Bearer</code> challenge pointing at the RFC 9728 protected-resource metadata. From there:</p>
+  <table>
+    <tr><th>Step</th><th>Endpoint</th></tr>
+    <tr><td>Discovery (RFC 9728 / RFC 8414)</td><td><code>/.well-known/oauth-protected-resource</code>, <code>/.well-known/oauth-authorization-server</code></td></tr>
+    <tr><td>Dynamic client registration (RFC 7591)</td><td><code>POST /oauth/register</code> — open to public clients, returns <code>201</code> with a <code>client_id</code></td></tr>
+    <tr><td>Authorization (authorization code + PKCE S256)</td><td><code>GET /oauth/authorize</code> — scope <code>mcp</code></td></tr>
+    <tr><td>Token exchange / refresh</td><td><code>POST /oauth/token</code> — 30-minute <code>thgo_…</code> access tokens; 30-day <code>thgr_…</code> refresh tokens, rotating on every use</td></tr>
+    <tr><td>Revocation (RFC 7009)</td><td><code>POST /oauth/revoke</code></td></tr>
+  </table>
+  <p>Connected applications can be reviewed and revoked by the user at <a href="https://thingery.dev/apps">thingery.dev/apps</a>.</p>
+
+  <h2 id="legacy">Legacy / manual path (API key)</h2>
+  <p>If your host can't do OAuth, a <code>thg_…</code> API key works in the same <code>Authorization: Bearer</code> header. Get one by signing in at <a href="https://thingery.dev/login">thingery.dev/login</a>; headless: <code>POST https://thingery.dev/api/signup</code> with <code>{"email","password"}</code> — the JSON response carries the key. Both credential kinds grant the same seller tools; public read tools need neither.</p>
+
+  <h2 id="more">More</h2>
+  <ul>
+    <li><a href="https://thingery.dev/llms.txt">llms.txt</a> — the full agent-facing guide (tools, auth, order flow).</li>
+    <li><a href="https://thingery.dev/.well-known/agents.json">agents.json</a> — machine-readable capability manifest.</li>
+    <li><a href="https://thingery.dev/docs">Developer docs</a> — MCP quickstart, OAuth design, self-hosting; full tool reference at <a href="https://docs.thingery.dev">docs.thingery.dev</a>.</li>
+    <li><a href="https://github.com/thingery/thingery">github.com/thingery/thingery</a> — open source (Apache-2.0), self-hostable.</li>
+  </ul>
+</body>
+</html>

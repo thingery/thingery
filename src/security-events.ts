@@ -24,6 +24,7 @@ export type SecurityEventRoute =
   | "/api/signup"
   | "/api/login"
   | "/mcp"
+  | "/openapi" // THI-4233: OpenAPI-bridge limiter 429s share the /mcp buckets.
   | "/api/items/:id/images"
   | "/api/items/:id/images/:filename" // THI-308 PR 4: image-mutation limiter 429s (F6)
   | "/api/items/:id/images/order" // THI-308 PR 4: image-mutation limiter 429s (F6)

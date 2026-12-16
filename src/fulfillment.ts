@@ -24,6 +24,7 @@ import {
   type ProviderShipment,
   type ShippingProvider,
   type ShipmentRate,
+  type ShippingProviderId,
 } from "./shipping/provider.js";
 import { OrderFlowError } from "./order-flow.js";
 import { shippingAddressForSeller } from "./order-flow.js";
@@ -35,6 +36,7 @@ import { createEasyPostTracker } from "./easypost.js";
 // keeps the EasyPost wire details.
 
 import { getShippingProvider } from "./shipping/registry.js";
+import { findShippoTransaction } from "./shippo.js"; // legacy-snapshot lazy resolution (label-void spec D2)
 import { getVerifiedSellerEmail, resolveSenderContact, type LabelQuoteSnapshot, type QuoteAddress } from "./shipping-quotes.js";
 import { logSecurityEvent } from "./security-events.js";
 
@@ -249,7 +251,11 @@ export const MAX_LABELS_PER_SELLER_PER_DAY = 10;
  *  is comparable by plain integer — fail-securely). */
 const LABEL_BASE_CURRENCY = "EUR";
 
-/** The persisted orders.label_purchase snapshot (spec data model). */
+/** The persisted orders.label_purchase snapshot (spec data model). The
+ *  label-void additive keys (spec D2): transaction_id + provider are written
+ *  at purchase time (new snapshots are self-classifying); snapshots predating
+ *  them resolve lazily via resolveLabelProvider, whose miss writes the
+ *  resolution negative cache so a retry burns zero provider calls. */
 export interface LabelPurchaseSnapshot {
   shipment_id: string;
   rate_id: string;
@@ -258,6 +264,19 @@ export interface LabelPurchaseSnapshot {
   cost_cents: number;
   currency: string;
   bought_at: string; // ISO UTC — the A2 daily-budget aggregation key
+  funded_by?: "buyer_quote";
+  /** The carrier's purchase transaction id (Shippo object_id) — the
+   *  void/refund endpoint keys on it. Absent on legacy snapshots; recovered
+   *  by lazy resolution, never required for the purchase itself. */
+  transaction_id?: string;
+  /** Provider id written at purchase time ("shippo" | "easypost") — absent
+   *  on pre-D2 (legacy) snapshots, which is exactly the lazy-resolution
+   *  trigger. */
+  provider?: ShippingProviderId;
+  /** Negative cache written by resolveLabelProvider after a bounded scan
+   *  miss: {provider:"none", checked_at}. A later attempt refuses without
+   *  any provider call. */
+  resolution?: { provider: "none"; checked_at: string };
 }
 
 export interface BuyShippingLabelInput {
@@ -317,14 +336,28 @@ function storedAddressToDomain(a: Record<string, unknown>): ProviderAddress {
 
 /** A2: the platform's persisted label spend for the current UTC day, derived
  *  from label_purchase rows (the source of truth — replay-safe, no drift).
- *  bought_at is always ISO UTC, so its 10-char date prefix IS the UTC date. */
+ *  bought_at is always ISO UTC, so its 10-char date prefix IS the UTC date.
+ *  Label-void extension (spec D3/R1): the sum ALSO counts today's
+ *  label_history.voided[] entries — nulling label_purchase must not hide
+ *  voided spend, or void→re-buy loops would evade the daily budget. The
+ *  per-seller QUOTA is deliberately not mirrored here: voids never decrement
+ *  it (seller_label_quota is only incremented by purchases), so the
+ *  void→re-buy loop stays bounded at the 10 labels/seller/day quota. */
 async function todayLabelSpendCents(eurOnly = false): Promise<number> {
   const { rows } = await pool.query<{ cents: number }>(
-    `SELECT COALESCE(SUM((label_purchase->>'cost_cents')::int), 0) AS cents
-       FROM orders
-      WHERE label_purchase IS NOT NULL
-        AND left(label_purchase->>'bought_at', 10) = to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD')
-        AND ($1 = false OR label_purchase->>'currency' = 'EUR')`,
+    `SELECT COALESCE(SUM(cents), 0) AS cents FROM (
+       SELECT (label_purchase->>'cost_cents')::int AS cents
+         FROM orders
+        WHERE label_purchase IS NOT NULL
+          AND left(label_purchase->>'bought_at', 10) = to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD')
+          AND ($1 = false OR label_purchase->>'currency' = 'EUR')
+       UNION ALL
+       SELECT (v->>'cost_cents')::int
+         FROM orders
+        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(label_history->'voided', '[]'::jsonb)) AS v
+        WHERE left(v->>'voided_at', 10) = to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD')
+          AND ($1 = false OR v->>'currency' = 'EUR')
+     ) spend`,
     [eurOnly],
   );
   // SUM() is bigint — node-pg hands those back as strings; coerce here so
@@ -335,6 +368,64 @@ async function todayLabelSpendCents(eurOnly = false): Promise<number> {
 function nextUtcMidnight(): Date {
   const now = new Date();
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+}
+
+/** Label-void classification of an order's label_purchase snapshot (spec D2,
+ *  R5/R8). The single provider gate every void path shares (PR3's guard 2,
+ *  the D4 cancel hook, the admin route):
+ *  - non-null snapshot with `provider` → answer from the key (zero calls);
+ *  - non-null legacy snapshot (no `provider`) and no negative cache → ONE
+ *    bounded Shippo scan (findShippoTransaction, ≤3 pages): a hit is cached
+ *    into the snapshot (transaction_id + provider:"shippo") so this ever
+ *    runs once per order; a miss writes the negative cache
+ *    `resolution:{provider:"none", checked_at}` — a retry refuses with zero
+ *    provider calls (R8 test). Scan errors THROW (an error is not a miss —
+ *    never negative-cache an unresolved scan); degraded/unconfigured Shippo
+ *    returns "none" WITHOUT caching (transient — retry once configured).
+ *  - NULL label_purchase → "none" with zero provider calls: the R8 null gate
+ *    is the caller's first check; this is the defensive repeat (a
+ *    seller-typed tracking_code must never drive a provider lookup).
+ *  Shippo-only by scope: under any other active provider a legacy snapshot
+ *  answers "none" without provider calls (EasyPost-era rows fail resolution
+ *  by construction — Shippo /transactions never lists them). */
+export async function resolveLabelProvider(order: OrderRow): Promise<"shippo" | "none"> {
+  const snap = order.label_purchase as Partial<LabelPurchaseSnapshot> | null;
+  if (!snap) return "none";
+  if (snap.provider) return snap.provider === "shippo" ? "shippo" : "none";
+  if (snap.resolution?.provider === "none") return "none"; // negative cache — no calls
+  const cfg = orderFlowConfig();
+  const provider = getShippingProvider(cfg);
+  if (provider.id !== "shippo" || !provider.isConfigured()) return "none";
+  const carrier = snap.carrier ?? order.carrier ?? "";
+  const trackingCode = order.tracking_code ?? "";
+  // A snapshot without both fields can never match — cache the miss (the
+  // data cannot change; rescanning would burn pages for the same answer).
+  if (!carrier || !trackingCode) {
+    await writeResolutionNone(order.id);
+    return "none";
+  }
+  const tid = await findShippoTransaction(carrier, trackingCode); // throws on scan errors
+  if (tid) {
+    await pool.query(
+      `UPDATE orders
+          SET label_purchase = jsonb_set(jsonb_set(label_purchase, '{transaction_id}', to_jsonb($2::text), true), '{provider}', to_jsonb($3::text), true)
+        WHERE id = $1`,
+      [order.id, tid, "shippo"],
+    );
+    return "shippo";
+  }
+  await writeResolutionNone(order.id);
+  return "none";
+}
+
+/** The D2 negative cache: one additive key on the live snapshot, written
+ *  only after a completed scan miss. The void path reads it to refuse
+ *  `provider_unsupported` without burning provider pages again. */
+async function writeResolutionNone(orderId: string): Promise<void> {
+  await pool.query(
+    `UPDATE orders SET label_purchase = jsonb_set(label_purchase, '{resolution}', $2::jsonb, true) WHERE id = $1`,
+    [orderId, JSON.stringify({ provider: "none", checked_at: new Date().toISOString() })],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +528,13 @@ async function persistBoughtLabel(
     cost_cents: label.costCents,
     currency: label.currency,
     bought_at: new Date().toISOString(),
+    // Self-classifying snapshots (label-void spec D2): the provider id and,
+    // when the carrier minted one, the transaction id ride the snapshot from
+    // birth — no snapshot bought after this change ever needs lazy
+    // resolution. Optional keys: old readers ignore them (old-code buy-replay
+    // idempotency unaffected).
+    provider: provider.id,
+    ...(label.transactionId ? { transaction_id: label.transactionId } : {}),
     ...(fundedBy ? { funded_by: fundedBy } : {}),
   };
   try {

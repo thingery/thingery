@@ -9,9 +9,17 @@
 //
 // Scope rule under test: the grandfather exists ONLY on the retrospective
 // reconstruction paths (merged-PR scan / deploy-rerun equivalents). The
-// pre-merge predicate (verify-pr, which runs approvalCounts against the
+// pre-merge predicate (verify-pr, which runs the rule-v2 chain against the
 // CURRENT time) never grandfathers — a retired identity never satisfies a
 // live gate.
+//
+// THI-4198 (gated 2026-12-15): rule v2 is V2-ONLY — the RULE_V2_SINCE
+// watermark and the v1 verdict chain are deleted. Every validApprovals call
+// below therefore carries check-runs on the recorded head (S1 evidence);
+// v2 fails closed without push evidence. The former v1-window suite is
+// converted: pre-activation merges, when re-evaluated, are judged by v2 and
+// may newly refuse (accepted, documented consequence; ADR 0007 THI-4198
+// addendum).
 
 import { describe, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
@@ -21,14 +29,13 @@ import {
   RETIRED_REVIEWER_LOGINS,
   RETIRED_SINCE,
   RETIRED_SINCE_MS,
-  RULE_V2_SINCE,
-  RULE_V2_SINCE_MS,
   headCoverageViolation,
   isDecisionalReviewer,
   latestDecisional,
   validApprovals,
   verdictCitationViolation,
 } from "./check-merge-gate.mjs";
+import * as gate from "./check-merge-gate.mjs";
 
 // #520 shape (public record): author fedealconada, merged head e89422c…,
 // merged 15:18:19Z — before the 20:10:14Z cutover (#522).
@@ -37,6 +44,10 @@ const PR_520 = { number: 520, user: { login: "fedealconada" }, head: { sha: HEAD
 const MERGED_PRE = Date.parse("2026-12-04T15:18:19Z"); // real #520 merged_at (pre-as-of)
 const MERGED_AT_CUTOVER = Date.parse("2026-12-04T20:10:14Z"); // == RETIRED_SINCE (#522's instant)
 const MERGED_POST = Date.parse("2026-12-04T23:00:00Z"); // strictly after the cutover
+
+// S1 evidence for the #520 head: a check run that started BEFORE the reviews
+// were submitted (14:54:09Z) — the real CI ran on that push.
+const CHECK_RUNS_520 = [{ name: "ci", head_sha: HEAD_520, started_at: "2026-12-04T14:40:00Z" }];
 
 const botApproval520 = (over = {}) => ({
   user: { login: "thingery-review-bot" },
@@ -81,9 +92,9 @@ describe("retirement constants (THI-2774)", () => {
 
 // ------------------------------------------------------------ (a) pre-as-of grandfather
 
-describe("(a) pre-as-of merges: retired-identity approvals count as they did at merge time", () => {
+describe("(a) pre-as-of merges: retired-identity approvals count as they did at merge time (judged by rule v2, THI-4198)", () => {
   test("#520-shaped PR: the pre-as-of bot approval counts, head coverage holds — zero violations", () => {
-    const valid = validApprovals(PR_520, MERGED_PRE, [botApproval520()]);
+    const valid = validApprovals(PR_520, MERGED_PRE, [botApproval520()], CHECK_RUNS_520);
     expect(valid.length).toBe(1);
     expect(valid[0].user.login).toBe("thingery-review-bot");
     // head-coverage reconstruction sees the same review (merged_at >= the
@@ -94,7 +105,7 @@ describe("(a) pre-as-of merges: retired-identity approvals count as they did at 
 
   test("grandfathered reviews keep the FULL validity chain: unpinned post-effective bot body still refuses", () => {
     const unpinned = botApproval520({ body: "LGTM, no pin", commit_id: HEAD_520 });
-    expect(validApprovals(PR_520, MERGED_PRE, [unpinned]).length).toBe(0);
+    expect(validApprovals(PR_520, MERGED_PRE, [unpinned], CHECK_RUNS_520).length).toBe(0);
   });
 
   test("supersede still applies: a later CHANGES_REQUESTED by the retired identity kills the approval", () => {
@@ -102,7 +113,7 @@ describe("(a) pre-as-of merges: retired-identity approvals count as they did at 
       botApproval520(),
       botApproval520({ state: "CHANGES_REQUESTED", submitted_at: "2026-12-04T15:00:00Z", id: 3 }),
     ];
-    expect(validApprovals(PR_520, MERGED_PRE, reviews).length).toBe(0);
+    expect(validApprovals(PR_520, MERGED_PRE, reviews, CHECK_RUNS_520).length).toBe(0);
   });
 });
 
@@ -110,8 +121,8 @@ describe("(a) pre-as-of merges: retired-identity approvals count as they did at 
 
 describe("(b) merges at/after RETIRED_SINCE: retired logins count as nothing + anomaly", () => {
   test("same review, merged_at nudged to the cutover instant: zero valid approvals", () => {
-    expect(validApprovals(PR_520, MERGED_AT_CUTOVER, [botApproval520()]).length).toBe(0);
-    expect(validApprovals(PR_520, MERGED_POST, [botApproval520()]).length).toBe(0);
+    expect(validApprovals(PR_520, MERGED_AT_CUTOVER, [botApproval520()], CHECK_RUNS_520).length).toBe(0);
+    expect(validApprovals(PR_520, MERGED_POST, [botApproval520()], CHECK_RUNS_520).length).toBe(0);
   });
 
   test("the post-as-of retired approval surfaces as a retired-identity anomaly naming the login", () => {
@@ -121,7 +132,7 @@ describe("(b) merges at/after RETIRED_SINCE: retired logins count as nothing + a
   });
 
   test("unparsable merge time never grandfathers (fail closed, no anomaly flip side: known-post only)", () => {
-    expect(validApprovals(PR_520, Number.NaN, [botApproval520()]).length).toBe(0);
+    expect(validApprovals(PR_520, Number.NaN, [botApproval520()], CHECK_RUNS_520).length).toBe(0);
     // with no merge context the anomaly kind is not produced (pre-as-of cannot
     // be proven either way); the login simply does not count.
     expect(verdictCitationViolation(botApproval520(), null)).toBeNull();
@@ -136,15 +147,15 @@ describe("(b) merges at/after RETIRED_SINCE: retired logins count as nothing + a
 // ------------------------------------------------------------ (c) live gates never grandfather
 
 describe("(c) pre-merge paths never grandfather (verify-pr predicate)", () => {
-  // verifyPullRequest evaluates every candidate with approvalCounts(r, pr,
-  // nowMs) — i.e. validApprovals against the CURRENT time. A retired-identity
-  // approval (even commit-attached) must never satisfy that gate.
+  // verifyPullRequest evaluates every candidate with the rule-v2 chain at the
+  // CURRENT time (mergedMs: null). A retired-identity approval (even
+  // commit-attached) must never satisfy that gate.
   test("a retired-identity approval does not satisfy the gate at the current time", () => {
     const now = Date.now();
     expect(now).toBeGreaterThanOrEqual(RETIRED_SINCE_MS);
-    expect(validApprovals(PR_520, now, [botApproval520()]).length).toBe(0);
+    expect(validApprovals(PR_520, now, [botApproval520()], CHECK_RUNS_520).length).toBe(0);
     // the fall-through guard: commit_id == head must not rescue the retired login
-    expect(validApprovals(PR_520, now, [botApproval520({ commit_id: HEAD_520 })]).length).toBe(0);
+    expect(validApprovals(PR_520, now, [botApproval520({ commit_id: HEAD_520 })], CHECK_RUNS_520).length).toBe(0);
     expect(latestDecisional([botApproval520()], null).get("thingery-review-bot")).toBeTruthy();
   });
 });
@@ -153,13 +164,13 @@ describe("(c) pre-merge paths never grandfather (verify-pr predicate)", () => {
 
 describe("(d) thingery-review-machine approvals are unaffected by the retirement", () => {
   test("machine approval counts pre- and post-as-of", () => {
-    expect(validApprovals(PR_520, MERGED_PRE, [machineApproval()]).length).toBe(1);
-    expect(validApprovals(PR_520, MERGED_POST, [machineApproval()]).length).toBe(1);
+    expect(validApprovals(PR_520, MERGED_PRE, [machineApproval()], CHECK_RUNS_520).length).toBe(1);
+    expect(validApprovals(PR_520, MERGED_POST, [machineApproval()], CHECK_RUNS_520).length).toBe(1);
     expect(verdictCitationViolation(machineApproval(), MERGED_POST)).toBeNull();
   });
 
   test("machine + retired approval: only the machine one counts post-as-of", () => {
-    const valid = validApprovals(PR_520, MERGED_POST, [botApproval520(), machineApproval()]);
+    const valid = validApprovals(PR_520, MERGED_POST, [botApproval520(), machineApproval()], CHECK_RUNS_520);
     expect(valid.map((r) => r.user.login)).toEqual(["thingery-review-machine"]);
   });
 });
@@ -169,15 +180,15 @@ describe("(d) thingery-review-machine approvals are unaffected by the retirement
 describe("(e) the inert thingery-review-bot[bot] App entry keeps its active-set behavior", () => {
   test("the [bot]-suffix login stays on the active bot path (body-pin rule) pre- and post-as-of", () => {
     const appApproval = botApproval520({ user: { login: "thingery-review-bot[bot]" }, id: 4 });
-    expect(validApprovals(PR_520, MERGED_PRE, [appApproval]).length).toBe(1);
-    expect(validApprovals(PR_520, MERGED_POST, [appApproval]).length).toBe(1);
+    expect(validApprovals(PR_520, MERGED_PRE, [appApproval], CHECK_RUNS_520).length).toBe(1);
+    expect(validApprovals(PR_520, MERGED_POST, [appApproval], CHECK_RUNS_520).length).toBe(1);
     // and the retirement does not leak onto the similar-looking App login:
     expect(isDecisionalReviewer("thingery-review-bot[bot]", MERGED_POST)).toBe(true);
     expect(isDecisionalReviewer("thingery-review-bot", MERGED_POST)).toBe(false);
   });
 
   test("exact-match semantics: a retired-login review never counts as the App entry", () => {
-    expect(validApprovals(PR_520, MERGED_POST, [botApproval520({ user: { login: "thingery-review-bot" }, id: 5 })]).length).toBe(0);
+    expect(validApprovals(PR_520, MERGED_POST, [botApproval520({ user: { login: "thingery-review-bot" }, id: 5 })], CHECK_RUNS_520).length).toBe(0);
   });
 });
 
@@ -198,15 +209,15 @@ describe("gate+freeze active reviewer sets stay byte-identical (THI-2774 invaria
   });
 });
 
-// ------------------------------------------------------------ rule v2 activation boundary (THI-3078)
+// ------------------------------------------------------------ rule v2 is v2-ONLY (THI-4198)
 
-describe("RULE_V2_SINCE — production-default boundary (THI-3078 activation; trigger incident THI-3057, public #556)", () => {
+describe("rule v2 is v2-ONLY (THI-4198 gated 2026-12-15; activated THI-3078 2026-12-06T12:00:00Z; trigger incident THI-3057, public #556)", () => {
   const V2_PR_HEAD = "036f0299fd12560adcee799687716c951b532686";
   const V2_PR = { number: 556, user: { login: "fedealconada" }, head: { sha: V2_PR_HEAD }, base: { ref: "main" } };
   const CHECK_RUNS = [
-    { name: "ci", head_sha: V2_PR_HEAD, created_at: "2026-12-06T10:00:00Z" },
+    { name: "ci", head_sha: V2_PR_HEAD, started_at: "2026-12-06T10:00:00Z" },
   ];
-  // Fresh, commit_id-pinned human approval — v1-valid AND v2-valid.
+  // Fresh, commit_id-pinned human approval — v2-valid.
   const freshHuman = {
     state: "APPROVED",
     user: { login: "isaacrallo-dev" },
@@ -215,8 +226,8 @@ describe("RULE_V2_SINCE — production-default boundary (THI-3078 activation; tr
     body: "LGTM",
     id: 11,
   };
-  // Pre-push approval with GitHub-repainted commit_id — v1-valid, v2-REFUSED
-  // (the THI-3057 incident class: v1 alone cannot see it).
+  // Pre-push approval with GitHub-repainted commit_id — v2-REFUSED (the
+  // THI-3057 incident class: v1 alone could not see it; v1 is gone).
   const repainted = {
     state: "APPROVED",
     user: { login: "isaacrallo-dev" },
@@ -226,23 +237,26 @@ describe("RULE_V2_SINCE — production-default boundary (THI-3078 activation; tr
     id: 12,
   };
 
-  test("the watermark is the declared activation instant (same instant as platform THI-3071; gated flip, never unilateral)", () => {
-    expect(RULE_V2_SINCE).toBe("2026-12-06T12:00:00Z");
-    expect(RULE_V2_SINCE_MS).toBe(Date.parse("2026-12-06T12:00:00Z"));
+  test("the watermark and the v1 chain are gone from the module — no latent rollback-to-v1 code (no env/flag/constant can weaken the rule)", () => {
+    expect(gate.RULE_V2_SINCE).toBeUndefined();
+    expect(gate.RULE_V2_SINCE_MS).toBeUndefined();
+    const src = readFileSync(new URL("./check-merge-gate.mjs", import.meta.url), "utf8");
+    expect(src).not.toMatch(/export const RULE_V2_SINCE/);
+    expect(src).not.toMatch(/--rule-v2-since/);
+    expect(src).not.toMatch(/v2SinceMs/);
   });
 
-  test("pre-watermark merges keep the v1 verdict under the production default — the repaint blind spot stays as it was at merge time (no retro-judging)", () => {
+  test("pre-activation merges are judged by v2 when re-evaluated — the incident shape refuses (accepted consequence; ADR 0007 THI-4198 addendum)", () => {
     const merged = Date.parse("2026-12-06T09:30:00Z");
-    const valid = validApprovals(V2_PR, merged, [repainted], CHECK_RUNS);
-    expect(valid).toHaveLength(1); // v1 counts it: commit_id == head
+    expect(validApprovals(V2_PR, merged, [repainted], CHECK_RUNS)).toHaveLength(0); // S1 stale: 09:00 < 10:00 earliest run
   });
 
-  test("at the watermark (inclusive >=) the production default judges v2 — the repainted pre-push approval refuses", () => {
-    const valid = validApprovals(V2_PR, RULE_V2_SINCE_MS, [repainted], CHECK_RUNS);
-    expect(valid).toHaveLength(0); // S1 stale: 09:00 < 10:00 earliest run
+  test("the old activation instant carries no special case: v2 at every merge time", () => {
+    const atInstant = Date.parse("2026-12-06T12:00:00Z");
+    expect(validApprovals(V2_PR, atInstant, [repainted], CHECK_RUNS)).toHaveLength(0);
   });
 
-  test("post-watermark merges require v2 under the production default — fresh approvals count, stale ones refuse", () => {
+  test("fresh approvals count, stale ones refuse — v2 at every merge time", () => {
     const merged = Date.parse("2026-12-06T12:30:00Z");
     expect(validApprovals(V2_PR, merged, [freshHuman], CHECK_RUNS)).toHaveLength(1);
     expect(validApprovals(V2_PR, merged, [repainted], CHECK_RUNS)).toHaveLength(0);

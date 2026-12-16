@@ -13,6 +13,13 @@ import { RateLimiter } from "./rate-limit.js";
 // (checked inside the socket's own lookup, so a rebinding answer cannot slip past), no
 // redirects, a short timeout and a small size cap.
 //
+// Thingery supports public clients only. A document declaring a confidential auth method is
+// accepted when the document itself advertises "none" among its supported methods (e.g. ChatGPT:
+// private_key_jwt + ["none", "private_key_jwt"] — spec docs/specs/cimd-public-capable-clients.md):
+// our AS advertises token_endpoint_auth_methods_supported: ["none"], so "none" is the negotiated
+// method, and a client_assertion sent anyway is never read at the token endpoint. Documents with
+// no advertised "none" capability fail closed.
+//
 // Transient fetch failures (timeout, DNS/socket errors, HTTP >= 500) are retried once
 // after a short fixed delay; deterministic failures (HTTP 4xx, TLS identity errors, the
 // size cap, wrong content-type, document-level problems) are never retried.
@@ -215,7 +222,16 @@ export interface MetadataDocumentClient {
   redirect_uris: unknown;
 }
 
-/** Checks the document describes this client_id and a public client, as Thingery supports only those. */
+/** True when a document's token_endpoint_auth_methods_supported advertises the "none" capability,
+ * making a client that declares a confidential method operable as a public client against our
+ * none-only AS. Anything but an array containing the string "none" is no evidence. */
+function advertisesNoneAuthMethod(supported: unknown): boolean {
+  return Array.isArray(supported) && supported.includes("none");
+}
+
+/** Checks the document describes this client_id and can operate as a public client, as Thingery
+ * supports only those (declared none, or a declared confidential method the document itself pairs
+ * with an advertised "none" capability — see the file header). */
 export function readMetadataDocument(document: unknown, url: URL): MetadataDocumentClient {
   if (typeof document !== "object" || document === null || Array.isArray(document)) {
     throw new CimdError("invalid_document", "document must be a JSON object");
@@ -224,7 +240,11 @@ export function readMetadataDocument(document: unknown, url: URL): MetadataDocum
   if (doc.client_id !== url.href) {
     throw new CimdError("invalid_document", "client_id in the document does not match its URL");
   }
-  if (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== "none") {
+  if (
+    doc.token_endpoint_auth_method !== undefined &&
+    doc.token_endpoint_auth_method !== "none" &&
+    !advertisesNoneAuthMethod(doc.token_endpoint_auth_methods_supported)
+  ) {
     throw new CimdError("invalid_document", "only public clients (token_endpoint_auth_method none) are supported");
   }
   if (doc.client_secret !== undefined) {

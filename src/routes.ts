@@ -43,6 +43,7 @@ import { renderEmailVerification } from "./notify/templates.js";
 import { parseNotificationPrefs, sanitizePrefsUpdate } from "./notify/prefs.js";
 import { verifyDigestUnsubscribeToken } from "./notify/digest.js";
 import { planAccountNotification } from "./notify/items.js";
+import { planPaypalHandleChangeEmail } from "./notify/seller-security.js";
 import { subjectSafe } from "./notify/templates.js";
 import { chatTurn, chatConfigured, resolveReplyLocale, LOCALE_TAG_RE, type ChatMessage } from "./chat.js";
 import { appendChatTurn, clearChatHistory, loadChatHistory } from "./chat-history.js";
@@ -1068,7 +1069,10 @@ api.delete("/me/addresses/:id", asyncHandler(async (req: Request, res: Response)
 // row untouched.
 //
 // Security verdict THI-3709 Q4: every write also emits paypal_handle_write —
-// the payout-redirect-email precedent. Values never reach the log.
+// the payout-redirect audit trail (PR #615) — and every successful save/clear
+// rides ONE transaction with its seller security email to the address of
+// record (THI-3736: planPaypalHandleChangeEmail, the bank-change precedent).
+// Values never reach the log.
 //
 // NO cross-seller uniqueness (spec §3, verdict Q2): paypal.me names are
 // globally unique at PayPal, first-come-first-served — we cannot verify
@@ -1189,18 +1193,35 @@ api.put("/me/paypal", asyncHandler(async (req: Request, res: Response) => {
   }
   // One statement, all three columns (no partial states). Re-attestation on
   // every save: attested_at = now() even when only the handle changed.
-  const updated = await pool.query<PaypalSettingsRow>(
-    `UPDATE sellers
-        SET paypal_me_username = $2,
-            paypal_me_country = $3,
-            paypal_commercial_attested_at = now()
-      WHERE id = $1
-      RETURNING paypal_me_username, paypal_me_country, paypal_commercial_attested_at`,
-    [seller.id, username, country],
-  );
-  logSecurityEvent({ type: "paypal_handle_write", action: "save", outcome: "success" }, { sellerId: seller.id });
-  res.set("Cache-Control", "no-store");
-  res.json({ paypal: paypalSettingsJson(updated.rows[0]) });
+  // THI-3736 (verdict THI-3709 Q4): the write and its seller security email
+  // ride ONE transaction — the notice commits with the handle change or not
+  // at all, so a completed save can never lack its email (rides-the-
+  // transaction precedent, src/notify/seller-security.ts RA4). An email
+  // failure rolls BOTH back → 500; a client retry is a fresh save and a
+  // fresh notice, which is the verdict's "every save" semantics.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const updated = await client.query<PaypalSettingsRow>(
+      `UPDATE sellers
+          SET paypal_me_username = $2,
+              paypal_me_country = $3,
+              paypal_commercial_attested_at = now()
+        WHERE id = $1
+        RETURNING paypal_me_username, paypal_me_country, paypal_commercial_attested_at`,
+      [seller.id, username, country],
+    );
+    await planPaypalHandleChangeEmail(client, { sellerId: seller.id, action: "save", username, country });
+    await client.query("COMMIT");
+    logSecurityEvent({ type: "paypal_handle_write", action: "save", outcome: "success" }, { sellerId: seller.id });
+    res.set("Cache-Control", "no-store");
+    res.json({ paypal: paypalSettingsJson(updated.rows[0]) });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }));
 
 api.delete("/me/paypal", asyncHandler(async (req: Request, res: Response) => {
@@ -1213,17 +1234,32 @@ api.delete("/me/paypal", asyncHandler(async (req: Request, res: Response) => {
   }
   // Clear = one statement NULLing all three (§5.1: no partial states).
   // Idempotent: clearing an already-unset row is still ok.
-  await pool.query(
-    `UPDATE sellers
-        SET paypal_me_username = NULL,
-            paypal_me_country = NULL,
-            paypal_commercial_attested_at = NULL
-      WHERE id = $1`,
-    [seller.id],
-  );
-  logSecurityEvent({ type: "paypal_handle_write", action: "clear", outcome: "success" }, { sellerId: seller.id });
-  res.set("Cache-Control", "no-store");
-  res.json({ paypal: null });
+  // THI-3736: the notice rides the same transaction as the write (see PUT).
+  // The verdict says EVERY clear — including a no-op clear — and the
+  // "payments turned off" wording stays true for one (after the call the
+  // shop has no handle), so the planner is unconditional on success.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `UPDATE sellers
+          SET paypal_me_username = NULL,
+              paypal_me_country = NULL,
+              paypal_commercial_attested_at = NULL
+        WHERE id = $1`,
+      [seller.id],
+    );
+    await planPaypalHandleChangeEmail(client, { sellerId: seller.id, action: "clear" });
+    await client.query("COMMIT");
+    logSecurityEvent({ type: "paypal_handle_write", action: "clear", outcome: "success" }, { sellerId: seller.id });
+    res.set("Cache-Control", "no-store");
+    res.json({ paypal: null });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }));
 
 // THI-780 PR 2 (plan §5): one-click digest unsubscribe — GET (mail-client

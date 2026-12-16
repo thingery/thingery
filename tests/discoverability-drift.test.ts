@@ -1,10 +1,12 @@
 // THI-842: discoverability drift pins. public/llms.txt (now the two SB-10
 // variants llms.txt.express / llms.txt.balance — served flag-selected from
-// src/llms-txt.ts) and public/.well-known/agents.json are hand-maintained —
+// src/llms-txt.ts) and public/.well-known/agents.json (now the two THI-4227
+// variants agents.json.express / agents.json.balance — served flag-selected
+// from src/agents-json.ts) are hand-maintained —
 // nothing regenerates them (`docs:tools` only rebuilds the docs site), so a new MCP tool can ship
 // invisible to every discoverability surface. That was THI-814 finding F1
 // (draft_listing shipped missing from both; buy_shipping_label and several
-// later tools drifted the same way until this test landed). Both files are
+// later tools drifted the same way until this test landed). Both surfaces are
 // pinned here against the registered tool set (TOOL_NAMES, src/mcp-gate.ts)
 // and the auth lanes pinned in src/tools.ts (PROTECTED_TOOLS,
 // SESSION_ONLY_TOOLS), same exact-set posture as tests/tool-docs.test.ts and
@@ -25,7 +27,10 @@
 // variants (llms.txt.express / llms.txt.balance, selected by the
 // SELLER_MANUAL_PAYOUTS flag in src/llms-txt.ts) — both are pinned here:
 // express covers the flag-off discoverable set, balance covers it plus the
-// flag-conditional tools (get_seller_balance).
+// flag-conditional tools (get_seller_balance). THI-4227: agents.json got
+// the same treatment — its single static file pinned the flag-OFF set, so
+// the hosted (flag-on) deployment served an agents.json omitting the live
+// get_seller_balance tool.
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -35,22 +40,29 @@ import { FLAG_CONDITIONAL_TOOLS, PROTECTED_TOOLS, SESSION_ONLY_TOOLS, registerTo
 
 const llmsExpress = readFileSync(new URL("../public/llms.txt.express", import.meta.url), "utf8");
 const llmsBalance = readFileSync(new URL("../public/llms.txt.balance", import.meta.url), "utf8");
-const agentsJson = JSON.parse(
-  readFileSync(new URL("../public/.well-known/agents.json", import.meta.url), "utf8"),
-) as {
-  capabilities: Array<{
-    type: string;
-    auth: { required_for: string[] };
-    public_tools: string[];
-    seller_tools: string[];
-    required_for: string[];
-    order_tools: Record<string, string>;
-    buyer_alert_tools: Record<string, string>;
-    wanted_tools: Record<string, string>;
-    notification_tools: Record<string, string>;
-    address_tools: Record<string, string>;
-  }>;
-};
+const agentsJsonExpress = loadAgentsJson("../public/.well-known/agents.json.express");
+const agentsJsonBalance = loadAgentsJson("../public/.well-known/agents.json.balance");
+
+interface AgentsCapability {
+  type: string;
+  auth: { required_for: string[] };
+  public_tools: string[];
+  seller_tools: string[];
+  required_for: string[];
+  order_tools: Record<string, string>;
+  buyer_alert_tools: Record<string, string>;
+  wanted_tools: Record<string, string>;
+  notification_tools: Record<string, string>;
+  address_tools: Record<string, string>;
+}
+
+interface AgentsJson {
+  capabilities: AgentsCapability[];
+}
+
+function loadAgentsJson(rel: string): AgentsJson {
+  return JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8")) as AgentsJson;
+}
 
 const sorted = (names: Iterable<string>) => [...names].sort().join("\n");
 
@@ -93,8 +105,8 @@ function llmsToolBullets(txt: string): Array<{ name: string; label: string }> {
   return [...txt.matchAll(/^- `([a-z_]+)` \(([^)]*)\):/gm)].map((m) => ({ name: m[1], label: m[2] }));
 }
 
-function mcpCapability() {
-  const cap = agentsJson.capabilities.find((c) => c.type === "mcp");
+function mcpCapability(doc: AgentsJson): AgentsCapability {
+  const cap = doc.capabilities.find((c) => c.type === "mcp");
   if (!cap) throw new Error("agents.json has no { type: \"mcp\" } capability");
   return cap;
 }
@@ -196,66 +208,141 @@ describe("public/llms.txt.balance (manual-payouts variant, SB-10 §S7) vs the re
   });
 });
 
-describe("public/.well-known/agents.json vs the registered tool set", () => {
-  it("public_tools is exactly the anonymous lane", () => {
-    expect(sorted(mcpCapability().public_tools)).toBe(sorted(ANONYMOUS_TOOLS));
-  });
+// THI-4227: both agents.json variants are pinned against the registered
+// tool set. Express covers the flag-off discoverable set; balance covers it
+// plus the flag-conditional tools (get_seller_balance self-challenges at the
+// handler like the 401 lane, so it rides the auth/required_for arrays and a
+// group map on flag-on deployments — the hosted-drift failure mode this PR
+// fixes was exactly its omission there).
+const AGENT_VARIANTS: Array<{
+  label: string;
+  doc: AgentsJson;
+  required: Set<string>;
+  mode: "express" | "balance";
+}> = [
+  {
+    label: "public/.well-known/agents.json.express (flag-off variant, THI-4227)",
+    doc: agentsJsonExpress,
+    required: SELLER_TOOLS,
+    mode: "express",
+  },
+  {
+    label: "public/.well-known/agents.json.balance (manual-payouts variant, THI-4227)",
+    doc: agentsJsonBalance,
+    // THI-2294 SB-8: flag-conditional tools register on flag-on deployments
+    // and 401-challenge at the handler — they are part of the served
+    // required_for surface there.
+    required: new Set([...SELLER_TOOLS, ...FLAG_CONDITIONAL_TOOLS]),
+    mode: "balance",
+  },
+];
 
-  it("required_for is exactly the 401-challenge (seller) lane", () => {
-    expect(sorted(mcpCapability().required_for)).toBe(sorted(SELLER_TOOLS));
-  });
+for (const { label, doc, required, mode } of AGENT_VARIANTS) {
+  describe(`${label} vs the registered tool set`, () => {
+    it("public_tools is exactly the anonymous lane", () => {
+      expect(sorted(mcpCapability(doc).public_tools)).toBe(sorted(ANONYMOUS_TOOLS));
+    });
 
-  it("auth.required_for is exactly the 401-challenge (seller) lane", () => {
-    expect(sorted(mcpCapability().auth.required_for)).toBe(sorted(SELLER_TOOLS));
-  });
+    it("required_for is exactly the auth-challenged lane for this mode", () => {
+      expect(sorted(mcpCapability(doc).required_for)).toBe(sorted(required));
+    });
 
-  it("seller_tools is a curated subset of the seller lane, covered by both required_for arrays", () => {
-    const cap = mcpCapability();
-    expect(new Set(cap.seller_tools).size).toBe(cap.seller_tools.length);
-    const strays = cap.seller_tools.filter((n) => !SELLER_TOOLS.has(n));
-    expect(strays, "seller_tools entries must be 401-challenged in src/tools.ts").toEqual([]);
-    for (const name of cap.seller_tools) {
-      expect(cap.required_for, `seller tool ${name} missing from required_for`).toContain(name);
-      expect(cap.auth.required_for, `seller tool ${name} missing from auth.required_for`).toContain(name);
-    }
-  });
+    it("auth.required_for is exactly the auth-challenged lane for this mode", () => {
+      expect(sorted(mcpCapability(doc).auth.required_for)).toBe(sorted(required));
+    });
 
-  it("group maps describe each discoverable tool once, in the right lane", () => {
-    const cap = mcpCapability();
-    const groups: Array<[string, string[]]> = [
-      ["seller_tools", cap.seller_tools],
-      ["order_tools", Object.keys(cap.order_tools)],
-      ["buyer_alert_tools", Object.keys(cap.buyer_alert_tools)],
-      ["wanted_tools", Object.keys(cap.wanted_tools)],
-      ["notification_tools", Object.keys(cap.notification_tools)],
-      ["address_tools", Object.keys(cap.address_tools)],
-    ];
-    for (const [group, names] of groups) {
-      for (const name of names) {
-        expect(DISCOVERABLE_TOOLS.has(name), `${group} names unregistered tool ${name}`).toBe(true);
-        if (group !== "wanted_tools") {
-          // wanted_tools mixes public reads with account-gated writes; every
-          // other group is account-gated by construction.
-          expect(SELLER_TOOLS.has(name), `${group} entry ${name} must be in the seller lane`).toBe(true);
+    it("seller_tools is a curated subset of the auth lane, covered by both required_for arrays", () => {
+      const cap = mcpCapability(doc);
+      expect(new Set(cap.seller_tools).size).toBe(cap.seller_tools.length);
+      const strays = cap.seller_tools.filter((n) => !required.has(n));
+      expect(strays, "seller_tools entries must be auth-challenged in src/tools.ts").toEqual([]);
+      for (const name of cap.seller_tools) {
+        expect(cap.required_for, `seller tool ${name} missing from required_for`).toContain(name);
+        expect(cap.auth.required_for, `seller tool ${name} missing from auth.required_for`).toContain(name);
+      }
+    });
+
+    it("group maps describe each auth-lane tool once, in the right lane", () => {
+      const cap = mcpCapability(doc);
+      const groups: Array<[string, string[]]> = [
+        ["seller_tools", cap.seller_tools],
+        ["order_tools", Object.keys(cap.order_tools)],
+        ["buyer_alert_tools", Object.keys(cap.buyer_alert_tools)],
+        ["wanted_tools", Object.keys(cap.wanted_tools)],
+        ["notification_tools", Object.keys(cap.notification_tools)],
+        ["address_tools", Object.keys(cap.address_tools)],
+      ];
+      for (const [group, names] of groups) {
+        for (const name of names) {
+          if (group === "wanted_tools") {
+            // wanted_tools mixes public reads with account-gated writes.
+            expect(
+              ANONYMOUS_TOOLS.has(name) || required.has(name),
+              `wanted_tools entry ${name} is neither public nor auth-challenged in src/tools.ts`,
+            ).toBe(true);
+          } else {
+            expect(required.has(name), `${group} lists ${name} outside this variant's registered set`).toBe(true);
+            expect(required.has(name), `${group} entry ${name} must be auth-challenged in src/tools.ts`).toBe(true);
+          }
         }
       }
-    }
-    // Each seller-lane tool is described by exactly one group map: removing
-    // its only group entry fails here, double-listing it fails too.
-    const seen = new Map<string, string>();
-    for (const [group, names] of groups) {
-      for (const name of names) {
-        if (!SELLER_TOOLS.has(name)) continue;
-        expect(seen.has(name), `${name} is described by both ${seen.get(name)} and ${group}`).toBe(false);
-        seen.set(name, group);
+      // Each auth-lane tool is described by exactly one group map: removing
+      // its only group entry fails here, double-listing it fails too.
+      const seen = new Map<string, string>();
+      for (const [group, names] of groups) {
+        for (const name of names) {
+          if (!required.has(name)) continue;
+          expect(seen.has(name), `${name} is described by both ${seen.get(name)} and ${group}`).toBe(false);
+          seen.set(name, group);
+        }
       }
+      const missing = [...required].filter((n) => !seen.has(n));
+      expect(missing, "auth-lane tools missing from every agents.json group map").toEqual([]);
+      // Public tools may appear in at most one group map (search_wanted and
+      // get_wanted live in wanted_tools); public_tools is their lane list.
+      const publicSeen = groups.flatMap(([, names]) => names).filter((n) => ANONYMOUS_TOOLS.has(n));
+      expect(new Set(publicSeen).size).toBe(publicSeen.length);
+    });
+
+    it("describes mode-true payout surfaces (SB-10 O5, no aspirational copy)", () => {
+      const cap = mcpCapability(doc);
+      if (mode === "express") {
+        expect(JSON.stringify(doc)).not.toContain("get_seller_balance");
+        expect(cap.order_tools.get_payout_setup).toContain("Stripe Express");
+        expect(cap.order_tools.get_payout_setup).not.toContain("activation_url");
+      } else {
+        expect(cap.order_tools.get_payout_setup).toContain("activation_url");
+        expect(cap.order_tools.get_payout_setup).toContain("balance_url");
+        expect(cap.order_tools.get_payout_setup).not.toContain("Stripe Express");
+        expect(cap.order_tools.get_seller_balance).toContain("agents cannot move money");
+      }
+    });
+  });
+}
+
+// THI-4227 PR 3: the connect-by-URL page (public/connect.html) is the
+// resource_documentation target of the protected-resource doc and is
+// cross-linked from every hand-maintained discoverability surface. Pin the
+// links so a variant edit cannot silently drop the zero-install path.
+describe("connect.html cross-links (THI-4227 PR 3) on every discoverability surface", () => {
+  const connectPage = readFileSync(new URL("../public/connect.html", import.meta.url), "utf8");
+
+  it("the connect page exists and advertises the MCP URL", () => {
+    expect(connectPage).toContain("https://thingery.dev/mcp");
+    expect(connectPage).toContain("Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods.");
+  });
+
+  it("both llms.txt variants link the connect page", () => {
+    for (const [label, txt] of [["express", llmsExpress], ["balance", llmsBalance]] as const) {
+      expect(txt, `llms.txt.${label} lost the connect.html link`).toContain("connect.html");
     }
-    const missing = [...SELLER_TOOLS].filter((n) => !seen.has(n));
-    expect(missing, "seller-lane tools missing from every agents.json group map").toEqual([]);
-    // Public tools may appear in at most one group map (search_wanted and
-    // get_wanted live in wanted_tools); public_tools is their lane list.
-    const publicSeen = groups.flatMap(([, names]) => names).filter((n) => ANONYMOUS_TOOLS.has(n));
-    expect(new Set(publicSeen).size).toBe(publicSeen.length);
+  });
+
+  it("both agents.json variants expose docs.connect", () => {
+    for (const [label, doc] of [["express", agentsJsonExpress], ["balance", agentsJsonBalance]] as const) {
+      const docs = (doc as unknown as { docs?: Record<string, string> }).docs ?? {};
+      expect(docs.connect, `agents.json.${label} lost docs.connect`).toBe("https://thingery.dev/connect.html");
+    }
   });
 });
 
@@ -274,6 +361,8 @@ describe("OAuth discovery metadata documents (src/oauth.ts, THI-4227) vs the ser
     expect(doc.resource).toBe(`${ISSUER}/mcp`);
     expect(doc.authorization_servers).toEqual([ISSUER]);
     expect(doc.bearer_methods_supported).toEqual(["header"]);
+    // THI-4227 PR 3: human-readable connect-by-URL page (public/connect.html).
+    expect(doc.resource_documentation).toBe(`${ISSUER}/connect.html`);
     // scopes_supported must stay inside the AS doc's scopes_supported and
     // match the scope actually issued at /oauth/token.
     const asDoc = authorizationServerDoc(ISSUER) as { scopes_supported: string[] };

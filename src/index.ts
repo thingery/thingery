@@ -43,6 +43,7 @@ import {
 } from "./web-pages.js";
 import { wantedDemandHandler, wantedDemandRateLimit } from "./wanted-feed.js";
 import { uploadsDir } from "./images.js";
+import { agentsJsonHandler } from "./agents-json.js";
 import { llmsTxtHandler } from "./llms-txt.js";
 import { securityHeaders } from "./security-headers.js";
 import { installProcessSafetyNet } from "./process-safety.js";
@@ -231,9 +232,13 @@ function runHttp(): void {
   const publicDir = path.resolve(__dirname, "..", "public");
   // THI-2294 SB-10 (§S7): /llms.txt is served from one of two repo variants,
   // selected at request time by SELLER_MANUAL_PAYOUTS — see src/llms-txt.ts.
-  // The route registers before the static mount so it owns the path; the
+  // THI-4227: /.well-known/agents.json likewise (src/agents-json.ts) — the
+  // flag-conditional get_seller_balance registers only on flag-on
+  // deployments, so a single static manifest drifts against one mode.
+  // Both routes register before the static mount so they own the path; the
   // variant files themselves stay servable statics for byte-parity tests.
   app.get("/llms.txt", llmsTxtHandler);
+  app.get("/.well-known/agents.json", agentsJsonHandler);
   app.use(express.static(publicDir, { extensions: ["html"], dotfiles: "allow" }));
 
   // THI-54: terminal error middleware for the website surface, mounted last.

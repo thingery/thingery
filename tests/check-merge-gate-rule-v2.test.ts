@@ -10,14 +10,16 @@
 //                   maximal-hex-token matcher (12–40 hex, token boundaries).
 //   S0 desync     — merge tip != recorded PR head (pull-ref staleness).
 //   --verify-pr   — single-PR pre-merge verdict end-to-end over a stubbed
-//                   fetch seam (exit codes 0/2/3/5/7, drill watermark).
-//   Watermark     — ACTIVATED (THI-3078, 2026-12-06): merges AT/AFTER
-//                   RULE_V2_SINCE are judged by v2 (production default);
-//                   pre-watermark merges keep v1 verdicts (no retro false
-//                   positives). The drill flag only moves the boundary
-//                   earlier (strengthen-only clamp).
+//                   fetch seam (exit codes 0/2/3/5/7).
+//   V2-only       — THI-4198 (gated 2026-12-15): the RULE_V2_SINCE
+//                   watermark, the --rule-v2-since drill flag and every v1
+//                   branch are DELETED. v2 judges every merge time;
+//                   re-evaluating a pre-activation merge (drill, detector
+//                   rerun) may newly refuse it — accepted, documented
+//                   consequence (ADR 0007 THI-4198 addendum).
 //   Retired       — the retired identity is scoped by merge time on the v2
-//                   path (THI-2774 + THI-3078): post-as-of or open-PR =
+//                   path (THI-2774, kept per THI-4191 Amendment C —
+//                   load-bearing for thingery#520): post-as-of or open-PR =
 //                   counts as nothing; proven pre-as-of = bot pin path.
 //
 // Pure tests + fetch-seam stubbing: no GitHub access, no DB.
@@ -29,8 +31,6 @@ process.env.GITHUB_TOKEN = "test-token";
 
 const gate = await import("../scripts/check-merge-gate.mjs");
 const {
-  RULE_V2_SINCE,
-  RULE_V2_SINCE_MS,
   RETIRED_SINCE_MS,
   isFullSha,
   bodyPinsHead,
@@ -110,14 +110,14 @@ const mergedPr = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const v2DrillSince = Date.parse("2026-12-01T00:00:00Z");
+// ---------------------------------------------------------------- v2-only module surface
 
-// ---------------------------------------------------------------- watermark
-
-describe("RULE_V2_SINCE — activation boundary (THI-3078 gated flip)", () => {
-  it("is the declared activation instant — the same instant as platform's activation (THI-3071); flip gated: Security review + CEO sign-off", () => {
-    expect(RULE_V2_SINCE).toBe("2026-12-06T12:00:00Z");
-    expect(RULE_V2_SINCE_MS).toBe(Date.parse("2026-12-06T12:00:00Z"));
+// THI-4198 gated flip (2026-12-15): v2-only. The watermark is gone; the old
+// activation instant carries no special case — v2 judges every merge time.
+describe("v2-only module surface (THI-4198 gated 2026-12-15)", () => {
+  it("exposes no watermark, no drill flag, no v2SinceMs option — no latent rollback-to-v1 code", () => {
+    expect(gate.RULE_V2_SINCE).toBeUndefined();
+    expect(gate.RULE_V2_SINCE_MS).toBeUndefined();
   });
 });
 
@@ -329,7 +329,7 @@ describe("desyncFinding — merged tip vs recorded PR head", () => {
   });
 });
 
-// ---------------------------------------------------------------- selection + watermark
+// ---------------------------------------------------------------- selection
 
 describe("latestDecisional — merge-time cutoff selection", () => {
   const t = (iso: string) => Date.parse(iso);
@@ -355,49 +355,43 @@ describe("latestDecisional — merge-time cutoff selection", () => {
   });
 });
 
-describe("validApprovals — watermark boundary (expand-only activation)", () => {
+describe("validApprovals — v2-only (THI-4198)", () => {
   const mergedMs = Date.parse("2026-12-01T17:36:19Z");
-  const WATERMARK = Date.parse("2026-12-02T00:00:00Z");
 
-  it("pre-watermark merges keep the v1 verdict — the repainted-commit_id incident approval still counts (the documented blind spot, unchanged until the flip)", () => {
-    const valid = validApprovals(mergedPr(), mergedMs, [incidentHumanReview, incidentBotReview], null, null);
-    expect(valid).toHaveLength(1);
-    expect(valid[0].user.login).toBe("alice");
+  it("no push evidence fails closed — v2 has no v1 fallback at any merge time", () => {
+    const valid = validApprovals(mergedPr(), mergedMs, [incidentHumanReview, incidentBotReview], null);
+    expect(valid).toHaveLength(0);
   });
 
-  it("post-watermark merges are judged by rule v2 — the incident shape refuses, fresh approvals count", () => {
+  it("the incident shape refuses, fresh approvals count — v2 at every merge time", () => {
     const checkRuns = CHECK_RUNS_TIP;
-    const refused = validApprovals(mergedPr({ merged_at: "2026-12-02T09:00:00Z" }), Date.parse("2026-12-02T09:00:00Z"), [incidentHumanReview], checkRuns, WATERMARK);
+    const refused = validApprovals(mergedPr({ merged_at: "2026-12-02T09:00:00Z" }), Date.parse("2026-12-02T09:00:00Z"), [incidentHumanReview], checkRuns);
     expect(refused).toHaveLength(0);
-    const passed = validApprovals(mergedPr({ merged_at: "2026-12-02T09:00:00Z" }), Date.parse("2026-12-02T09:00:00Z"), [freshHumanReview, freshBotReview], checkRuns, WATERMARK);
+    const passed = validApprovals(mergedPr({ merged_at: "2026-12-02T09:00:00Z" }), Date.parse("2026-12-02T09:00:00Z"), [freshHumanReview, freshBotReview], checkRuns);
     expect(passed).toHaveLength(2);
   });
 
-  it("production default (ACTIVATED, THI-3078) — a merge BEFORE the watermark keeps the v1 verdict: the incident approval still counts (no retro-flagging)", () => {
-    // Merged 2026-12-05, before RULE_V2_SINCE: v1 judged. Check runs are
-    // passed but v1 semantics never consult them — v1-unpinned-bot refsusals
-    // etc. stay exactly as they were at merge time.
+  it("a merge BEFORE the old activation instant is judged by v2 when re-evaluated — the incident shape refuses (THI-4198; accepted consequence, ADR 0007 addendum)", () => {
     const valid = validApprovals(
       mergedPr({ merged_at: "2026-12-05T00:00:00Z" }),
       Date.parse("2026-12-05T00:00:00Z"),
       [incidentHumanReview],
       CHECK_RUNS_TIP,
     );
-    expect(valid).toHaveLength(1);
-    expect(valid[0].user.login).toBe("alice");
+    expect(valid).toHaveLength(0);
   });
 
-  it("production default — a merge exactly AT the watermark is judged by v2 (inclusive >= boundary): the incident shape refuses", () => {
+  it("the old activation instant carries no special case (v2-only, THI-4198): a merge AT 2026-12-06T12:00:00Z is v2-judged — the incident shape refuses", () => {
     const refused = validApprovals(
-      mergedPr({ merged_at: RULE_V2_SINCE }),
-      RULE_V2_SINCE_MS,
+      mergedPr({ merged_at: "2026-12-06T12:00:00Z" }),
+      Date.parse("2026-12-06T12:00:00Z"),
       [incidentHumanReview],
       CHECK_RUNS_TIP,
     );
     expect(refused).toHaveLength(0);
   });
 
-  it("production default — a merge AFTER the watermark requires v2 with no injected watermark: the incident shape refuses, fresh approvals count", () => {
+  it("a merge AFTER the old activation instant requires v2 — the incident shape refuses, fresh approvals count", () => {
     const mergedAfter = Date.parse("2026-12-06T13:00:00Z");
     const refused = validApprovals(mergedPr({ merged_at: "2026-12-06T13:00:00Z" }), mergedAfter, [incidentHumanReview], CHECK_RUNS_TIP);
     expect(refused).toHaveLength(0);
@@ -450,7 +444,7 @@ describe("v2ApprovalVerdict — retired identity scoped by merge time (THI-2774 
     expect(unpinned.failures.some((f: string) => f.startsWith("S2 unpinned"))).toBe(true);
   });
 
-  it("validApprovals with the production default: a post-watermark merge does not count a retired-identity approval — it cannot ride the human path", () => {
+  it("validApprovals: a merge at any time does not count a retired-identity approval — it cannot ride the human path", () => {
     const mergedAfter = Date.parse("2026-12-06T13:10:00Z");
     const pr = mergedPr({ merged_at: "2026-12-06T13:10:00Z" });
     expect(validApprovals(pr, mergedAfter, [retiredApproval()], CHECK_RUNS_TIP)).toHaveLength(0);
@@ -460,22 +454,16 @@ describe("v2ApprovalVerdict — retired identity scoped by merge time (THI-2774 
   });
 });
 
-describe("headCoverageViolation — v2 grammar counts as coverage in the v2 window", () => {
+describe("headCoverageViolation — v2 grammar counts as coverage (v2-only, THI-4198)", () => {
   const effective = (gate as Record<string, any>).HEAD_COVERAGE_EFFECTIVE_MS;
   const merged = new Date(effective + 60 * 60_000).toISOString();
 
-  it("v1 (default): a bare 12-hex token without the `head` keyword does NOT count as coverage", () => {
+  it("a bare 12-hex token without the `head` keyword DOES count as coverage (the v2 grammar is the only grammar — no contradiction with v2ApprovalVerdict)", () => {
     const pr = mergedPr({ merged_at: merged });
     const bot = { state: "APPROVED", user: { login: "thingery-review-machine" }, submitted_at: merged, body: `ok ${TIP_12}` };
-    expect(headCoverageViolation(pr, [bot])).not.toBeNull();
-  });
-
-  it("v2 window: the same bare token DOES count as coverage (no contradiction with v2ApprovalVerdict)", () => {
-    const pr = mergedPr({ merged_at: merged });
-    const bot = { state: "APPROVED", user: { login: "thingery-review-machine" }, submitted_at: merged, body: `ok ${TIP_12}` };
-    expect(headCoverageViolation(pr, [bot], true)).toBeNull();
-    // unpinned bots still flag in the v2 window
-    expect(headCoverageViolation(pr, [{ ...bot, body: "LGTM" }], true)).not.toBeNull();
+    expect(headCoverageViolation(pr, [bot])).toBeNull();
+    // unpinned bots still flag
+    expect(headCoverageViolation(pr, [{ ...bot, body: "LGTM" }])).not.toBeNull();
   });
 });
 
@@ -524,11 +512,14 @@ describe("collectMarkers/selectNewFindings — desync family", () => {
 // ---------------------------------------------------------------- parseArgs
 
 describe("parseArgs — verify-pr mode", () => {
-  it("parses --verify-pr and --rule-v2-since (requireIso normalization applies)", () => {
-    const args = parseArgs(["--verify-pr", "485", "--rule-v2-since", "2026-12-01T00:00:00Z", "--verbose"]);
+  it("parses --verify-pr and --verbose", () => {
+    const args = parseArgs(["--verify-pr", "485", "--verbose"]);
     expect(args.verifyPr).toBe(485);
-    expect(args.ruleV2Since).toBe("2026-12-01T00:00:00.000Z");
     expect(args.verbose).toBe(true);
+  });
+
+  it("rejects --rule-v2-since (THI-4198: the drill flag is deleted — the rule cannot be weakened or shifted from the CLI)", () => {
+    expect(() => parseArgs(["--verify-pr", "485", "--rule-v2-since", "2026-12-01T00:00:00Z"])).toThrow(/unknown argument: --rule-v2-since/);
   });
 
   it("rejects a non-numeric PR number and unknown args", () => {
@@ -635,7 +626,7 @@ describe("verifyPullRequest — end-to-end over the stubbed fetch seam", () => {
     expect(all).toContain("not coverage proof");
   });
 
-  it("exit 3 under the drill watermark — the #485 incident shape refuses with S1 + observed values, fresh approval passes", async () => {
+  it("exit 3 — the #485 incident shape refuses with S1 + observed values, fresh approval passes (v2-only: same verdict a drill used to produce)", async () => {
     const crRoute = { pattern: new RegExp(`/commits/${TIP}/check-runs\\?`), body: { check_runs: CHECK_RUNS_TIP, total_count: 3 } };
     installFetch([
       { pattern: /\/pulls\/485$/, body: OPEN_PR },
@@ -644,14 +635,14 @@ describe("verifyPullRequest — end-to-end over the stubbed fetch seam", () => {
       crRoute,
     ]);
     const out = capture(["log", "error"]);
-    const code = await verifyPullRequest(485, { v2SinceMs: v2DrillSince });
+    const code = await verifyPullRequest(485);
     expect(code).toBe(3);
     const all = out.join("\n");
     expect(all).toContain("S1 stale");
     expect(all).toContain("2026-12-01T15:16:20Z");
     expect(all).toContain("2026-12-01T16:34:40Z");
 
-    // Same PR, fresh post-push approval: the drill proves PASS too.
+    // Same PR, fresh post-push approval: proves PASS too.
     installFetch([
       { pattern: /\/pulls\/485$/, body: OPEN_PR },
       { pattern: /\/branches\//, body: { commit: { sha: TIP } } },
@@ -659,7 +650,7 @@ describe("verifyPullRequest — end-to-end over the stubbed fetch seam", () => {
       crRoute,
     ]);
     const logs = capture(["log"]);
-    const code2 = await verifyPullRequest(485, { v2SinceMs: v2DrillSince });
+    const code2 = await verifyPullRequest(485);
     expect(code2).toBe(0);
     expect(logs.join("\n")).toContain("rule v2");
   });
@@ -685,23 +676,19 @@ describe("verifyPullRequest — end-to-end over the stubbed fetch seam", () => {
     expect(all).not.toContain(`commit_id ${TIP_12} != head ${TIP_12}`);
   });
 
-  it("exit 3 on the rollback-only v1 branch (explicit null watermark) — the repainted-bot refusal keeps the v1 message discipline: body-pin miss, never an equal-values comparison", async () => {
-    // Post-THI-3078 the v1 verdict path is reachable only via an explicit
-    // null/drill watermark (gated rollback re-nulls RULE_V2_SINCE). The v1
-    // message precision stays protected for that path.
+  it("exit 3 — no push evidence on the tip fails closed with S1 unverifiable (THI-4198: the v1 fallback branch is gone; there is no watermark to re-null)", async () => {
     const repaintedBotReview = { ...incidentBotReview, submitted_at: "2026-12-02T02:17:59Z" };
     installFetch([
       { pattern: /\/pulls\/485$/, body: OPEN_PR },
       { pattern: /\/branches\//, body: { commit: { sha: TIP } } },
       { pattern: /\/pulls\/485\/reviews\?/, body: [repaintedBotReview] },
+      { pattern: new RegExp(`/commits/${TIP}/check-runs\\?`), body: { check_runs: [], total_count: 0 } },
     ]);
     const out = capture(["log", "error"]);
-    const code = await verifyPullRequest(485, { v2SinceMs: null });
+    const code = await verifyPullRequest(485);
     expect(code).toBe(3);
     const all = out.join("\n");
-    expect(all).toContain("v1 bot attachment rule not met: review body does not pin head");
-    expect(all).toContain("GitHub re-anchors it on head movement");
-    expect(all).toContain("observed commit_id");
+    expect(all).toContain("S1 unverifiable");
     expect(all).not.toContain(`commit_id ${TIP_12} != head ${TIP_12}`);
   });
 
@@ -720,21 +707,23 @@ describe("verifyPullRequest — end-to-end over the stubbed fetch seam", () => {
     expect(all).toContain(`attachment: review neither body-pins head ${TIP_12} nor carries commit_id == head (commit_id ${OLD_SHA.slice(0, 12)})`);
   });
 
-  it("exit 3 on the rollback-only v1 branch (explicit null watermark) — legacy human approval keeps the commit_id/head message", async () => {
+  it("exit 3 — no push evidence on the tip: a human approval with foreign commit_id and no pin refuses with S1 unverifiable before attachment is even judged", async () => {
     const legacyHuman = { ...freshHumanReview, commit_id: OLD_SHA, body: "LGTM" };
     installFetch([
       { pattern: /\/pulls\/485$/, body: OPEN_PR },
       { pattern: /\/branches\//, body: { commit: { sha: TIP } } },
       { pattern: /\/pulls\/485\/reviews\?/, body: [legacyHuman] },
+      { pattern: new RegExp(`/commits/${TIP}/check-runs\\?`), body: { check_runs: [], total_count: 0 } },
     ]);
     const out = capture(["log", "error"]);
-    const code = await verifyPullRequest(485, { v2SinceMs: null });
+    const code = await verifyPullRequest(485);
     expect(code).toBe(3);
     const all = out.join("\n");
-    expect(all).toContain(`commit_id ${OLD_SHA.slice(0, 12)} != head ${TIP_12} and no body pin`);
+    expect(all).toContain("S1 unverifiable");
+    expect(all).not.toContain("!= head");
   });
 
-  it("exit 3 under the drill watermark — S2: a fresh unpinned bot approval refuses even with repainted commit_id", async () => {
+  it("exit 3 — S2: a fresh unpinned bot approval refuses even with repainted commit_id", async () => {
     const freshButUnpinnedBot = { ...incidentBotReview, submitted_at: "2026-12-01T16:50:00Z", body: "LGTM" };
     installFetch([
       { pattern: /\/pulls\/485$/, body: OPEN_PR },
@@ -743,7 +732,7 @@ describe("verifyPullRequest — end-to-end over the stubbed fetch seam", () => {
       { pattern: new RegExp(`/commits/${TIP}/check-runs\\?`), body: { check_runs: CHECK_RUNS_TIP, total_count: 3 } },
     ]);
     const out = capture(["log", "error"]);
-    const code = await verifyPullRequest(485, { v2SinceMs: v2DrillSince });
+    const code = await verifyPullRequest(485);
     expect(code).toBe(3);
     expect(out.join("\n")).toContain("S2 unpinned");
   });

@@ -5,6 +5,27 @@ Status: DECIDED (Architect, 2026-11-30) — pending Security review + CEO sign-o
 
 ---
 
+## 0. Sequencing note — feed-account identity rename (2026-12-15)
+
+The company's first-party feed account was provisioned before this spec in
+fixture identity space (an `ops+…@thingery.test` rule-1 form, carried as a
+standing exemption). It has since been migrated to the standing first-party
+convention (`firstparty-<purpose>@thingery.dev` — see the ops smoke policy,
+"Two identity spaces"). Neither the audit predicate nor this spec's
+auto-flag predicate matches `@thingery.dev`, so:
+
+- **Implement this spec after that rename** (already landed): the INSERT
+  trigger and backfill then never flag the feed account, and no un-flag
+  step is ever needed for it.
+- **If any part of this spec ever lands before such a rename**, the
+  migration MUST add a `true → false` un-flag step for the feed account
+  (§3.3 transition table): the BEFORE-INSERT-only trigger does not clear
+  the flag when the account is later renamed out of fixture space, so a
+  flagged row would stay excluded from public surfaces and organic metrics
+  indefinitely.
+
+---
+
 ## 1. Problem
 
 Synthetic ops sellers keep leaking into the **public** feed: 7 active fixture items are browsable on thingery.dev / MCP `search_items` right now, and 28 synthetic sellers + 15 items appeared in the 4 days after the metrics-side strip (deployed Nov 25 22:31 UTC), which excluded synthetic rows from **metrics reads only**; the public feed has no exclusion. Same-run cleanup discipline (ops-smoke-policy rule 2) is demonstrably not holding — the logged rule-2 deviation recurred across multiple operators, including identities that violated rule 1 (`@euploading.com`, outside the canonical predicate).

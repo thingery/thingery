@@ -67,11 +67,25 @@ export function issuerFromRequest(req: Request): string {
   return `${req.protocol}://${req.get("host") ?? "localhost"}`;
 }
 
-function protectedResourceDoc(issuer: string) {
-  return { resource: `${issuer}/mcp`, authorization_servers: [issuer] };
+// THI-4227: exported for tests/discoverability-drift.test.ts, which pins the
+// served discovery contract (any field/route drift fails CI instead of
+// silently breaking client discovery).
+export function protectedResourceDoc(issuer: string) {
+  return {
+    resource: `${issuer}/mcp`,
+    authorization_servers: [issuer],
+    // RFC 9728 §2 advisory fields (THI-4227): scope matches the AS doc's
+    // scopes_supported and the scope actually issued at /oauth/token;
+    // tokens are accepted only from the Authorization header.
+    scopes_supported: ["mcp"],
+    bearer_methods_supported: ["header"],
+    // RFC 9728 §2 resource_documentation (THI-4227 PR 3): human-readable
+    // connect-by-URL page shipped as the static public/connect.html.
+    resource_documentation: `${issuer}/connect.html`,
+  };
 }
 
-function authorizationServerDoc(issuer: string) {
+export function authorizationServerDoc(issuer: string) {
   return {
     issuer,
     authorization_endpoint: `${issuer}/oauth/authorize`,

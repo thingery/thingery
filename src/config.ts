@@ -788,5 +788,90 @@ export function logConfigBootReport(cfg: OrderFlowConfig = orderFlowConfig()): O
   console.log(
     `[config] OpenAI apps challenge: ${process.env.OPENAI_APPS_CHALLENGE_TOKEN ? "token set (200)" : "unset (503)"}`,
   );
+  const reputation = reputationConfig();
+  if (reputation.invalidDisplayValue !== undefined) {
+    console.error(
+      `[config] reputation: REPUTATION_DISPLAY=${JSON.stringify(reputation.invalidDisplayValue)} is invalid ` +
+        "(expected on|off) — display stays OFF (fail closed).",
+    );
+  }
+  if (reputation.unknownPlatformTokens.length > 0) {
+    console.error(
+      `[config] reputation: dropped unknown REPUTATION_PLATFORMS token(s) ` +
+        `${reputation.unknownPlatformTokens.map((t) => JSON.stringify(t)).join(", ")} — ` +
+        "a platform stays dark until its spec amendment names it (D5).",
+    );
+  }
+  if (!reputation.displayEnabled) {
+    console.log(
+      `[config] reputation: display off (REPUTATION_DISPLAY unset or off) — badges, external_reputation ` +
+        "and tier import contribution disabled; capture/decay unaffected",
+    );
+  } else {
+    console.log(
+      `[config] reputation: display on, tier-eligible platforms: ` +
+        (reputation.allowedPlatforms.length > 0
+          ? reputation.allowedPlatforms.join(", ")
+          : "(none — REPUTATION_PLATFORMS empty, nothing displays until a platform is named)"),
+    );
+  }
   return cfg;
+}
+
+/* External seller reputation kill switch / allowlist (S1 spec THI-857 rev 2 §4.10 +
+ *  S3 delta THI-4064 §4.4/Δ4; THI-859 PR 3). Fail-closed like orderFlowConfig():
+ *  - REPUTATION_DISPLAY: "on" | "off", default OFF. Absent/invalid ⇒ off plus a loud
+ *    boot log (see logConfigBootReport).
+ *  - REPUTATION_PLATFORMS: comma allowlist, default EMPTY ⇒ nothing is displayed or
+ *    tier-eligible until a platform is named. Only registry values parse; anything else
+ *    is dropped loudly — a new platform is dark by construction until its spec amendment
+ *    lands (D5-consistent: this registry grows only via reviewed amendments; "ebay" is
+ *    recognized as of the S3 delta, which *is* the D5 amendment for eBay).
+ *  Semantics (R3): the switch gates tier computation, not just display — pausing degrades
+ *  the tier to computed-without-imports so trust_tier never leaks import status. Pause
+ *  deletes nothing and stops no capture/decay; it is also the universal rollback lever. */
+
+export type ReputationPlatform = "vinted" | "ebay";
+
+export interface ReputationConfig {
+  /** Master kill switch: badges, external_reputation[] emission and tier import contribution. */
+  displayEnabled: boolean;
+  /** Registry-valid allowlist entries, de-duplicated, source order preserved. */
+  allowedPlatforms: ReputationPlatform[];
+  /** Set when REPUTATION_DISPLAY was present but invalid — loud boot log, display stays off. */
+  invalidDisplayValue: string | undefined;
+  /** Registry-unknown tokens dropped from REPUTATION_PLATFORMS — loud boot log, dark by construction. */
+  unknownPlatformTokens: string[];
+}
+
+// D5: a platform is only ever added here by a reviewed spec amendment (S1 rev 2 added
+// "vinted"; the S3 delta Δ4 added "ebay"). Never add a key without its amendment.
+const REPUTATION_PLATFORM_REGISTRY: Record<string, ReputationPlatform> = {
+  vinted: "vinted",
+  ebay: "ebay",
+};
+
+export function reputationConfig(env: NodeJS.ProcessEnv = process.env): ReputationConfig {
+  // Empty/whitespace values count as unset (repo F1 convention, envValue()).
+  const rawDisplay = env.REPUTATION_DISPLAY?.trim();
+  const display = rawDisplay ? rawDisplay.toLowerCase() : undefined;
+  const displayEnabled = display === "on";
+  // Present-but-not-on|off is the invalid case; absent and explicit "off" are quiet defaults.
+  const invalidDisplayValue =
+    display !== undefined && display !== "on" && display !== "off" ? rawDisplay : undefined;
+
+  const allowedPlatforms: ReputationPlatform[] = [];
+  const unknownPlatformTokens: string[] = [];
+  for (const token of (env.REPUTATION_PLATFORMS ?? "").split(",")) {
+    const name = token.trim().toLowerCase();
+    if (name.length === 0) continue; // empty segments are tolerated, not flagged
+    const platform = REPUTATION_PLATFORM_REGISTRY[name];
+    if (platform === undefined) {
+      unknownPlatformTokens.push(name);
+    } else if (!allowedPlatforms.includes(platform)) {
+      allowedPlatforms.push(platform); // de-dupe, preserve source order
+    }
+  }
+
+  return { displayEnabled, allowedPlatforms, invalidDisplayValue, unknownPlatformTokens };
 }

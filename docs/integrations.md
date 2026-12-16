@@ -8,5 +8,6 @@ This guide moved to the docs site:
 - **Authenticate** (OAuth, API keys, headless signup): https://docs.thingery.dev/authentication
 - **First workflow** (buying and selling): https://docs.thingery.dev/guides/buying and https://docs.thingery.dev/guides/selling
 - **Troubleshooting**: https://docs.thingery.dev/reference/troubleshooting
+- **ChatGPT GPT Actions** (OpenAPI 3.1 bridge at `/openapi/mcp.json`, for GPTs and any OpenAPI client): https://docs.thingery.dev/reference/openapi-bridge
 
 Its source is in [`docs-site/`](../docs-site/).

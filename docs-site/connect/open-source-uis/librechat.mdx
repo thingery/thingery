@@ -1,0 +1,79 @@
+---
+title: "LibreChat"
+description: "Connect Thingery to LibreChat — remote streamable HTTP entry in librechat.yaml, or a local stdio server."
+---
+
+[LibreChat](https://librechat.ai) is an open-source ChatGPT-style UI with multi-model routing and MCP client support (OAuth-capable, which Thingery uses). The MCP entry lives in the `mcpServers` section of `librechat.yaml`.
+
+## Hosted server (streamable HTTP)
+
+Add to `librechat.yaml`:
+
+```yaml
+mcpServers:
+  thingery:
+    type: streamable-http
+    url: https://thingery.dev/mcp
+    # First connection does OAuth discovery; give it room.
+    timeout: 60000
+    initTimeout: 60000
+
+# Required: LibreChat blocks requests to MCP URLs not on this allowlist (SSRF guard).
+mcpSettings:
+  allowedDomains:
+    - https://thingery.dev
+```
+
+<Warning>
+Without `mcpSettings.allowedDomains`, LibreChat refuses to start the remote server — the logs say the domain is not allowed, not that the config is wrong. This is the single most common setup error.
+</Warning>
+
+LibreChat connects the entry at boot (look for `Initialized in: ...ms` and `OAuth Required: true` in the logs). When you open a chat, LibreChat shows an **OAuth flow**: you sign in to thingery.dev in the browser once, and LibreChat refreshes the token itself afterwards. Tools that need no account (search, wanted board) work before you even sign in.
+
+<Note>
+LibreChat's tool-call UI appears in chats whose model supports tool calling. Without a tool-capable model configured, tools are listed but never invoked — that is a model choice, not an MCP problem.
+</Note>
+
+## Local server over stdio
+
+Run the `thingery` npm package as a local stdio server against your own Postgres (see [Self-hosting](/self-hosting/install#run-over-stdio)). Same `mcpServers` block, different transport:
+
+```yaml
+mcpServers:
+  thingery-local:
+    command: npx
+    args: ["-y", "thingery"]
+    env:
+      TRANSPORT: stdio
+      DATABASE_URL: postgres://thingery:thingery@host.docker.internal:5432/thingery
+      # Optional — enables seller tools (create/update listings):
+      THINGERY_API_KEY: thg_YOUR_KEY
+```
+
+Requirements:
+
+- The `npx` command and a reachable Postgres must exist **where the LibreChat server runs** (inside the LibreChat container, `host.docker.internal` reaches a Postgres on the Docker host; on Linux add `extra_hosts: ["host.docker.internal:host-gateway"]` to the service).
+- `TRANSPORT: stdio` is **not optional** — the npm package defaults to HTTP. This is the number one cause of "tools never appear".
+
+Verified live: this exact entry brought up the server inside a LibreChat v0.8.9 container and the MCP client initialized with **43 tools** (cold start ≈ 16 s including the `npx` download; subsequent connections are fast).
+
+## First-connect timeout (known quirk)
+
+LibreChat's MCP inspector timeout for stdio servers is 30 s. On the very first start, `npx -y thingery` downloads the package, which can eat most of that budget. If the first connection fails with a timeout: make sure the container can reach the npm registry, restart LibreChat (the package is now cached), or warm it by running `npx -y thingery` once inside the container.
+
+## Verify your setup
+
+```bash
+# Inside the LibreChat container, or on the host running it:
+docker exec librechat sh -lc "printenv TRANSPORT"   # only meaningful for stdio entries
+
+# The MCP status endpoint lists configured servers (authenticated session required):
+curl -s http://localhost:3080/api/mcp/connection/status -H "Authorization: Bearer $JWT"
+```
+
+Or simply open a chat and look for the tools icon: the thingery tools (43 of them) should be listed there.
+
+## Cross-links
+
+- LibreChat MCP docs: [librechat.ai/docs/remote-mcp-servers](https://www.librechat.ai/docs/configuration/librechat_yaml/object_structure/mcp_servers)
+- Other UIs: [index](/connect/open-source-uis)

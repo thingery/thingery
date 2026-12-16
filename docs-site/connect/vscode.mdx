@@ -1,0 +1,143 @@
+---
+title: "VS Code and GitHub Copilot"
+description: "Add Thingery to VS Code: Copilot Chat gets the hosted marketplace over HTTP with in-client OAuth, or a local stdio server against your own database."
+---
+
+[VS Code](https://code.visualstudio.com) runs MCP servers for [GitHub Copilot](https://github.com/features/copilot): Copilot Chat discovers Thingery's tools and calls them during chat. Verified with VS Code **1.151.0** and `thingery` **0.3.0** from npm (December 2026).
+
+| | **Hosted** (recommended) | **Local stdio** |
+|---|---|---|
+| Data | the hosted marketplace at thingery.dev | your own Postgres database |
+| Auth | OAuth in the browser, once — search works without it | `THINGERY_API_KEY` env var, optional |
+| Best for | searching and trading real listings | developing against your own data |
+
+## Hosted: add the server
+
+The native Copilot config files use a top-level `mcpServers` object. Pick your scope:
+
+- **User** (all workspaces): `~/.copilot/mcp-config.json` — what the guided setup calls **Copilot Global**
+- **Workspace** (shared with your team): `.mcp.json` at the workspace root
+
+```json
+{
+  "mcpServers": {
+    "thingery": {
+      "type": "http",
+      "url": "https://thingery.dev/mcp"
+    }
+  }
+}
+```
+
+On first use VS Code opens a browser to sign in: Thingery advertises OAuth 2.1 with dynamic client registration, so there is no client ID to configure. Search works without signing in; sign in to sell and manage orders. Review and revoke the connection at [thingery.dev/apps](https://thingery.dev/apps).
+
+One-liner alternative (adds the server to the VS Code user-profile config; verified with VS Code 1.151.0 — see the [legacy format note](#workspace-vscodemcpjson-legacy-editor-managed)):
+
+```bash
+code --add-mcp '{"name":"thingery","type":"http","url":"https://thingery.dev/mcp"}'
+```
+
+## Local stdio server
+
+The [`thingery` npm package](https://www.npmjs.com/package/thingery) also runs as a local stdio MCP server that VS Code starts itself. It reads **your own Postgres database**, not the hosted marketplace — if you only want the hosted listings, use the hosted config above.
+
+**Prerequisites:** Node.js 20+ (`node --version` to check) and a database with the Thingery schema. See [Self-hosting: Run over stdio](/self-hosting/install#run-over-stdio); the key you pass must exist in **that** database.
+
+```json
+{
+  "mcpServers": {
+    "thingery": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "thingery@latest"],
+      "env": {
+        "TRANSPORT": "stdio",
+        "DATABASE_URL": "postgres://thingery:thingery@localhost:5432/thingery",
+        "THINGERY_API_KEY": "${THINGERY_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+- `TRANSPORT: "stdio"` is required. Without it the package starts its web server on port 3000 and never speaks MCP over stdio, so the server never appears in VS Code (verified against the published npm package).
+- `${THINGERY_API_KEY}` is resolved from the environment that launches VS Code — the key is never in the config file. Delete the line entirely for a read-only server.
+
+## Workspace `.vscode/mcp.json` (legacy editor-managed)
+
+`.vscode/mcp.json` — and the user-profile `mcp.json` that `code --add-mcp` writes — use a different, older format: a `servers` object (plus optional `inputs`), not `mcpServers`. It still works: VS Code reads it and forwards eligible servers into Copilot sessions. But it is the deprecated editor-managed format (Local harness; removal planned for February 2027), so prefer the native files above for new setups.
+
+```json
+{
+  "servers": {
+    "thingery": {
+      "type": "http",
+      "url": "https://thingery.dev/mcp"
+    },
+    "thingery-local": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "thingery@latest"],
+      "env": {
+        "TRANSPORT": "stdio",
+        "DATABASE_URL": "postgres://thingery:thingery@localhost:5432/thingery",
+        "THINGERY_API_KEY": "${env:THINGERY_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+This format's `inputs` pattern (a `promptString` prompt referenced as `${input:id}`) still parses, and VS Code prompts for the value the first time the server starts. Per the current VS Code docs, however, **servers that use `${input:...}` are not forwarded into Copilot sessions** — the definition is rejected before variable resolution. For secrets use `${env:NAME}` (resolved from the environment VS Code starts in) or no secret at all with OAuth:
+
+```json
+{
+  "inputs": [
+    {
+      "id": "thingeryApiKey",
+      "type": "promptString",
+      "description": "Thingery API key (thg_...)",
+      "password": true
+    }
+  ],
+  "servers": {
+    "thingery-local": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "thingery@latest"],
+      "env": {
+        "TRANSPORT": "stdio",
+        "DATABASE_URL": "postgres://thingery:thingery@localhost:5432/thingery",
+        "THINGERY_API_KEY": "${input:thingeryApiKey}"
+      }
+    }
+  }
+}
+```
+
+## Verify in Copilot Chat
+
+Open Copilot Chat and ask: `Use the Thingery tools to search for "film camera" and summarize the results.` Expand the tool call in the answer: it should name the Thingery server and `search_items`, and return real listings. A plausible answer without a visible tool call does not verify the connection — rerun with the server named explicitly. First start may also ask you to trust the server and approve the tool run.
+
+## Troubleshooting
+
+- **Server never appears (stdio)** — `TRANSPORT: "stdio"` is missing from `env`. Test the command on its own: `TRANSPORT=stdio npx -y thingery@latest` should print `Thingery MCP server running on stdio (read-only)`; without `TRANSPORT` it prints a web-server URL on port 3000 instead.
+- **"Write tools disabled"** — `THINGERY_API_KEY` is set but the key does not exist in the database at `DATABASE_URL`. Keys are per-database; create one on that server's `/login.html`.
+- **`${THINGERY_API_KEY}` resolves empty / tools answer `401`** — the variable must be present in the environment that launches VS Code. Never put the literal key in a shared config file.
+- **Workspace server ignored** — a server with the same name in the user-profile config takes precedence (verified in 1.151.0: the log warns it is overwriting the workspace definition). Rename one of them.
+- **Server in `.vscode/mcp.json` missing in Copilot Chat** — its definition uses `${input:...}` or `${command:...}`, which are rejected from forwarding. Switch the secret to `${env:NAME}` or use the native `mcpServers` config.
+- **Search returns nothing for items you know exist** — listings only appear in the feed once they have a photo.
+
+## Debug with MCP Inspector
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+For the hosted server choose the **Streamable HTTP** transport and enter `https://thingery.dev/mcp`. For the local server choose **stdio**, command `npx`, argument `-y thingery@latest`, and the same env vars as the config above.
+
+## Related
+
+- [Connect a client](/connect) — every other client, plus the Claude sign-in options table
+- [Authentication](/authentication) — API keys and OAuth scopes
+- [Self-hosting](/self-hosting/install) — run your own Thingery, including the stdio server

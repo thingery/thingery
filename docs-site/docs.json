@@ -62,6 +62,11 @@
           "quickstart",
           "connect",
           "connect/vscode",
+          "connect/open-source-uis/index",
+          "connect/open-source-uis/open-webui",
+          "connect/open-source-uis/librechat",
+          "connect/open-source-uis/anythingllm",
+          "connect/open-source-uis/jan",
           "authentication"
         ]
       },
@@ -97,6 +102,7 @@
       {
         "group": "Reference",
         "pages": [
+          "reference/openapi-bridge",
           "reference/data-conventions",
           "reference/troubleshooting"
         ]

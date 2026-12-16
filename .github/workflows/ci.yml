@@ -198,3 +198,14 @@ jobs:
         run: npm run build:mcpb
       - name: Unpack artifact and secret-scan its contents
         run: bash scripts/check-mcpb-secrets.sh build/mcpb/thingery-*.mcpb
+      # Release-asset provenance (THI-4229, Security residual note): the artifact
+      # CI built, validated, and scanned IS the artifact shipped on the GitHub
+      # release — no local rebuilds. Upload runs after the scan on the same path;
+      # if-no-files-found: error keeps the gate fail-closed.
+      - name: Upload scanned bundle (release provenance)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcpb-bundle
+          path: build/mcpb/thingery-*.mcpb
+          if-no-files-found: error
+          retention-days: 30

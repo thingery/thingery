@@ -5,11 +5,15 @@
 // (repro on the exact repo public/ tree: /robots.txt → 200,
 // /.well-known/agents.json → 404). The mount now pins dotfiles: "allow",
 // which is safe on this surface: public/ is repo-committed and its only
-// dotfile content is .well-known/agents.json — the inventory pin below fails
+// dotfile content is .well-known/ — the inventory pin below fails
 // CI if any future dotfile lands in public/ while "allow" is in effect.
+// THI-4227: /.well-known/agents.json itself moved to the flag-selected route
+// in src/agents-json.ts (registered before this mount); the variant files
+// agents.json.express/.balance remain plain statics here, pinned
+// byte-identical in tests/agents-json-serving.test.ts.
 // Three layers, mirroring tests/draft-listing-body-cap.test.ts:
-//   1. behavior — the static mount serves the agent manifest byte-identical
-//      to the repo file (served-vs-repo parity, the THI-842 drift posture);
+//   1. behavior — the static mount still serves the plain statics and never
+//      invents dotfile content;
 //   2. inventory — public/ carries no other dotfiles;
 //   3. wiring pin — src/index.ts keeps the explicit dotfiles: "allow"
 //      (a revert to default options fails CI; THI-1197 pattern).
@@ -41,26 +45,19 @@ async function withServer(fn: (base: string) => Promise<void>): Promise<void> {
   }
 }
 
-describe("well-known agents.json serving (THI-3419, GH #588)", () => {
-  it("serves /.well-known/agents.json byte-identical to the repo file", async () => {
-    await withServer(async (base) => {
-      const repo = readFileSync(new URL("../public/.well-known/agents.json", import.meta.url), "utf8");
-      const res = await fetch(`${base}/.well-known/agents.json`);
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toContain("application/json");
-      expect(await res.text()).toBe(repo);
-    });
-  });
-
-  it("does not change non-dotfile serving and never lists dot-directories", async () => {
+describe("well-known statics serving (THI-3419, GH #588; THI-4227 route split)", () => {
+  it("serves the plain statics and never lists dot-directories", async () => {
     await withServer(async (base) => {
       // robots.txt stands in for the plain statics (THI-2384 SB-10: /llms.txt
-      // moved to the flag-selected route in src/llms-txt.ts, registered before
-      // this mount; the variant files llms.txt.express/.balance remain plain
-      // statics here, pinned byte-identical in tests/llms-txt-serving.test.ts).
+      // moved to the flag-selected route in src/llms-txt.ts; THI-4227:
+      // /.well-known/agents.json likewise to src/agents-json.ts — both
+      // registered before this mount; the variant files remain plain
+      // statics here, pinned byte-identical in the serving tests).
       expect((await fetch(`${base}/robots.txt`)).status).toBe(200);
       expect((await fetch(`${base}/llms.txt.express`)).status).toBe(200);
       expect((await fetch(`${base}/llms.txt.balance`)).status).toBe(200);
+      expect((await fetch(`${base}/.well-known/agents.json.express`)).status).toBe(200);
+      expect((await fetch(`${base}/.well-known/agents.json.balance`)).status).toBe(200);
       // "allow" serves what exists in public/ — it invents nothing.
       expect((await fetch(`${base}/.secret`)).status).toBe(404);
       // Directory requests stay unlistable (serve-static has no index here).
@@ -70,7 +67,7 @@ describe("well-known agents.json serving (THI-3419, GH #588)", () => {
 });
 
 describe("public/ dotfile inventory (dotfiles:\"allow\" blast radius)", () => {
-  it("public/ carries exactly one dotfile: .well-known/agents.json", () => {
+  it("public/ carries exactly the .well-known variant files", () => {
     const dotfiles: string[] = [];
     const walk = (dir: string, prefix: string): void => {
       for (const entry of readdirSync(dir)) {
@@ -83,7 +80,7 @@ describe("public/ dotfile inventory (dotfiles:\"allow\" blast radius)", () => {
       }
     };
     walk(publicDir, "");
-    expect(dotfiles).toEqual([".well-known/agents.json"]);
+    expect(dotfiles).toEqual([".well-known/agents.json.balance", ".well-known/agents.json.express"]);
   });
 });
 

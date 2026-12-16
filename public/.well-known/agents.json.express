@@ -215,6 +215,7 @@
     "anonymous_per_minute": 30
   },
   "docs": {
+    "connect": "https://thingery.dev/connect.html",
     "llms_txt": "https://thingery.dev/llms.txt",
     "github": "https://github.com/thingery/thingery"
   }

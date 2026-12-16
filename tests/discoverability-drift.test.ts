@@ -320,6 +320,32 @@ for (const { label, doc, required, mode } of AGENT_VARIANTS) {
   });
 }
 
+// THI-4227 PR 3: the connect-by-URL page (public/connect.html) is the
+// resource_documentation target of the protected-resource doc and is
+// cross-linked from every hand-maintained discoverability surface. Pin the
+// links so a variant edit cannot silently drop the zero-install path.
+describe("connect.html cross-links (THI-4227 PR 3) on every discoverability surface", () => {
+  const connectPage = readFileSync(new URL("../public/connect.html", import.meta.url), "utf8");
+
+  it("the connect page exists and advertises the MCP URL", () => {
+    expect(connectPage).toContain("https://thingery.dev/mcp");
+    expect(connectPage).toContain("Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods.");
+  });
+
+  it("both llms.txt variants link the connect page", () => {
+    for (const [label, txt] of [["express", llmsExpress], ["balance", llmsBalance]] as const) {
+      expect(txt, `llms.txt.${label} lost the connect.html link`).toContain("connect.html");
+    }
+  });
+
+  it("both agents.json variants expose docs.connect", () => {
+    for (const [label, doc] of [["express", agentsJsonExpress], ["balance", agentsJsonBalance]] as const) {
+      const docs = (doc as unknown as { docs?: Record<string, string> }).docs ?? {};
+      expect(docs.connect, `agents.json.${label} lost docs.connect`).toBe("https://thingery.dev/connect.html");
+    }
+  });
+});
+
 // THI-4227: the two OAuth discovery documents are generated in src/oauth.ts
 // (not hand-maintained), but nothing pinned their SHAPE — a renamed field or
 // dropped endpoint would silently break client discovery the same way an
@@ -335,6 +361,8 @@ describe("OAuth discovery metadata documents (src/oauth.ts, THI-4227) vs the ser
     expect(doc.resource).toBe(`${ISSUER}/mcp`);
     expect(doc.authorization_servers).toEqual([ISSUER]);
     expect(doc.bearer_methods_supported).toEqual(["header"]);
+    // THI-4227 PR 3: human-readable connect-by-URL page (public/connect.html).
+    expect(doc.resource_documentation).toBe(`${ISSUER}/connect.html`);
     // scopes_supported must stay inside the AS doc's scopes_supported and
     // match the scope actually issued at /oauth/token.
     const asDoc = authorizationServerDoc(ISSUER) as { scopes_supported: string[] };

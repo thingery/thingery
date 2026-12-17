@@ -594,3 +594,30 @@ schema rollback exists or is needed.
    `src/sendcloud.ts` goes dormant (env vars removed from `.env.example`); tests: nine
    fixtures at the adapter seam + state-machine/cap/cache/F2/serialization suites driven
    through the provider seam.
+
+## Amendment (rev 3): label refund transport (label-void spec D1)
+
+`ShippingProvider` gains the static capability flag `supportsLabelRefund` and
+`refundLabel(transactionId)` → `LabelRefund | null` (additive — no existing
+method or field changes meaning; API-evolution lens).
+
+- **Shippo** implements it over `POST /refunds { transaction, async: false }`
+  and the sweep-facing `GET /refunds/{id}` (src/shippo.ts): normalized status
+  `queued|pending|accepted|rejected|unknown`; ANY unrecognized or missing
+  status maps to the distinct `unknown` and is never auto-advanced to a
+  terminal (explicit state machine lens — only fresh provider evidence moves
+  it). Unused labels only; a scanned label comes back REJECTED.
+- **EasyPost** declares `supportsLabelRefund = false` and `refundLabel`
+  rejects with `UnsupportedOperation` — refunds stay ops-manual in v1
+  (label-void spec §Out of scope). Callers check the capability flag BEFORE
+  any provider call and report `provider_unsupported`.
+- **Transport-only**: no idempotency, no claim logic, no DB locks in this
+  layer — the caller owns claim-before-POST (label-void spec D3b). Every
+  refund call is bounded by `LABEL_REFUND_TIMEOUT_MS` (default 30 000).
+- The registry's bounded-error wrapper (`withBoundedProviderErrors`) bounds
+  `refund_label` like every other provider call; `UnsupportedOperation` passes
+  through untouched (typed contract). Degraded contract unchanged: null iff the
+  provider key is unset.
+
+Implementation: label-void spec §10 PR1 (transport + adapter + units; no
+protected files).

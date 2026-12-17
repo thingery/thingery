@@ -61,6 +61,8 @@
           "index",
           "quickstart",
           "connect",
+          "connect/claude-desktop",
+          "connect/vscode",
           "connect/open-source-uis/index",
           "connect/open-source-uis/open-webui",
           "connect/open-source-uis/librechat",

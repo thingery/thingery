@@ -217,6 +217,7 @@
   "docs": {
     "connect": "https://thingery.dev/connect.html",
     "llms_txt": "https://thingery.dev/llms.txt",
+    "claude_desktop": "https://docs.thingery.dev/connect/claude-desktop",
     "vscode": "https://docs.thingery.dev/connect/vscode",
     "github": "https://github.com/thingery/thingery"
   }

@@ -1,0 +1,85 @@
+# THI-4401: keep the org's ghcr mirrors of the two Docker Hub images this
+# repo's CI depends on. Docker Hub rate-limits GitHub-hosted runner egress
+# IPs per-IP across ALL tenants; a single bad-login lockout anywhere in the
+# pool made `verify` and `Docker build` red fleet-wide (2026-12-16).
+#
+# Trust chain: images are copied VERBATIM from the official upstream repos
+# (library/node, pgvector/pgvector) — never rebuilt, never modified. The
+# upstream digest of every sync is recorded in the job summary so a mirror
+# tag can always be traced back to the exact upstream image.
+#
+# Push uses the ephemeral workflow token (no stored secret — same pattern as
+# deploy.yml's ghcr login, THI-3068). The packages must stay PUBLIC: the
+# `verify` job's service containers initialize before any step can
+# authenticate, so pulls must work anonymously.
+name: mirror-sync
+
+on:
+  schedule:
+    # Daily at 04:17 UTC — off the hour to avoid scheduled-run congestion.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  # Bootstrap path (THI-4401): adding the `mirror-bootstrap` label to a PR
+  # runs a publish from the PR head so the mirrors exist before the mirrored
+  # ci.yml/Dockerfile land on main. Same-repo heads only; forks never push.
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: mirror-sync
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    if: |
+      github.event_name != 'pull_request' ||
+      (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'mirror-bootstrap')
+      )
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: node:22-alpine
+            target: ghcr.io/thingery/node:22-alpine
+          - source: pgvector/pgvector:pg16
+            target: ghcr.io/thingery/pgvector:pg16
+    steps:
+      - name: Pull upstream image (retries — Docker Hub 429s are per-IP, retries land on other egress IPs)
+        env:
+          SOURCE: ${{ matrix.source }}
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do
+            if docker pull "$SOURCE"; then
+              exit 0
+            fi
+            echo "::warning::upstream pull attempt $i failed (likely Docker Hub shared-IP limit); backing off"
+            sleep $((i * 20))
+          done
+          echo "::error::upstream pull failed after 8 attempts"
+          exit 1
+
+      - name: Record upstream digest and retag for ghcr
+        env:
+          SOURCE: ${{ matrix.source }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          DIGEST=$(docker image inspect "$SOURCE" --format '{{index .RepoDigests 0}}')
+          echo "mirror $TARGET <- upstream $SOURCE @ $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          docker tag "$SOURCE" "$TARGET"
+
+      - name: Push to ghcr (ephemeral workflow token — no stored secret)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_USER: ${{ github.actor }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_USER" --password-stdin
+          docker push "$TARGET"
+          docker logout ghcr.io

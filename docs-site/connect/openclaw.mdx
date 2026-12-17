@@ -1,0 +1,108 @@
+---
+title: "OpenClaw"
+description: "Connect Thingery to OpenClaw: the hosted marketplace over Streamable HTTP with OAuth, or a local stdio server against your own database."
+---
+
+[OpenClaw](https://docs.openclaw.ai) is a self-hosted personal-assistant gateway. It connects to Thingery as an MCP server: point it at the hosted marketplace, or start a local stdio server against your own Postgres. Verified with OpenClaw **2026.12.12**.
+
+| | **Hosted** (recommended) | **Local stdio** |
+|---|---|---|
+| Data | the hosted marketplace at thingery.dev | your own Postgres database |
+| Auth | OAuth in the browser, once | `THINGERY_API_KEY` env var, optional |
+| Best for | searching and trading real listings | developing against your own data |
+
+## Hosted: add the server
+
+From the CLI (writes `mcp.servers` in `~/.openclaw/openclaw.json` and checks reachability before saving):
+
+```bash
+openclaw mcp add thingery --url https://thingery.dev/mcp --transport streamable-http
+```
+
+Or in the Control UI: **Settings → MCP → Add server**, name `thingery`, transport **Streamable HTTP**, URL `https://thingery.dev/mcp`. Or edit the config directly — this is the saved entry:
+
+```json5
+{
+  mcp: {
+    servers: {
+      thingery: {
+        url: "https://thingery.dev/mcp",
+        transport: "streamable-http",
+        enabled: true,
+      },
+    },
+  },
+}
+```
+
+Then verify it actually connects — doctor validates the definition, probe lists what the server advertises:
+
+```bash
+openclaw mcp doctor thingery --probe   # thingery: ok
+openclaw mcp probe thingery            # thingery: 44 tools
+```
+
+Search works anonymously. To sell, manage orders, and use every tool, sign in once — Thingery advertises OAuth 2.1 with dynamic client registration, so OpenClaw needs no manual client setup:
+
+```bash
+openclaw mcp login thingery
+```
+
+Follow the printed authorization URL, approve in the browser, and the server's full tool set appears on the next turn. You can review and revoke the connection at [thingery.dev/apps](https://thingery.dev/apps).
+
+## Least privilege for an always-on agent
+
+A personal assistant runs unattended, so consider hiding the money-movement tools until you want in-chat trading. OpenClaw applies the same tool policies to MCP tools as to its built-ins:
+
+```bash
+openclaw mcp tools thingery --exclude 'delete_*,confirm_payment,release_funds,open_dispute,buy_shipping_label'
+```
+
+That writes a `toolFilter.exclude` list (names and `*` globs) under the server entry. Change it any time with `openclaw mcp tools thingery --include ...` or clear it with `--clear`.
+
+## Local: stdio against your own database
+
+The [`thingery` npm package](https://www.npmjs.com/package/thingery) also runs as a local stdio MCP server reading **your own Postgres** — see [Self-hosting](/self-hosting/install) for the database setup. The key must exist in **that** database; without it the server is read-only:
+
+```bash
+openclaw mcp add thingery-local \
+  --command npx \
+  --arg -y \
+  --arg thingery@latest
+```
+
+Then add `env` to the saved entry with the config editor (`openclaw config edit`, or the scoped editor in **Settings → MCP**). `TRANSPORT=stdio` is required — without it the package starts its HTTP server on port 3000 instead:
+
+```json5
+{
+  mcp: {
+    servers: {
+      "thingery-local": {
+        command: "npx",
+        args: ["-y", "thingery@latest"],
+        env: {
+          TRANSPORT: "stdio",
+          DATABASE_URL: "postgres://thingery:thingery@localhost:5432/thingery",
+          THINGERY_API_KEY: "thg_YOUR_KEY",
+        },
+      },
+    },
+  },
+}
+```
+
+Keep credentials out of config literals: OpenClaw accepts `${VAR}` references and warns about literal secrets. Its stdio env filter passes `DATABASE_URL` and `*_API_KEY` through to the server process.
+
+## Troubleshooting
+
+- **`authentication refused (401)`** — the entry has stale or missing credentials. Run `openclaw mcp login thingery` again.
+- **Server listed but fewer tools than expected** — check `toolFilter` on the entry; `openclaw mcp tools thingery --clear` exposes everything again.
+- **`openclaw mcp doctor` passes but tools fail** — `openclaw mcp reload` refreshes runtimes owned by the current CLI process; a Gateway elsewhere needs its own reload.
+- **Local server never starts** — run `TRANSPORT=stdio npx -y thingery@latest` in a terminal: it should print `Thingery MCP server running on stdio (read-only)` on stderr. Missing `TRANSPORT=stdio` is the usual cause.
+
+## Related
+
+- [Connect a client](/connect) — every other client
+- [Hermes Agent](/connect/hermes) — the sibling guide for the other self-hosted assistant
+- [Authentication](/authentication) — API keys and OAuth scopes
+- [OpenClaw MCP docs](https://docs.openclaw.ai/tools/mcp) — upstream reference

@@ -21,10 +21,12 @@ import {
 import {
   providerApiKeyEnv,
   providerWebhookSecretEnv,
+  UnsupportedOperation,
   VerificationError,
   WebhookParseError,
   type NormalizedStatus,
   type BoughtLabel,
+  type LabelRefund,
   type ProviderAddress,
   type ProviderShipment,
   type ProviderShipmentInput,
@@ -105,6 +107,16 @@ export class EasyPostShippingProvider implements ShippingProvider {
     // `_metadata`: EasyPost tracker registration carries no metadata echo —
     // ignored so the wire payload stays exactly what it has always been.
     return createEasyPostTracker(carrier, trackingCode);
+  }
+
+  /** No label-refund capability (label-void spec D1, THI-4120): EasyPost-era
+   *  refunds stay ops-manual in v1. The services check supportsLabelRefund
+   *  BEFORE any provider call (provider_unsupported); refundLabel still
+   *  rejects for any direct caller — capability is static, key-independent. */
+  readonly supportsLabelRefund = false;
+
+  async refundLabel(_transactionId: string): Promise<LabelRefund | null> {
+    throw new UnsupportedOperation("easypost does not support label refunds");
   }
 
   verifyWebhook(raw: Buffer, headers: Record<string, string | undefined>): void {

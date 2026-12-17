@@ -16,6 +16,7 @@ import {
   createShippoShipment,
   createShippoTracker,
   isPickupPointOnlyRate,
+  refundShippoLabel,
   shippoTrackerId,
   SHIPPO_SIG_HEADER,
   validateShippoAddressRaw,
@@ -29,6 +30,7 @@ import {
   WebhookParseError,
   type NormalizedStatus,
   type BoughtLabel,
+  type LabelRefund,
   type ProviderAddress,
   type ProviderAddressVerification,
   type ProviderShipment,
@@ -126,6 +128,15 @@ export class ShippoShippingProvider implements ShippingProvider {
    *  forwarded verbatim; the caller passes "thingery:{order_id}". */
   registerTracker(carrier: string, trackingCode: string, metadata?: string): Promise<TrackerRef | null> {
     return createShippoTracker(carrier, trackingCode, metadata);
+  }
+
+  /** Label refunds are part of the Shippo surface (label-void spec D1,
+   *  THI-4120): POST /refunds keyed by the stored transaction id, unused
+   *  labels only. Degraded null / fault taxonomy live in the transport. */
+  readonly supportsLabelRefund = true;
+
+  refundLabel(transactionId: string): Promise<LabelRefund | null> {
+    return refundShippoLabel(transactionId);
   }
 
   verifyWebhook(raw: Buffer, headers: Record<string, string | undefined>): void {

@@ -108,4 +108,4 @@ The package also runs as a local stdio MCP server, with no web server, which cli
 }
 ```
 
-It needs a database with the schema applied. `THINGERY_API_KEY` is optional; without it the server is read-only. The key must exist in **that** database, so create it on that server's `/login.html` or `/api/signup`.
+It needs a database with the schema applied. `TRANSPORT=stdio` selects the stdio MCP server — without it the package starts its HTTP server on port 3000 instead. `THINGERY_API_KEY` is optional; without it the server is read-only. The key must exist in **that** database, so create it on that server's `/login.html` or `/api/signup`.

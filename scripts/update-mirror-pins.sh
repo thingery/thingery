@@ -155,7 +155,15 @@ if [[ "${1:-check}" == "--write" ]]; then
       exit 3
     fi
     mapfile -t pins < <(pinned_digests "$mirror_ref")
-    if (( ${#pins[@]} != 1 )) || [[ "${pins[0]}" == "$up" ]]; then
+    if (( ${#pins[@]} == 0 )); then
+      echo "FAIL: no digest pin for $mirror_ref in $(printf '%s ' "${FILES[@]}") — nothing written; --write re-pins existing consumption, it does not add a first pin (hygiene exit 2)" >&2
+      exit 2
+    fi
+    if (( ${#pins[@]} > 1 )); then
+      echo "FAIL: inconsistent pins for $mirror_ref (${pins[*]}) — nothing written; fix pin hygiene first, --write will not pick between pins" >&2
+      exit 2
+    fi
+    if [[ "${pins[0]}" == "$up" ]]; then
       echo "ok: $mirror_ref already pinned to $up"
       continue
     fi

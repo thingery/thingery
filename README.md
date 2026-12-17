@@ -112,6 +112,7 @@ rejected with `400` rather than silently falling back to the full tool set.
 | Claude Desktop: hosted connector + verified `claude_desktop_config.json` | [Claude Desktop](https://docs.thingery.dev/connect/claude-desktop) |
 | VS Code / GitHub Copilot Chat: verified mcp.json snippets | [VS Code](https://docs.thingery.dev/connect/vscode) |
 | Open WebUI, LibreChat, Jan, AnythingLLM | [Open-source chat UIs](https://docs.thingery.dev/connect/open-source-uis) |
+| Self-hosted assistants: OpenClaw, Hermes Agent | [OpenClaw](https://docs.thingery.dev/connect/openclaw) · [Hermes Agent](https://docs.thingery.dev/connect/hermes) |
 | OAuth and API keys | [Authentication](https://docs.thingery.dev/authentication) |
 | Selling, buying, orders, alerts, wanted board | [Guides](https://docs.thingery.dev/guides/selling) |
 | Bulk import from a shop export (CSV/XLSX) | [Import guide](https://docs.thingery.dev/guides/import-cli) |

@@ -68,6 +68,8 @@
           "connect/open-source-uis/librechat",
           "connect/open-source-uis/anythingllm",
           "connect/open-source-uis/jan",
+          "connect/openclaw",
+          "connect/hermes",
           "authentication"
         ]
       },

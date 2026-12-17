@@ -204,11 +204,6 @@ export interface CardOnlyOrderability {
    *  stripe-payable (I1) and the channel is server-derived, never buyer input
    *  (I2). */
   channel: "stripe" | "paypal_direct" | null;
-  /** DEPRECATED (THI-4087 expand-contract): derived as channel === "stripe".
-   *  Kept for the one remaining internal consumer (tools.ts card-only branch)
-   *  so PR-A ships with zero protected-path diff; PR-B removes it when that
-   *  consumer moves to the explicit channel derivation. */
-  paymentAvailable: boolean;
 }
 
 /** THI-4087 (spec §3.1): total precedence. 1) Stripe blocker, absent ⇒ D5
@@ -225,17 +220,17 @@ export function cardOnlyOrderability(
   const paymentsBlocker = cardOnlyPaymentsBlocker(cfg, input);
   if (!paymentsBlocker) {
     if (input.priceCents === 0) {
-      return { orderable: false, reason: "free_item_not_orderable", channel: null, paymentAvailable: false };
+      return { orderable: false, reason: "free_item_not_orderable", channel: null };
     }
-    return { orderable: true, reason: null, channel: "stripe", paymentAvailable: true };
+    return { orderable: true, reason: null, channel: "stripe" };
   }
   if (input.paypalEligible === true) {
     if (input.priceCents === 0) {
-      return { orderable: false, reason: "free_item_not_orderable", channel: null, paymentAvailable: false };
+      return { orderable: false, reason: "free_item_not_orderable", channel: null };
     }
-    return { orderable: true, reason: null, channel: "paypal_direct", paymentAvailable: false };
+    return { orderable: true, reason: null, channel: "paypal_direct" };
   }
-  return { orderable: false, reason: paymentsBlocker, channel: null, paymentAvailable: false };
+  return { orderable: false, reason: paymentsBlocker, channel: null };
 }
 
 // Quote-path rate limit (spec docs/specs/order-create-rate-limit.md): every

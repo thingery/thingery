@@ -1077,6 +1077,18 @@ export async function createAccountSession(
   return { clientSecret: session.client_secret, stripeAccountId: accountId };
 }
 
+/** THI-4126: true when an error is a Stripe TRANSPORT failure — Stripe
+ *  answered 5xx (StripeAPIError) or the request never reached it cleanly
+ *  (StripeConnectionError). Both are retryable by nature: the identical
+ *  mint may succeed moments later, so the endpoint maps them to
+ *  `503 stripe_mint_failed` and the platform shows a retry notice.
+ *  Deliberately excludes StripeInvalidRequestError (4xx = our mint params
+ *  are wrong, e.g. after another API graduation like THI-3966): that must
+ *  stay a loud, code-less 500 the platform cannot retry away. */
+export function isStripeTransportError(e: unknown): boolean {
+  return e instanceof Stripe.errors.StripeAPIError || e instanceof Stripe.errors.StripeConnectionError;
+}
+
 /** Stale-amount conflict (§S3/O1): the balance moved between the read and the
  *  payout create (a concurrent inbound transfer can only shrink the
  *  transferable amount — Stripe rejects above-aggregate-available creates by

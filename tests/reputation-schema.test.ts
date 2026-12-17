@@ -1,0 +1,243 @@
+// External seller reputation — DDL guard regression (THI-859; S1 spec THI-857
+// rev 2 §4.2 + S3 delta THI-4064 rev 2 Δ6/Δ7, rollout PR 2). Proves the
+// reputation schema loads on a live database and re-applies idempotently,
+// every CHECK fires on its illegal shape (D5 platform↔verification pairing,
+// status enum without `pending`), both partial unique invariants hold
+// (D3/T5 one live claim per external identity; review A3 one identity per
+// (seller, platform)), the Δ7 `external_ids` column lands with its default,
+// snapshot NOT NULLs behave, and the sellers→identities→snapshots FK chain
+// cascades as the spec states (T8). DB-backed, skip-guarded without
+// Postgres (CI runs it); applies db/schema.sql itself — all statements are
+// idempotent CREATE ... IF NOT EXISTS.
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import pg from "pg";
+import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const connectionString =
+  process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
+
+async function dbAvailable(): Promise<boolean> {
+  const client = new pg.Client({ connectionString, connectionTimeoutMillis: 1500 });
+  try {
+    await client.connect();
+    await client.end();
+    return true;
+  } catch {
+    await client.end().catch(() => {});
+    return false;
+  }
+}
+
+const available = await dbAvailable();
+
+describe.skipIf(!available)("reputation schema — DDL guards (THI-859 spec §4.2, delta Δ6/Δ7)", () => {
+  let db: pg.Client;
+  const runTag = crypto.randomBytes(4).toString("hex");
+  let sellerId = "";
+
+  // Per-test extra seller; upsert so repeat calls reuse the same row.
+  async function ensureSeller(email: string): Promise<string> {
+    await db.query(
+      `INSERT INTO sellers (email, password_hash, display_name) VALUES ($1, 'x', $2)
+       ON CONFLICT (email) DO NOTHING`,
+      [email, "Reputation Schema Test Shop"],
+    );
+    const s = await db.query<{ id: string }>(`SELECT id FROM sellers WHERE email = $1`, [email]);
+    return s.rows[0].id;
+  }
+
+  async function insertIdentity(
+    over: Record<string, unknown> = {},
+    email?: string,
+  ): Promise<string> {
+    const sid = email ? await ensureSeller(email) : sellerId;
+    const row = {
+      seller_id: sid,
+      platform: "vinted",
+      external_user_id: `ext-${runTag}-0`,
+      handle: `shop-${runTag}`,
+      profile_url: "https://www.vinted.it/member/1",
+      verified_via: "about_code",
+      status: "verified",
+      verified_at: new Date(),
+      evidence_hash: "aa".repeat(32),
+      ...over,
+    };
+    const r = await db.query<{ id: string }>(
+      `INSERT INTO seller_external_identities
+         (seller_id, platform, external_user_id, handle, profile_url, verified_via, status,
+          verified_at, evidence_hash)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+      [row.seller_id, row.platform, row.external_user_id, row.handle, row.profile_url,
+       row.verified_via, row.status, row.verified_at, row.evidence_hash],
+    );
+    return r.rows[0].id;
+  }
+
+  async function insertSnapshot(identityId: string, over: Record<string, unknown> = {}): Promise<void> {
+    const row = {
+      score_native: "4.900",
+      score_scale: "5.000",
+      positive_pct: "98.40",
+      review_count: 12,
+      member_since: null,
+      captured_at: new Date(),
+      source_payload_hash: "bb".repeat(32),
+      ...over,
+    };
+    await db.query(
+      `INSERT INTO reputation_snapshots
+         (identity_id, score_native, score_scale, positive_pct, review_count, member_since,
+          captured_at, source_payload_hash)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [identityId, row.score_native, row.score_scale, row.positive_pct, row.review_count,
+       row.member_since, row.captured_at, row.source_payload_hash],
+    );
+  }
+
+  beforeAll(async () => {
+    db = new pg.Client({ connectionString });
+    await db.connect();
+    await db.query(readFileSync(path.resolve(__dirname, "..", "db", "schema.sql"), "utf8"));
+    const s = await db.query<{ id: string }>(
+      `INSERT INTO sellers (email, password_hash, display_name) VALUES ($1, 'x', $2) RETURNING id`,
+      [`thi859-${runTag}@example.test`, "Reputation Schema Test Shop"],
+    );
+    sellerId = s.rows[0].id;
+  });
+
+  afterAll(async () => {
+    // Snapshots cascade; identities cascade; delete explicitly anyway.
+    await db.query(
+      `DELETE FROM reputation_snapshots WHERE identity_id IN
+         (SELECT id FROM seller_external_identities WHERE seller_id = $1)`,
+      [sellerId],
+    );
+    await db.query(`DELETE FROM seller_external_identities WHERE seller_id = $1`, [sellerId]);
+    await db.query(`DELETE FROM sellers WHERE email LIKE $1`, [`thi859-${runTag}%`]);
+    await db.end();
+  });
+
+  it("schema re-applies idempotently and both tables exist with Δ7 defaulted", async () => {
+    // Idempotency (delta §9: fresh + legacy apply) — re-running the whole
+    // schema.sql must not error; on this DB it is the second apply.
+    await db.query(readFileSync(path.resolve(__dirname, "..", "db", "schema.sql"), "utf8"));
+    const id = await insertIdentity({ external_user_id: `ext-${runTag}-dflt` });
+    const col = await db.query<{ external_ids: unknown }>(
+      `SELECT external_ids FROM seller_external_identities WHERE id = $1`,
+      [id],
+    );
+    expect(col.rows[0].external_ids).toEqual({}); // Δ7 default
+    await db.query(`DELETE FROM seller_external_identities WHERE id = $1`, [id]);
+  });
+
+  it.each([
+    ["vinted with about_code", "vinted", "about_code"],
+    ["ebay with oauth", "ebay", "oauth"],
+  ])("accepts %s (D5 pairing)", async (_label, platform, verifiedVia) => {
+    const id = await insertIdentity({
+      platform,
+      verified_via: verifiedVia,
+      external_user_id: `ext-${runTag}-${platform}`,
+    });
+    expect(id).toBeTruthy();
+    await db.query(`DELETE FROM seller_external_identities WHERE id = $1`, [id]);
+  });
+
+  it.each([
+    ["vinted with oauth", "vinted", "oauth"],
+    ["ebay with about_code", "ebay", "about_code"],
+    ["unknown platform", "craigslist", "about_code"],
+  ])("rejects %s (D5 pairing CHECK)", async (_label, platform, verifiedVia) => {
+    await expect(
+      insertIdentity({ platform, verified_via: verifiedVia, external_user_id: `ext-${runTag}-bad` }),
+    ).rejects.toThrow();
+  });
+
+  it("rejects a pending status — rows are born verified (R4)", async () => {
+    await expect(
+      insertIdentity({ status: "pending", external_user_id: `ext-${runTag}-pending` }),
+    ).rejects.toThrow();
+  });
+
+  it("enforces one live claim per external identity (D3/T5) and frees the slot on revoke", async () => {
+    const ext = `ext-${runTag}-uniq`;
+    const first = await insertIdentity({ external_user_id: ext });
+    // Second live claim on the same external identity must fail.
+    await expect(
+      insertIdentity({ external_user_id: ext }, `thi859-b-${runTag}@example.test`),
+    ).rejects.toThrow();
+    // Takeover mechanics (§4.7): terminalize the first, then the slot frees.
+    await db.query(`UPDATE seller_external_identities SET status = 'revoked' WHERE id = $1`, [first]);
+    const second = await insertIdentity({ external_user_id: ext }, `thi859-b-${runTag}@example.test`);
+    expect(second).toBeTruthy();
+    // Terminal rows keep the audit row (no tombstone, no delete).
+    const audit = await db.query<{ status: string }>(
+      `SELECT status FROM seller_external_identities WHERE id = $1`,
+      [first],
+    );
+    expect(audit.rows[0].status).toBe("revoked");
+  });
+
+  it("enforces at most one live identity per (seller, platform) (A3)", async () => {
+    const id = await insertIdentity({ external_user_id: `ext-${runTag}-a3` });
+    await expect(
+      insertIdentity({ external_user_id: `ext-${runTag}-a3-other` }),
+    ).rejects.toThrow();
+    // Same seller, other platform is fine (no badge-wall exception for vinted+ebay).
+    const other = await insertIdentity({
+      platform: "ebay",
+      verified_via: "oauth",
+      external_user_id: `ext-${runTag}-a3-ebay`,
+    });
+    expect(other).toBeTruthy();
+    await db.query(`DELETE FROM seller_external_identities WHERE id IN ($1,$2)`, [id, other]);
+  });
+
+  it("snapshots: review_count defaults to 0; captured_at and source_payload_hash are mandatory (D4)", async () => {
+    const id = await insertIdentity({ external_user_id: `ext-${runTag}-snap` });
+    await db.query(
+      `INSERT INTO reputation_snapshots (identity_id, captured_at, source_payload_hash)
+       VALUES ($1,$2,$3)`,
+      [id, new Date(), "bb".repeat(32)],
+    );
+    const row = await db.query<{ review_count: number }>(
+      `SELECT review_count FROM reputation_snapshots WHERE identity_id = $1`,
+      [id],
+    );
+    expect(row.rows[0].review_count).toBe(0); // review_count DEFAULT 0
+    await expect(
+      db.query(
+        `INSERT INTO reputation_snapshots (identity_id, source_payload_hash) VALUES ($1,$2)`,
+        [id, "cc".repeat(32)],
+      ),
+    ).rejects.toThrow(); // captured_at missing
+    await expect(
+      db.query(
+        `INSERT INTO reputation_snapshots (identity_id, captured_at) VALUES ($1,$2)`,
+        [id, new Date()],
+      ),
+    ).rejects.toThrow(); // source_payload_hash missing
+    await db.query(`DELETE FROM seller_external_identities WHERE id = $1`, [id]);
+  });
+
+  it("seller deletion cascades through identities and snapshots (T8)", async () => {
+    const cascadeEmail = `thi859-c-${runTag}@example.test`;
+    const id = await insertIdentity({ external_user_id: `ext-${runTag}-casc` }, cascadeEmail);
+    await insertSnapshot(id);
+    const s = await db.query<{ id: string }>(
+      `SELECT id FROM sellers WHERE email = $1`,
+      [cascadeEmail],
+    );
+    await db.query(`DELETE FROM sellers WHERE id = $1`, [s.rows[0].id]);
+    const snaps = await db.query(`SELECT 1 FROM reputation_snapshots WHERE identity_id = $1`, [id]);
+    expect(snaps.rowCount).toBe(0);
+    const ids = await db.query(`SELECT 1 FROM seller_external_identities WHERE id = $1`, [id]);
+    expect(ids.rowCount).toBe(0);
+  });
+});

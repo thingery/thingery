@@ -38,7 +38,7 @@ import { orderFlowConfig } from "./config.js";
 // get_item paypal_direct_available flag. Pure module, no I/O (§5.4 single
 // source of truth — preview can never disagree with create_order's offer).
 import { paypalDirectOrderability } from "./paypal-direct.js";
-import { cancelOrder, cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder, getOrderView, listOrdersForAccount, MAX_ORDER_LIST_LIMIT, ORDER_ROLES, OrderFlowError, sellerPayoutGate, shareShippingAddress, shippingAddressConsent, shippingAddressForSeller, labelBasisForSeller, shippingVerificationFor, type CardOnlyOrderabilityReason, type OrderRole } from "./order-flow.js";
+import { cancelOrder, cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder, getOrderView, listOrdersForAccount, MAX_ORDER_LIST_LIMIT, ORDER_ROLES, OrderFlowError, paypalEligibleFor, sellerPayPalDirectSettings, sellerPayoutGate, shareShippingAddress, shippingAddressConsent, shippingAddressForSeller, labelBasisForSeller, shippingVerificationFor, type CardOnlyOrderabilityReason, type OrderRole } from "./order-flow.js";
 import { ORDER_STATUSES, type OrderStatus } from "./orders.js";
 import { getSellerSummary, SellerNotFoundError, SELLER_LISTINGS_MAX_LIMIT, SELLER_LISTINGS_MAX_OFFSET } from "./sellers.js";
 import { listSellerReviews, ReviewError } from "./reviews.js";
@@ -357,16 +357,35 @@ export function itemToPublic(item: ItemRow & { score?: number }) {
   // the plain stripe-readiness view.
   const cfg = orderFlowConfig();
   if (cfg.cardOnlyMode && seller_payout_ready !== undefined) {
+    // THI-4087 (spec §3.2 derivation core, Security F3/F4): the card-only
+    // branch consumes the extended gate — the PayPal-direct arm input comes
+    // from the ONE pure predicate over the seller's live settings (same call
+    // pattern as the non-card-only branch below; rows without the PayPal
+    // columns fail it ⇒ paypalEligible=false ⇒ gate byte-identical to the
+    // pre-arm behavior). payment_available := channel === "stripe" — true only
+    // where a protected platform card charge can happen; orderable NEVER
+    // implies stripe-payable (I1).
+    const paypalEligible = paypalEligibleFor(
+      cfg,
+      { paypal_me_username, paypal_me_country, paypal_commercial_attested_at },
+      currency,
+    );
     const gate = cardOnlyOrderability(cfg, {
       priceCents: price_cents,
       payoutReady: seller_payout_ready === true,
       country: seller_stripe_country ?? null,
+      paypalEligible,
     });
     return {
       ...base,
-      payment_available: gate.paymentAvailable,
+      payment_available: gate.channel === "stripe",
       orderable: item.status === "active" && gate.orderable,
       ...(gate.reason ? { payment_unavailable_reason: gate.reason } : {}),
+      // THI-4087 (spec §3.2): the mark is a capability statement — uniform
+      // with the non-card-only branch — independent of Stripe state. An
+      // arm-orderable listing reads orderable: true, payment_available: false,
+      // NO payment_unavailable_reason (the buyer CAN order — via PayPal).
+      ...(paypalEligible ? { paypal_direct_available: true as const } : {}),
       // THI-1625 B-4: explicit deployment marker so clients (web checkout)
       // never infer card-only from field absence — on this deployment
       // 'off_platform' is never a create_order fallback. Absent when the
@@ -392,9 +411,9 @@ export function itemToPublic(item: ItemRow & { score?: number }) {
     // listing's currency. Rows that didn't select the PayPal columns carry
     // undefined ⇒ predicate fails ⇒ field absent — so only get_item (and its
     // chat twin, both via getPublicItem) ever carries the flag; search,
-    // my_listings, summaries stay byte-identical. Card-only deployments refuse
-    // 'off_platform' outright (create_order never falls back there), so the
-    // mark is also never emitted on that branch — an honest absence.
+    // my_listings, summaries stay byte-identical. THI-4087: the card-only
+    // branch emits the same mark from the same predicate (capability, not
+    // channel), so this comment's old "never emitted there" no longer holds.
     ...(paypalDirectOrderability(cfg, {
       username: paypal_me_username,
       paypalCountry: paypal_me_country,
@@ -429,7 +448,7 @@ const CARD_ONLY_NOTICE: Record<CardOnlyOrderabilityReason, string> = {
 };
 
 async function cardOnlyPublishNotice(
-  item: Pick<ItemRow, "status" | "price_cents">,
+  item: Pick<ItemRow, "status" | "price_cents" | "currency">,
   sellerId: string,
   // THI-1798 F3: callers that already fetched the seller's gate (the
   // create/update echo) pass it through so one query serves both.
@@ -438,10 +457,17 @@ async function cardOnlyPublishNotice(
   const cfg = orderFlowConfig();
   if (!cfg.cardOnlyMode || item.status !== "active") return null;
   const p = payout ?? (await sellerPayoutGate(sellerId));
+  // THI-4087 (spec §3.3): suppression is a consequence of the shared gate —
+  // an arm-orderable listing has gate.orderable = true ⇒ no warning ("finish
+  // payout onboarding" would be false: buyers CAN order, via PayPal-direct).
+  const paypalSettings = cfg.paypalDirectEnabled
+    ? await sellerPayPalDirectSettings(sellerId)
+    : null;
   const gate = cardOnlyOrderability(cfg, {
     priceCents: item.price_cents,
     payoutReady: p.ready,
     country: p.country,
+    paypalEligible: paypalEligibleFor(cfg, paypalSettings, item.currency),
   });
   if (gate.orderable) return null;
   const detail = CARD_ONLY_NOTICE[gate.reason!];
@@ -1423,7 +1449,12 @@ export function registerTools(
   const paypalDirectOrderSuffix = paypalDirectEnabled
     ? " Off-platform orders for PayPal-enabled sellers carry `payment_channel: 'paypal_direct'` " +
       "and a `payment_url` deep link prefilled with the EUR total; the seller confirms the exact " +
-      "received amount before the order proceeds."
+      "received amount before the order proceeds. On card-only deployments the orderability fallback is the " +
+      "server-derived channel — card/Stripe, else the seller's PayPal-direct link when get_item's " +
+      "paypal_direct_available is true. paypal_direct_available marks capability; the payment channel is " +
+      "server-derived (when both card and PayPal-direct are possible, card/Stripe wins); explicit payment_mode must " +
+      "match the derived channel — mismatching \"stripe\" is refused 'stripe_unavailable_for_item', " +
+      "\"off_platform\" is refused 'off_platform_disabled'."
     : "";
 
   server.registerTool(

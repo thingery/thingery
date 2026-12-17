@@ -12,6 +12,18 @@ may change without a major version bump.
 
 ### Security
 
+- **CIMD clients advertising the "none" auth capability can now connect.** The Client ID
+  Metadata Document check rejected any document whose singular `token_endpoint_auth_method`
+  was anything but `none` — which wrongly rejected ChatGPT's production document (declares
+  `private_key_jwt` while advertising `token_endpoint_auth_methods_supported`:
+  `["none", "private_key_jwt"]`), breaking the OpenAI-portal connect. A document is now
+  accepted as a public client when its declared method is `none` or absent (unchanged), or
+  when the document itself advertises `none` among its supported methods (the SEP-3149
+  transition); anything else still fails closed, and a `client_secret` is rejected
+  regardless. Such clients run as public clients (PKCE, exact redirect-URI match) against
+  this server's `none`-only token endpoint, which never reads a client assertion. See
+  docs/specs/cimd-public-capable-clients.md (THI-4232, THI-4337).
+
 - **The RA5 ops fraud withhold is now enforced on every whole-balance payout
   path (THI-2662, THI-2659 F2).** `metadata.payout_fraud_hold` on a seller's
   connected account (the ops withhold runbook, docs/deploy-vps.md §5.7) was

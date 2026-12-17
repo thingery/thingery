@@ -865,7 +865,13 @@ export function reputationConfig(env: NodeJS.ProcessEnv = process.env): Reputati
   for (const token of (env.REPUTATION_PLATFORMS ?? "").split(",")) {
     const name = token.trim().toLowerCase();
     if (name.length === 0) continue; // empty segments are tolerated, not flagged
-    const platform = REPUTATION_PLATFORM_REGISTRY[name];
+    // Own-property lookup only: a bare `REGISTRY[name]` would also hit inherited
+    // Object.prototype members ("toString", "constructor", "__proto__", …) and admit
+    // non-string inherited values into allowedPlatforms instead of dropping the token
+    // loudly (prototype-chain hole, PR #659 follow-up).
+    const platform = Object.prototype.hasOwnProperty.call(REPUTATION_PLATFORM_REGISTRY, name)
+      ? REPUTATION_PLATFORM_REGISTRY[name]
+      : undefined;
     if (platform === undefined) {
       unknownPlatformTokens.push(name);
     } else if (!allowedPlatforms.includes(platform)) {

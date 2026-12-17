@@ -2,7 +2,14 @@
 # THI-4401: node image pulled from the org's verbatim ghcr mirror (see
 # .github/workflows/mirror-sync.yml) — Docker Hub's shared-IP rate limits
 # were locking CI base-image pulls at random.
-FROM ghcr.io/thingery/node:22-alpine AS build
+# THI-4467: digest-pinned. The mirror tag is mutable (mirror-sync re-pushes
+# it on every upstream re-publish, and repo-write holders could push a
+# tampered tag), so builds pull the exact upstream linux/amd64 manifest the
+# pin was verified against — a mutated tag cannot silently change what CI or
+# prod build. scripts/update-mirror-pins.sh validates these pins against the
+# live mirror + upstream; when upstream re-publishes, mirror-sync.yml's
+# drift-check job opens the digest-update PR that rewrites them.
+FROM ghcr.io/thingery/node:22-alpine@sha256:b68355f52e69a1401b0dfa53f8655f4fe906cf92729e6a5a4b25966de109c975 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -21,7 +28,7 @@ CMD ["npx", "tsx", "watch", "src/index.ts"]
 
 # --- runtime stage (the image docker-compose.prod.yml deploys; named so CI
 # can gate PRs on building exactly this stage — THI-2333) ---
-FROM ghcr.io/thingery/node:22-alpine AS runtime
+FROM ghcr.io/thingery/node:22-alpine@sha256:b68355f52e69a1401b0dfa53f8655f4fe906cf92729e6a5a4b25966de109c975 AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./

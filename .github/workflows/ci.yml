@@ -19,7 +19,12 @@ jobs:
         # THI-4401: verbatim ghcr mirror of pgvector/pgvector:pg16 (kept in sync
         # by mirror-sync.yml) — service containers initialize before any step,
         # so they cannot authenticate; ghcr is not IP-rate-limited like Docker Hub.
-        image: ghcr.io/thingery/pgvector:pg16
+        # THI-4467: digest-pinned — the tag is mutable, so CI tests against the
+        # exact upstream linux/amd64 manifest the pin was verified against;
+        # a mutated mirror tag cannot silently change what CI runs.
+        # scripts/update-mirror-pins.sh validates the pin; mirror-sync.yml's
+        # drift-check job opens the digest-update PR when upstream re-publishes.
+        image: ghcr.io/thingery/pgvector:pg16@sha256:e838cd233b5941791bc946b55c6bfc7daa2eaab344941e33345e734908a940d5
         env:
           POSTGRES_USER: thingery
           POSTGRES_PASSWORD: thingery

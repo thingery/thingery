@@ -428,8 +428,28 @@ phishing concerns — threat-model them before building, not after.
   2026-12-04T20:10:14Z, the historical-approval grandfather (ADR 0007 retirement
   amendment), and it never satisfies a live gate). The PAT is held solely by
   the Security agent; author agents push as `isaac1972` and cannot reach the
-  credential, so reviewer ≠ author holds by credential reach, not convention. Merge
-  flow: author agent opens PR → CI green → independent reviewer approves → author merges.
+  credential. **Reviewer ≠ author holds by credential control at the agent level, not
+  run level** (2026-12-15, THI-878, ADR 0007 Decision 3): the credential is never used
+  to approve a PR authored by the agent that holds it — concurrent runs of one agent
+  are the same agent, and "this run ≠ the authoring run" is never a separation
+  argument. **Security does not author PRs** (standing rule): Security-content changes
+  (`docs/security.md`, ADR text) are authored by a non-Security agent — normally
+  Docs — from a Security-owned content spec, and approved by Security via the
+  reviewer credential; the PR description carries an explicit authorship line
+  (`Author agent: <agent>`). **Residual exception:** only when no suitable
+  non-Security author exists may Security author, and then a human collaborator
+  (founder/board) approves instead of the bot — CI green + human approval → author
+  merges; same checks, same gate config, no admin override; no self-approval
+  carve-out. Merge flow, normal path: authoring agent opens PR → CI green → Security
+  posts the verdict on the review issue → pre-approval agent-identity check
+  (determine the PR author's agent from the authorship line and task linkage; if it
+  equals the approving agent or is indeterminate, do not approve — escalate to the
+  human-approval path) → Security approves via the reviewer credential citing the
+  verdict (Decision 7) → author merges. Recorded motivating incident: PR #292
+  (2026-11-16) — a concurrent Security run bot-approved a Security-authored PR
+  reasoning at run level; agent-level self-approval by accident, merged through the
+  gate (`be0a63b`) before the requested founder review landed; tolerated in effect
+  only, disposition unchanged (THI-878).
   **Merge-order discipline** (2026-12-04, THI-2649, ADR 0007): gated-PR-first — while a PR is
   under an active bot-approval merge gate (a decisional verdict pinned to a head), other
   `main`-side merges hold until it lands (an explicitly authorized freeze window, e.g. the
@@ -457,11 +477,13 @@ phishing concerns — threat-model them before building, not after.
   pattern and its ordering (a citation whose timestamp is regex-valid but unparsable is
   flagged `malformed`, not crashed on — THI-1646 F1) for approvals submitted at or after
   2026-11-27T00:00:00Z. Post-effective mechanical re-approvals (THI-836 sweep,
-  update-merge carve-out) cite the existing predating verdict (Decision 7). **Queue-sweep
-  discovery** (2026-12-08, THI-3372/THI-3373): GitHub `review_requested` events for the
+  update-merge carve-out) cite the existing predating verdict (Decision 7). **Review-machine
+  sweeps** (2026-12-08, THI-3372/THI-3373; consolidated to the two-routine end state
+  2026-12-16, THI-4191 Ruling 2): GitHub `review_requested` events for the
   reviewer arm are consumed by nothing — approvals fire only when a Security-side review
   task exists, so a PR can sit pending invisibly (observed on PRs #584/#585, 2026-12-08).
-  A standing sweep (every ~2–4h UTC) lists open PRs with
+  The standing queue sweep (every ~4h UTC, both repos) chains discovery →
+  auto-registration → review-task creation and lists open PRs with
   `thingery-review-machine` in requested reviewers and no rule-v2-valid machine approval at
   the live head (rev 2026-12-13, THI-3921 — was "zero submitted machine reviews": a single
   stale approval used to suppress discovery forever and permanently strand an approved PR
@@ -479,9 +501,17 @@ phishing concerns — threat-model them before building, not after.
   moved-head rule already handles; amended 2026-12-11, THI-3673, after THI-3662's
   completed platform#302 verdict was re-opened as duplicate THI-3671; amended 2026-12-13,
   THI-3921, after thingery PR #629 stranded approved-but-uncovered at head fcf5460c: the
-  heal sweep's detector gained the same S1 arm so both detectors mirror the gate), opens one
+  heal sweep's detector gained the same S1 arm; that detector moved into the queue sweep
+  in the 2026-12-16 consolidation — one discovery predicate mirroring the gate), opens one
   Security review task per uncovered PR (bounded at 3 per pass), and never merges —
-  discovery only; verdicts stay task-gated. **Stale gate-run gotcha** (2026-12-11, THI-3678, observed
+  discovery only; verdicts stay task-gated. Since the 2026-12-16 consolidation the queue
+  sweep also performs registration itself, on both repos — for unregistered review
+  requests and stale body-pin approvals (the former registration-in-heal-sweep clauses of
+  the ADR 0007 2026-12-10 discovery-heal amendment were folded into it). The second
+  routine, the hourly heal sweep (this repo only, read-only on GitHub), keeps
+  dismissed-approval rescue only: when a push dismisses the machine approval it re-queues
+  the mechanical re-approval task (the THI-835 equivalence procedure) and does nothing
+  else. **Stale gate-run gotcha** (2026-12-11, THI-3678, observed
   landing PR #610): when a review lands AFTER a PR's initial CI run, the gate-coverage run
   triggered by the pre-approval push stays FAILURE at the exact head (exit 3: no approval
   covered the head at run time) and keeps counting against branch protection until that

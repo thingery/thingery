@@ -10,7 +10,7 @@ Companion to `pipeline-watchdog` ([docs/pipeline-watchdog.md](pipeline-watchdog.
 which watches the deploy path and Actions liveness; this one watches the
 **image supply chain** that CI's `FROM` and service containers depend on.
 It is ops tooling only — never deploys, never pushes images (that is
-mirror-sync's job). Owner: **DevOps** (Paperclip THI-4468).
+mirror-sync's job). Owner: the ops team (THI-4468).
 
 | Watch | Cadence | Failure mode it catches | Precedent |
 | --- | --- | --- | --- |

@@ -54,7 +54,7 @@
  * production fingerprint a later real finding of the same shape would
  * compute (alert-suppression primitive, THI-2271 / THI-2263 Finding 2).
  *
- * Ownership: DevOps (Paperclip THI-4468). Runbook:
+ * Ownership: ops team (THI-4468). Runbook:
  * docs/mirror-watchdog.md. Ops tooling only — never deploys, never pushes
  * images (that is mirror-sync's job).
  *

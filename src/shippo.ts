@@ -35,6 +35,13 @@
 // - POST /tracks { carrier, tracking_number, metadata } → a TrackingStatus
 //   object; there is NO tracker object/id (unlike EasyPost trk_…), so the
 //   adapter synthesizes one deterministically via shippoTrackerId().
+// - POST /refunds { transaction, async: false } → the refund record for an
+//   UNUSED label (Shippo + carrier policy decide — a scanned label comes
+//   back REJECTED; the refund covers postage + per-label fee). Statuses
+//   QUEUED → PENDING (≤14 days) → ACCEPTED/REJECTED; GET /refunds/{id}
+//   polls the same record (sweep reconciliation, label-void spec D1/D4).
+//   Unrecognized status maps to the distinct `unknown` — never auto-advanced
+//   to a terminal (explicit state machine lens, label-void spec D1).
 // - GET /v2/addresses/validate (address fields as query parameters) → the
 //   validation analysis. The REQUEST carries only street/city/zip/country —
 //   never the buyer's name, never free text (data minimisation, same
@@ -58,11 +65,13 @@
 // the fetch seam.
 
 import crypto from "node:crypto";
-import { envValue } from "./config.js";
+import { envInt, envValue } from "./config.js";
 import {
   ProviderError,
   TerminalProviderError,
   type BoughtLabel,
+  type LabelRefund,
+  type LabelRefundStatus,
   type ProviderAddress,
   type ProviderShipmentInput,
   type ShipmentRate,
@@ -473,6 +482,95 @@ export async function buyShippoLabel(
     trackingCode,
     ...(typeof body.object_id === "string" && body.object_id.length > 0 ? { transactionId: body.object_id } : {}),
   };
+}
+
+/** Refund-call deadline (label-void spec D1, THI-4120): every refund
+ *  provider call is bounded by LABEL_REFUND_TIMEOUT_MS (default 30 000) via
+ *  the house deadline mechanism in shippoRequest — equivalent to
+ *  AbortSignal.timeout (timer-fired AbortController, unref'd so a hanging
+ *  provider call never pins the process). An explicit opts.timeoutMs wins.
+ *  The caller (PR3 service) owns claim-before-POST idempotency; a deadline
+ *  abort leaves its claim crash-recoverable — transport-only, no retry or
+ *  idempotency logic here. */
+export const LABEL_REFUND_TIMEOUT_DEFAULT_MS = 30_000;
+
+function refundOpts(opts: ShippoOptions): ShippoOptions {
+  return opts.timeoutMs !== undefined
+    ? opts
+    : { ...opts, timeoutMs: envInt("LABEL_REFUND_TIMEOUT_MS", LABEL_REFUND_TIMEOUT_DEFAULT_MS) };
+}
+
+/** Shippo refund statuses → normalized (label-void spec D1). Case-insensitive
+ *  (wire casing is UPPER). ANYTHING unrecognized — and a missing status —
+ *  maps to the distinct `unknown`: never a terminal, the caller keeps
+ *  polling/reconciling (explicit state machine lens). */
+const SHIPPO_REFUND_STATUS_MAP: Readonly<Record<string, LabelRefundStatus>> = Object.freeze({
+  queued: "queued",
+  pending: "pending",
+  accepted: "accepted",
+  rejected: "rejected",
+});
+
+/** Maps a Shippo refund object onto the domain shape (privacy invariant: the
+ *  raw body never travels past the transport). Unreadable body (no
+ *  object_id) is the THI-2941 typed fault — status 0, message is a server
+ *  constant; the caller's claim stays crash-recoverable and the sweep
+ *  re-POSTs within bounds (label-void spec D3b). */
+function parseShippoRefund(body: Record<string, unknown>, what: string): LabelRefund {
+  const refundId = typeof body.object_id === "string" ? body.object_id : undefined;
+  if (!refundId) throw new ProviderError(`shippo ${what} failed: unreadable refund object`, 0);
+  const raw = typeof body.status === "string" ? body.status.toLowerCase() : undefined;
+  const status: LabelRefundStatus = (raw && SHIPPO_REFUND_STATUS_MAP[raw]) || "unknown";
+  const transactionId = typeof body.transaction === "string" ? body.transaction : undefined;
+  return { refundId, status, ...(transactionId ? { transactionId } : {}) };
+}
+
+/**
+ * Refunds a previously bought label: `POST /refunds { transaction, async:
+ * false }` (label-void spec D1, THI-4120). Only unused labels qualify —
+ * Shippo/carrier policy decides; a scanned label comes back REJECTED, which
+ * the caller records and the sweep alerts (fail-visible, never silent).
+ * Returns null in degraded mode (key unset).
+ *
+ * Transport-only: no idempotency or claim logic here (the claim-before-POST
+ * registry is the caller's, label-void spec D3b) and no DB locks — any throw
+ * leaves the caller's claim in its crash-recoverable state. See
+ * refundOpts for the deadline.
+ */
+export async function refundShippoLabel(
+  transactionId: string,
+  opts: ShippoOptions = {},
+): Promise<LabelRefund | null> {
+  const apiKey = opts.apiKey ?? envValue("SHIPPO_API_KEY");
+  if (apiKey === undefined) return null;
+  const body = await shippoPostJson(
+    "/refunds",
+    { transaction: transactionId, async: false },
+    refundOpts(opts),
+    "label refund",
+  );
+  return parseShippoRefund(body, "label refund");
+}
+
+/**
+ * Polls a refund's current status: `GET /refunds/{id}` (label-void spec D1 —
+ * sweep rule 13 reconciliation). Same mapping and deadline as
+ * refundShippoLabel; null in degraded mode (key unset).
+ */
+export async function getShippoRefund(
+  refundId: string,
+  opts: ShippoOptions = {},
+): Promise<LabelRefund | null> {
+  const apiKey = opts.apiKey ?? envValue("SHIPPO_API_KEY");
+  if (apiKey === undefined) return null;
+  const body = await shippoRequest(
+    "GET",
+    `/refunds/${encodeURIComponent(refundId)}`,
+    undefined,
+    refundOpts(opts),
+    "refund lookup",
+  );
+  return parseShippoRefund(body, "refund lookup");
 }
 
 /**

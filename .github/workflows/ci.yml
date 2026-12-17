@@ -42,6 +42,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # THI-4484: gate every PR on mirror-pin HYGIENE — the offline subset of
+      # scripts/update-mirror-pins.sh (grep-only, no registry calls), so
+      # exit 2 (unpinned/inconsistent ghcr mirror refs in Dockerfile/ci.yml)
+      # now fails the PR that introduces it. Digest-VALUE drift needs
+      # registry reads and stays with mirror-sync.yml's daily drift-check
+      # and its digest-update PR.
+      - name: Mirror pin hygiene (offline, THI-4484)
+        run: bash scripts/update-mirror-pins.sh hygiene
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Node 22, not 20 (THI-3678): vitest 5.1 declares engines

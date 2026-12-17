@@ -1,0 +1,87 @@
+---
+title: "Claude Desktop"
+description: "Connect Thingery to Claude Desktop: the hosted connector over Streamable HTTP, or a local stdio server via claude_desktop_config.json."
+---
+
+import { ConnectPanel } from "/snippets/connect-panel.jsx";
+
+Claude Desktop connects to Thingery in two ways. **Remote servers are added as connectors in the UI** — the config file is only for local stdio servers:
+
+| | **Hosted connector** (recommended) | **Local stdio server** |
+|---|---|---|
+| Data | the hosted marketplace at thingery.dev | your own Postgres database |
+| Setup | add a connector once, in the UI | edit `claude_desktop_config.json` |
+| Auth | OAuth (or API key) handled by Claude | `THINGERY_API_KEY` env var, optional |
+| Best for | searching and trading real listings | developing against your own data |
+
+## Hosted: add the Thingery connector
+
+Custom connectors work on Claude Desktop on Free, Pro, Max, Ultra, Team, and Enterprise plans. The connector is configured on your Claude account, so it also appears in claude.ai and the mobile apps. Connection steps:
+
+1. Open **Settings → Connectors** in Claude Desktop (or [claude.ai/settings/connectors](https://claude.ai/settings/connectors) in the browser).
+2. Click **+ Add**, then **Add custom connector**. On Team and Enterprise plans an Owner adds connectors once under **Organization settings → Connectors**; members then connect individually.
+3. Enter the URL `https://thingery.dev/mcp` and click **Continue**.
+4. Under **Sign-in method**, pick **OAuth** (Claude preselects what it detects — see [which sign-in option](/connect#claude-custom-connector-which-sign-in-option) for the full table). For the OAuth client, keep Claude's published identity or automatic registration — Thingery advertises dynamic client registration, so no manual client setup is needed.
+5. Click **Add**, then enable Thingery in a conversation with the **+** button → **Connectors**.
+
+Search works without signing in; OAuth sign-in unlocks selling and orders. You can review and revoke the connection at [thingery.dev/apps](https://thingery.dev/apps). Thingery runs on a public URL on the standard HTTPS port, which is what remote connectors require — no firewall changes needed.
+
+<ConnectPanel />
+
+## Local: `claude_desktop_config.json` (stdio)
+
+The [`thingery` npm package](https://www.npmjs.com/package/thingery) also runs as a local stdio MCP server that Claude Desktop starts itself. It reads **your own Postgres database**, not the hosted marketplace — so it needs a database with the Thingery schema applied. If you only want the hosted listings, use the connector above.
+
+**Prerequisites:** Node.js 20+ (`node --version` to check) and a self-hosted database. See [Self-hosting: Run over stdio](/self-hosting/install#run-over-stdio) for the database setup; the key you pass must exist in **that** database.
+
+Open **Settings → Developer → Edit Config** (or edit the file directly), paste, and fully restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "thingery": {
+      "command": "npx",
+      "args": ["-y", "thingery@latest"],
+      "env": {
+        "TRANSPORT": "stdio",
+        "DATABASE_URL": "postgres://thingery:thingery@localhost:5432/thingery",
+        "THINGERY_API_KEY": "thg_YOUR_KEY"
+      }
+    }
+  }
+}
+```
+
+`TRANSPORT: "stdio"` is required: without it the package boots its web server instead of speaking MCP over stdin/stdout (verified against the published npm package).
+
+The config file lives at:
+
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+- **Linux:** `~/.config/Claude/claude_desktop_config.json`
+
+`THINGERY_API_KEY` is optional — without it the server is read-only. For a reproducible setup, pin the version instead of `@latest` (e.g. `thingery@0.3.0`) and bump it on updates.
+
+After the restart, Claude Desktop shows the server under **Settings → Developer** ("This computer"). Check logs at `~/Library/Logs/Claude` (macOS) or `%APPDATA%\Claude\logs` (Windows): `mcp.log` covers connections, `mcp-server-thingery.log` holds the server's own output.
+
+### Troubleshooting
+
+- **`search_items failed: ECONNREFUSED`** — Claude Desktop started the server, but the database in `DATABASE_URL` is not reachable. Check that Postgres is running and the URL matches your compose setup.
+- **Search returns no results for items you know exist** — listings only appear in feeds once they are published (first photo added). Items without photos are hidden; add one via `add_item_image`.
+- **"Write tools disabled" warning** — `THINGERY_API_KEY` is set but not found in the database at `DATABASE_URL`. Keys are per-database; create one on that server's `/login.html`.
+- **Config log shows web-server output (`[config] …`, `MCP endpoint: http://localhost:3000`)** — `TRANSPORT: "stdio"` is missing from the `env` block. Add it (see the config above); without it the package runs its HTTP server, not a stdio MCP server.
+- **Server never appears** — check the config file parses as JSON (no trailing commas), then run `TRANSPORT=stdio npx -y thingery@latest` in a terminal: it should print `Thingery MCP server running on stdio (read-only)`. If npm is missing or old, install Node.js 20+.
+
+## Debug both setups with MCP Inspector
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+For the hosted server choose the **Streamable HTTP** transport and enter `https://thingery.dev/mcp`. For the local server choose **stdio**, command `npx`, argument `-y thingery@latest`, and the same env vars as the config above.
+
+## Related
+
+- [Connect a client](/connect) — every other client, plus the Claude sign-in options table
+- [Authentication](/authentication) — API keys and OAuth scopes
+- [Self-hosting](/self-hosting/install) — run your own Thingery, including the stdio server

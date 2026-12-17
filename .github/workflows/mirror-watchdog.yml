@@ -1,0 +1,77 @@
+name: mirror-watchdog
+
+# THI-4468 — digest-drift + freshness watchdog for the org's ghcr CI mirrors
+# (ghcr.io/thingery/{node,pgvector}, kept by mirror-sync.yml, THI-4401).
+#
+# Residual risk accepted in the THI-4420 review of PR #690: Docker Hub can
+# re-publish a floating tag, leaving the mirror silently pointing at the old
+# bits while every FROM/service reference keeps working — drift that used to
+# surface only as unexplained red CI. This workflow makes it deliberate:
+# daily digest comparison (mirror ⊆ current upstream digest set) + a 24h
+# freshness bound on the last successful mirror-sync, alerts on the
+# "Mirror watchdog alerts" tracking issue, per-run verdict table in the job
+# summary. Findings fail the run (--fail-on-findings): first detection is a
+# red run + issue alert; deduplicated repeats stay green (the issue carries
+# the state). Runbook: docs/mirror-watchdog.md. Ops tooling only — never
+# deploys, never pushes images.
+#
+# Registry reads are anonymous (the same access CI's service-container pulls
+# use), so a ghcr package losing public visibility alerts too. Drills
+# (workflow_dispatch inputs) prove the alert path without touching
+# production state — drill findings live in their own fingerprint namespace.
+on:
+  schedule:
+    # Daily at 05:33 UTC — after mirror-sync's 04:17 run, so a successful
+    # nightly sync is at most ~1.3h old and one missed sync crosses the 24h
+    # freshness bound. Off the hour to avoid scheduled-run congestion.
+    - cron: "33 5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report findings in the run log only, do not write the alert issue"
+        type: boolean
+        default: false
+      drill_drift:
+        description: "Drill: force the drift path for this image to prove the alert path"
+        type: choice
+        options: [none, node, pgvector]
+        default: none
+      drill_stale:
+        description: "Drill: force the staleness path (zero threshold) to prove the alert path"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read # checkout only; the watchdog never writes repo state
+  issues: write # create/append the "Mirror watchdog alerts" tracking issue
+
+concurrency:
+  group: mirror-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Mirror digest watchdog
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Dispatch inputs pass through the environment — never as shell
+          # interpolation in the run block: `${{ }}` inside `run:` is text
+          # spliced into a bash command line (command injection, CWE-78),
+          # while an env var is inert data expanded quoted at use (same rule
+          # as pipeline-watchdog.yml, THI-2220).
+          WATCHDOG_DRY_RUN: ${{ inputs.dry_run }}
+          WATCHDOG_DRILL_DRIFT: ${{ inputs.drill_drift }}
+          WATCHDOG_DRILL_STALE: ${{ inputs.drill_stale }}
+        run: |
+          args=(--fail-on-findings)
+          if [ "${WATCHDOG_DRY_RUN}" = "true" ]; then args+=(--dry-run); fi
+          if [ -n "${WATCHDOG_DRILL_DRIFT}" ] && [ "${WATCHDOG_DRILL_DRIFT}" != "none" ]; then args+=(--drill-drift "${WATCHDOG_DRILL_DRIFT}"); fi
+          if [ "${WATCHDOG_DRILL_STALE}" = "true" ]; then args+=(--drill-stale); fi
+          exec node scripts/check-mirror-watchdog.mjs "${args[@]}"

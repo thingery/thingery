@@ -12,6 +12,7 @@ import pg from "pg";
 import crypto from "node:crypto";
 import express from "express";
 import type Stripe from "stripe";
+import StripeCtor from "stripe";
 import type { Server } from "node:http";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { mountApiRoutes } from "../src/routes.js";
@@ -368,6 +369,64 @@ describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
     const res = await post("/api/payouts/account-session", { cookie: s.cookie }, { set: "activation" });
     expect(res.status).toBe(409);
     expect((await res.json()).code).toBe("payout_schedule_not_manual");
+  });
+
+  // THI-4126: Stripe-side mint failures surface as a structured, retryable
+  // 503 instead of a code-less 500 — the platform shows a retry notice, not
+  // the dead-end "couldn't load" copy. 4xx-shaped Stripe errors are NOT
+  // mapped: our mint params being wrong after another graduation must stay
+  // loud.
+
+  it("account-session: Stripe 5xx on mint → 503 stripe_mint_failed, retryable, audited", async () => {
+    const s = await mkSeller({ onboarded: true });
+    await db.query("UPDATE sellers SET last_credential_auth_at = now() WHERE id = $1", [s.id]);
+    const fake = fakeStripe({
+      "accountSessions.create": () => {
+        throw new StripeCtor.errors.StripeAPIError({ message: "Stripe internal error", statusCode: 500 });
+      },
+    });
+    setStripeForTests(fake.client);
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const res = await post("/api/payouts/account-session", { cookie: s.cookie }, { set: "activation" });
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.code).toBe("stripe_mint_failed");
+    expect(body.retryable).toBe(true);
+    expect(body.error).toMatch(/try again/i);
+    const event = JSON.parse(String(spy.mock.calls.map((c) => String(c[0])).find((l) => l.includes("stripe_mint_failed"))));
+    expect(event).toMatchObject({ type: "stripe_mint_failed", route: "/api/payouts/account-session" });
+    expect(event.sellerId).toBe(s.id);
+    spy.mockRestore();
+  });
+
+  it("account-session: connection failure to Stripe → same 503 stripe_mint_failed", async () => {
+    const s = await mkSeller({ onboarded: true });
+    await db.query("UPDATE sellers SET last_credential_auth_at = now() WHERE id = $1", [s.id]);
+    const fake = fakeStripe({
+      "accountSessions.create": () => {
+        throw new StripeCtor.errors.StripeConnectionError({ message: "An error occurred when sending over the socket" });
+      },
+    });
+    setStripeForTests(fake.client);
+    const res = await post("/api/payouts/account-session", { cookie: s.cookie }, { set: "balance" });
+    expect(res.status).toBe(503);
+    expect((await res.json()).code).toBe("stripe_mint_failed");
+  });
+
+  it("account-session: Stripe 4xx (invalid request) stays a loud code-less 500", async () => {
+    const s = await mkSeller({ onboarded: true });
+    await db.query("UPDATE sellers SET last_credential_auth_at = now() WHERE id = $1", [s.id]);
+    const fake = fakeStripe({
+      "accountSessions.create": () => {
+        throw new StripeCtor.errors.StripeInvalidRequestError({ message: "Unrecognized request URL", statusCode: 404 });
+      },
+    });
+    setStripeForTests(fake.client);
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await post("/api/payouts/account-session", { cookie: s.cookie }, { set: "activation" });
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBeUndefined(); // unmapped — the platform must NOT retry this
+    spy.mockRestore();
   });
 
   it("account-session: 20 mints/hour per seller, then 429 + rate_limit event", async () => {

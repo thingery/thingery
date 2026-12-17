@@ -66,6 +66,37 @@ describe("reputationConfig — kill switch / allowlist (THI-859 spec §4.10, del
     expect(cfg.unknownPlatformTokens).toEqual(["craigslist", "etsy"]);
   });
 
+  it("prototype-chain names on the plain-object registry are dropped, never inherited (THI-859 PR 3 follow-up)", () => {
+    // The registry is a plain object; an indexed lookup `REGISTRY[name]` also hits
+    // Object.prototype members, which would push non-string inherited values into
+    // allowedPlatforms and silence the loud-drop log. The lookup must be own-property
+    // only, so these tokens land in unknownPlatformTokens (fail closed, loud).
+    const cfg = reputationConfig({ REPUTATION_PLATFORMS: "toString,constructor,__proto__,hasOwnProperty" });
+    expect(cfg.allowedPlatforms).toEqual([]);
+    // Tokens are normalized to lowercase by the parser (repo convention); the mixed-case
+    // input above is what makes the inherited-name lookup trigger on unfixed code.
+    expect(cfg.unknownPlatformTokens).toEqual(["tostring", "constructor", "__proto__", "hasownproperty"]);
+  });
+
+  it("no inherited Object.prototype member name ever parses as a platform", () => {
+    const inheritedNames = [
+      "toString",
+      "constructor",
+      "valueOf",
+      "hasOwnProperty",
+      "isPrototypeOf",
+      "propertyIsEnumerable",
+      "toLocaleString",
+      "__proto__",
+      "__defineGetter__",
+    ];
+    const cfg = reputationConfig({ REPUTATION_PLATFORMS: inheritedNames.join(",") });
+    expect(cfg.allowedPlatforms).toEqual([]);
+    expect(cfg.unknownPlatformTokens).toEqual(inheritedNames.map((n) => n.toLowerCase()));
+    // And every dropped value is a plain string token, never an inherited function/object.
+    for (const token of cfg.unknownPlatformTokens) expect(typeof token).toBe("string");
+  });
+
   it("tolerates empty segments and whitespace without flagging them", () => {
     const cfg = reputationConfig({ REPUTATION_PLATFORMS: " , ebay ,, " });
     expect(cfg.allowedPlatforms).toEqual(["ebay"]);

@@ -25,7 +25,12 @@ const GET_ITEM_PAYPAL =
 const CREATE_ORDER_PAYPAL =
   "Off-platform orders for PayPal-enabled sellers carry `payment_channel: 'paypal_direct'` " +
   "and a `payment_url` deep link prefilled with the EUR total; the seller confirms the exact " +
-  "received amount before the order proceeds.";
+  "received amount before the order proceeds. On card-only deployments the orderability fallback is the " +
+  "server-derived channel — card/Stripe, else the seller's PayPal-direct link when get_item's " +
+  "paypal_direct_available is true. paypal_direct_available marks capability; the payment channel is " +
+  "server-derived (when both card and PayPal-direct are possible, card/Stripe wins); explicit payment_mode must " +
+  "match the derived channel — mismatching \"stripe\" is refused 'stripe_unavailable_for_item', " +
+  "\"off_platform\" is refused 'off_platform_disabled'.";
 
 // O5 baseline: the pre-PayPal flag-off descriptions, frozen so any future edit
 // to the flag-off text is a conscious pin update (byte-identity contract).

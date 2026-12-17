@@ -81,7 +81,6 @@ describe("cardOnlyPaymentsBlocker / cardOnlyOrderability precedence (THI-1625 B-
       orderable: false,
       reason: "free_item_not_orderable",
       channel: null,
-      paymentAvailable: false,
     });
     // deeper blocker wins over free for a non-eligible seller: an unconfigured
     // deployment never blames the price (unchanged refusal contract)
@@ -89,13 +88,11 @@ describe("cardOnlyPaymentsBlocker / cardOnlyOrderability precedence (THI-1625 B-
       orderable: false,
       reason: "payments_not_configured",
       channel: null,
-      paymentAvailable: false,
     });
     expect(cardOnlyOrderability(cfg(true, ["NL"]), { priceCents: 100, payoutReady: true, country: "NL" })).toMatchObject({
       orderable: true,
       reason: null,
       channel: "stripe",
-      paymentAvailable: true,
     });
   });
 
@@ -108,7 +105,6 @@ describe("cardOnlyPaymentsBlocker / cardOnlyOrderability precedence (THI-1625 B-
       orderable: true,
       reason: null,
       channel: "paypal_direct",
-      paymentAvailable: false,
     });
     // I4: D5 fires BEFORE the arm — the arm never revives a free item.
     expect(cardOnlyOrderability(cfg(true, null), { priceCents: 0, ...blocked, paypalEligible: true })).toMatchObject({
@@ -229,6 +225,85 @@ describe.skipIf(!available)("itemToPublic card-only surfaces", () => {
   });
 
 
+  // THI-4087 (spec §3.2 derivation core, §8.3c preview half, Security F3/F4):
+  // the arm input rides the same card-only gate — the ONE pure predicate over
+  // the row's PayPal columns. Eligible + stripe-blocked ⇒ orderable with NO
+  // reason and payment_available=false (I1). Every ineligible variant (no
+  // handle / flag off) reproduces the pre-arm refusal byte-for-byte.
+  const armRow = {
+    price_cents: 10000,
+    seller_payout_ready: false,
+    seller_stripe_country: null,
+    paypal_me_username: "mioskopasta",
+    paypal_me_country: "IT",
+    paypal_commercial_attested_at: new Date(),
+  };
+
+  it("THI-4087: arm-eligible + stripe-blocked ⇒ orderable, payment_available false, no reason", () => {
+    process.env.CARD_ONLY_MODE = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    process.env.PAYPAL_DIRECT_ENABLED = "true";
+    process.env.PAYPAL_SELLER_COUNTRIES = "IT";
+
+    const arm = itemToPublic(row(armRow));
+    expect(arm.orderable).toBe(true);
+    expect(arm.payment_available).toBe(false); // I1: orderable ≠ stripe-payable
+    expect(arm.paypal_direct_available).toBe(true); // capability mark (§8.2 worked shape 3)
+    expect(arm).not.toHaveProperty("payment_unavailable_reason");
+
+    // missing handle fails the predicate ⇒ refusal unchanged (byte-identity)
+    const noHandle = itemToPublic(
+      row({ ...armRow, paypal_me_username: null }),
+    );
+    expect(noHandle.orderable).toBe(false);
+    expect(noHandle.payment_available).toBe(false);
+    expect(noHandle.payment_unavailable_reason).toBe("seller_not_payout_ready");
+
+    // currency gates the arm: a USD listing on the same seller stays refused
+    const usd = itemToPublic(row({ ...armRow, currency: "USD" }));
+    expect(usd.orderable).toBe(false);
+    expect(usd.payment_unavailable_reason).toBe("seller_not_payout_ready");
+
+    // I4: price-0 + eligible ⇒ refused free BEFORE the arm (§8.3c)
+    const free = itemToPublic(row({ ...armRow, price_cents: 0 }));
+    expect(free.orderable).toBe(false);
+    expect(free.payment_available).toBe(false);
+    expect(free.payment_unavailable_reason).toBe("free_item_not_orderable");
+
+    // card wins when both channels exist (Stripe-first precedence): payout
+    // gate clear ⇒ stripe channel even for the arm-eligible seller
+    const both = itemToPublic(row({ ...armRow, seller_payout_ready: true, seller_stripe_country: "NL" }));
+    expect(both.orderable).toBe(true);
+    expect(both.payment_available).toBe(true);
+    expect(both.paypal_direct_available).toBe(true);
+    expect(both).not.toHaveProperty("payment_unavailable_reason");
+  });
+
+  it("THI-4087 §8.2 worked shapes: stripe-only seller stays byte-identical; kill-switch on with settings present", () => {
+    process.env.CARD_ONLY_MODE = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    process.env.PAYPAL_DIRECT_ENABLED = "true";
+    process.env.PAYPAL_SELLER_COUNTRIES = "IT";
+
+    // worked shape 1: stripe-only seller (no handle) — mark absent, orderable
+    // per stripe gate: byte-identical to pre-arm
+    const stripeOnly = itemToPublic(row({ seller_payout_ready: true, seller_stripe_country: "NL" }));
+    expect(stripeOnly.orderable).toBe(true);
+    expect(stripeOnly.payment_available).toBe(true);
+    expect(stripeOnly).not.toHaveProperty("paypal_direct_available");
+    expect(stripeOnly).not.toHaveProperty("payment_unavailable_reason");
+  });
+
+  it("THI-4087: kill switch off ⇒ eligible seller still refused (flag-off byte-identity)", () => {
+    process.env.CARD_ONLY_MODE = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    process.env.PAYPAL_SELLER_COUNTRIES = "IT"; // PAYPAL_DIRECT_ENABLED unset
+    const off = itemToPublic(row(armRow));
+    expect(off.orderable).toBe(false);
+    expect(off.payment_available).toBe(false);
+    expect(off.payment_unavailable_reason).toBe("seller_not_payout_ready");
+  });
+
   it("flag ON: rows without seller data keep today's shape (no card-only fields)", () => {
     process.env.CARD_ONLY_MODE = "true";
     const bare = itemToPublic(row()) as Record<string, unknown>;
@@ -332,6 +407,22 @@ describe.skipIf(!available)("card-only tool surfaces (DB): create_listing/update
     process.env.STRIPE_SECRET_KEY = "sk_test_k1";
     await db.query(
       "UPDATE sellers SET stripe_account_id = 'acct_x', stripe_onboarded_at = now(), stripe_account_country = 'NL' WHERE id = $1",
+      [sellerId],
+    );
+    const { body } = await callTool("create_listing", createArgs());
+    expect(body.created).toBe(true);
+    expect(body).not.toHaveProperty("warning");
+  });
+
+  it("THI-4087 §8.3d: arm-orderable seller publishes WITHOUT the payout warning", async () => {
+    process.env.CARD_ONLY_MODE = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    process.env.PAYPAL_DIRECT_ENABLED = "true";
+    process.env.PAYPAL_SELLER_COUNTRIES = "IT";
+    // stripe payout-blocked, but PayPal-direct complete ⇒ buyers CAN order ⇒
+    // "finish payout onboarding" would be false — the shared gate suppresses.
+    await db.query(
+      "UPDATE sellers SET paypal_me_username = 'mioskopasta', paypal_me_country = 'IT', paypal_commercial_attested_at = now() WHERE id = $1",
       [sellerId],
     );
     const { body } = await callTool("create_listing", createArgs());

@@ -1,5 +1,8 @@
 # --- build stage ---
-FROM node:22-alpine AS build
+# THI-4401: node image pulled from the org's verbatim ghcr mirror (see
+# .github/workflows/mirror-sync.yml) — Docker Hub's shared-IP rate limits
+# were locking CI base-image pulls at random.
+FROM ghcr.io/thingery/node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -18,7 +21,7 @@ CMD ["npx", "tsx", "watch", "src/index.ts"]
 
 # --- runtime stage (the image docker-compose.prod.yml deploys; named so CI
 # can gate PRs on building exactly this stage — THI-2333) ---
-FROM node:22-alpine AS runtime
+FROM ghcr.io/thingery/node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./

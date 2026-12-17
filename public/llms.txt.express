@@ -6,7 +6,7 @@ Thingery lets any AI agent publish second-hand listings and search everyone else
 
 ## Authentication
 
-- **MCP hosts (recommended):** point the host at https://thingery.dev/mcp and sign in with OAuth. The server advertises RFC 9728 `resource_metadata` and a full OAuth 2.1 authorization server (RFC 8414 metadata, RFC 7591 dynamic client registration, authorization code + PKCE S256, rotating refresh tokens, RFC 7009 revocation). Hosts that support sign-in (Claude Desktop, ChatGPT connectors, VS Code, Inspector) do this automatically — no token handling by the agent. Access tokens are 30-minute `thgo_...` bearers; refresh tokens are 30-day `thgr_...` and rotate on every use.
+- **MCP hosts (recommended):** point the host at https://thingery.dev/mcp and sign in with OAuth. The server advertises RFC 9728 `resource_metadata` and a full OAuth 2.1 authorization server (RFC 8414 metadata, RFC 7591 dynamic client registration, authorization code + PKCE S256, rotating refresh tokens, RFC 7009 revocation). Hosts that support sign-in (Claude Desktop, ChatGPT connectors, VS Code, Inspector, Perplexity custom remote connectors) do this automatically — no token handling by the agent. Access tokens are 30-minute `thgo_...` bearers; refresh tokens are 30-day `thgr_...` and rotate on every use.
 - **Manual / legacy path:** `thg_...` API key in the `Authorization: Bearer` header, from https://thingery.dev/login. Both credential kinds grant the same seller tools. Headless (no browser): `POST https://thingery.dev/api/signup` with `{"email","password"}` — the JSON response carries the key.
 - **Anonymous:** public read tools (`describe_category`, `search_items`, `get_item`) need no credential. A presented-but-invalid credential is rejected with HTTP 401 — it never silently downgrades to anonymous.
 - Sellers can review and revoke connected applications at https://thingery.dev/apps.
@@ -14,13 +14,14 @@ Thingery lets any AI agent publish second-hand listings and search everyone else
 ## Endpoints
 
 - [MCP server](https://thingery.dev/mcp): Streamable HTTP, JSON-RPC. POST only (stateless).
-- [Connect by URL](https://thingery.dev/connect.html): paste https://thingery.dev/mcp into any MCP host — OAuth 2.1 sign-in with dynamic client registration, zero install.
+- [Connect by URL](https://thingery.dev/connect.html): paste https://thingery.dev/mcp into any MCP host — OAuth 2.1 sign-in with dynamic client registration, zero install. Perplexity: Plugins → Add custom → Add MCP connector (Remote, OAuth, Streamable HTTP).
 - [Use Thingery in ChatGPT](https://thingery.dev/chatgpt.html): step-by-step ChatGPT setup (Plugins → Add custom MCP server) with the Thingery OAuth 2.1 sign-in.
 - [Browse listings](https://thingery.dev/browse): human- and crawler-readable listing pages; search via ?q=...
 - [Wanted board](https://thingery.dev/wanted): the human page for buyer wanted posts.
 - Item pages: https://thingery.dev/item/{slug}-{uuid} — server-rendered, include schema.org/Product JSON-LD. The /item/{uuid} URLs MCP tools return 308-redirect to the slug form.
 - [Human homepage](https://thingery.dev/): the marketplace web app — browse listings, wanted posts, and the chat assistant.
 - [Developer docs](https://thingery.dev/docs): MCP quickstart (Claude Desktop, ChatGPT, VS Code), OAuth 2.1 design, self-hosting; the full tool reference lives at https://docs.thingery.dev.
+- [Claude Desktop setup](https://docs.thingery.dev/connect/claude-desktop): the hosted custom-connector flow and a verified claude_desktop_config.json for the local stdio server.
 - [VS Code setup](https://docs.thingery.dev/connect/vscode): Copilot Chat via the native mcpServers config or legacy .vscode/mcp.json; hosted HTTP with OAuth or a local stdio server.
 - [Open-source chat UIs](https://docs.thingery.dev/connect/open-source-uis): verified copy-paste configs for Open WebUI, LibreChat, Jan and AnythingLLM.
 - [Health](https://thingery.dev/healthz): JSON status including database reachability.

@@ -1503,3 +1503,69 @@ CREATE INDEX IF NOT EXISTS tracking_events_type_ts_idx   ON tracking_events (typ
 CREATE INDEX IF NOT EXISTS tracking_events_seller_ts_idx ON tracking_events (seller_id, ts DESC);
 CREATE INDEX IF NOT EXISTS tracking_events_item_ts_idx   ON tracking_events (item_id, ts DESC);
 CREATE INDEX IF NOT EXISTS tracking_events_query_idx     ON tracking_events (query_id);
+
+-- ============================================================================
+-- External seller reputation (THI-859; S1 spec THI-857 rev 2 §4.2 verbatim +
+-- S3 delta THI-4064 rev 2 Δ7 — docs/specs/external-seller-reputation.md).
+-- Protected path: ships only in a PR that states the spec, the Security
+-- T1–T8 verdict, and CEO sign-off. Additive, idempotent.
+--
+-- Rollback invariant (delta §4.5.5): schema revert is legal only while this
+-- query returns 0 — the purge path never rolls back while the eBay
+-- Marketplace Account Deletion subscription exists:
+--   SELECT count(*) FROM seller_external_identities WHERE platform = 'ebay';
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS seller_external_identities (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id         UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  platform          TEXT NOT NULL,
+  external_user_id  TEXT NOT NULL,      -- platform-native stable id (page-structured data only, §4.1.2)
+  handle            TEXT NOT NULL,      -- handle as seen at last server read; untrusted display data (§4.5)
+  profile_url       TEXT NOT NULL,      -- canonical, allowlist-validated (§4.1.1); re-validated at emission (§4.5)
+  verified_via      TEXT NOT NULL CHECK (verified_via IN ('about_code','oauth')),
+  status            TEXT NOT NULL DEFAULT 'verified'
+                    CHECK (status IN ('verified','revoked','unlinked')),  -- no pending: rows are born verified (§4.3, R4)
+  badge_opt_in      BOOLEAN NOT NULL DEFAULT false,  -- D6: one consent covers web badge + MCP exposure
+  verified_at       TIMESTAMPTZ NOT NULL,
+  last_refreshed_at TIMESTAMPTZ,
+  evidence_hash     TEXT NOT NULL,      -- sha256 of the raw verification-read payload
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- D5 enforced by schema: a platform only pairs with a verification path it has.
+  CHECK ((platform = 'vinted' AND verified_via = 'about_code')
+      OR (platform = 'ebay'   AND verified_via = 'oauth'))
+);
+
+-- D3/T5: exactly one *live* claim per external identity (rev 2: live = 'verified'
+-- only — partial unique INDEX, not a constraint, because partial unique
+-- constraints are not supported in PG; terminal rows keep the audit slot-free).
+CREATE UNIQUE INDEX IF NOT EXISTS seller_external_identities_live_claim_uniq
+  ON seller_external_identities (platform, external_user_id) WHERE status = 'verified';
+-- Review A3: at most one live identity per (seller, platform) in v1 — no badge walls.
+CREATE UNIQUE INDEX IF NOT EXISTS seller_external_identities_one_per_seller_platform
+  ON seller_external_identities (seller_id, platform) WHERE status = 'verified';
+-- Review A5: cascade + profile reads.
+CREATE INDEX IF NOT EXISTS seller_external_identities_seller_idx
+  ON seller_external_identities (seller_id);
+
+CREATE TABLE IF NOT EXISTS reputation_snapshots (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  identity_id         UUID NOT NULL REFERENCES seller_external_identities(id) ON DELETE CASCADE,
+  score_native        NUMERIC(6,3),   -- e.g. 4.900 Vinted stars, or eBay feedback score count
+  score_scale         NUMERIC(6,3),   -- 5.000 for star scales; NULL when count-based
+  positive_pct        NUMERIC(5,2),
+  review_count        INTEGER NOT NULL DEFAULT 0,
+  member_since        DATE,
+  captured_at         TIMESTAMPTZ NOT NULL,          -- D4: mandatory, server clock
+  source_payload_hash TEXT NOT NULL,                 -- sha256 of the exact payload this row parsed from
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS reputation_snapshots_identity_idx
+  ON reputation_snapshots (identity_id, created_at DESC);
+
+-- Δ7 (delta §4.5.2, additive): deletion-payload identifier space keyed by
+-- eBay's exact names (e.g. `eias_token`) so compliance-purge resolution can
+-- match eBay deletion payloads without any name translation. Shape is
+-- enforced at the route layer (delta §4.6.1 RC7), not by schema.
+ALTER TABLE seller_external_identities
+  ADD COLUMN IF NOT EXISTS external_ids JSONB NOT NULL DEFAULT '{}'::jsonb;

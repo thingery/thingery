@@ -914,9 +914,14 @@ requests" — observed in pr-drill run 50263163723 (2026-12-18), i.e. the
 THI-4484 drill failing loudly exactly as designed instead of at the next real
 upstream re-publish.
 
-**Decision (Security, 2026-12-18): ENABLED.** It is a precondition for the
+**Decision (Security, 2026-12-18): ENABLE.** It is a precondition for the
 drift PR to exist; without it the pin-update loop is dead code and upstream
-re-publishes stay red-only with no automated fix.
+re-publishes stay red-only with no automated fix. Execution note: the flip
+is org-gated — the repo-level PUT returns 409 "The organization does not
+allow GitHub Actions to create and approve pull requests" (verified
+2026-12-18), so the org-level workflow-permissions policy must be enabled
+first by an org admin, then the repo can opt in. Until that lands, drift
+stays red-only with the THI-4468 watchdog as the escalation path.
 
 Trust analysis:
 

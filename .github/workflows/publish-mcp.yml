@@ -34,7 +34,10 @@ jobs:
     # describe.skipIf(!dbAvailable) and the release gate tests less than CI.
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        # THI-4401: verbatim ghcr mirror of pgvector/pgvector:pg16 (kept in sync
+        # by mirror-sync.yml) — service containers initialize before any step,
+        # so they cannot authenticate; ghcr is not IP-rate-limited like Docker Hub.
+        image: ghcr.io/thingery/pgvector:pg16
         env:
           POSTGRES_USER: thingery
           POSTGRES_PASSWORD: thingery

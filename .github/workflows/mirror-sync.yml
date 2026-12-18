@@ -126,7 +126,12 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: mirror
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 20m, not 15m (THI-4510 minor 8b): the worst-case inspect retry ladder
+    # in update-mirror-pins.sh (8 attempts x escalating backoff x 2 refs
+    # x 2 pairs ≈ 12-13 min) must not collide with the job timeout — a
+    # rate-limit stall should end as a visible script failure, not an
+    # ambiguous timeout kill with the same red outcome and worse signal.
+    timeout-minutes: 20
     permissions:
       contents: write
       pull-requests: write
@@ -135,9 +140,24 @@ jobs:
         with:
           persist-credentials: false
       - name: Check pins == mirror == upstream (exit 1 drift, 3 anomaly)
-        run: bash scripts/update-mirror-pins.sh check
+        id: pins
+        # The default `bash -e` shell would kill the step before the code
+        # could be captured, so collect it explicitly and re-fail with it.
+        run: |
+          set +e
+          bash scripts/update-mirror-pins.sh check
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
       - name: Open/update digest-pin update PR (drift only)
-        if: failure()
+        # Gate on the captured exit code, not `failure()` (THI-4510 minor
+        # 8a): failure() also fires on hygiene (2) / anomaly (3). Today
+        # that is inert — --write refuses on anomaly, writes nothing on
+        # hygiene, and the git-diff guard below stops transient drift —
+        # but the gate should state the only case it serves: drift (1).
+        # !cancelled() lets the condition be evaluated after the failed
+        # check step; an empty/0/2/3 code never matches.
+        if: ${{ !cancelled() && steps.pins.outputs.code == '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: chore/mirror-pin-update

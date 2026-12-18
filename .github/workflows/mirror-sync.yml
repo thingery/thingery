@@ -7,6 +7,11 @@
 # (library/node, pgvector/pgvector) — never rebuilt, never modified. The
 # upstream digest of every sync is recorded in the job summary so a mirror
 # tag can always be traced back to the exact upstream image.
+# THI-4467: ci.yml/Dockerfile consume the mirrors BY DIGEST (see
+# scripts/update-mirror-pins.sh), so a mutated or re-pushed mirror tag
+# cannot silently change what CI runs; the drift-check job below keeps the
+# pins converged with upstream and opens the digest-update PR when the
+# upstream tag moves.
 #
 # Push uses the ephemeral workflow token (no stored secret — same pattern as
 # deploy.yml's ghcr login, THI-3068). The packages must stay PUBLIC: the
@@ -27,7 +32,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: mirror-sync
@@ -36,6 +40,11 @@ concurrency:
 jobs:
   mirror:
     runs-on: ubuntu-latest
+    # THI-4467 (zizmor): packages: write is scoped to the one job that pushes
+    # the mirrors; the workflow-level token stays contents: read.
+    permissions:
+      contents: read
+      packages: write
     if: |
       github.event_name != 'pull_request' ||
       (
@@ -83,3 +92,70 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_USER" --password-stdin
           docker push "$TARGET"
           docker logout ghcr.io
+
+  # THI-4467: pinned-digest drift check. Runs right after the sync (needs:
+  # mirror) so a fresh upstream re-publish is already mirrored before pins
+  # are compared. Three-way invariant per image: pinned digest (what CI
+  # consumes) == ghcr mirror tag == upstream linux/amd64 manifest.
+  #   drift (exit 1): upstream re-published, mirror followed — the job goes
+  #     red AND the digest-update PR below re-pins consumption. Red is the
+  #     signal; the PR is the fix. Merging it is an ordinary CI-gated PR.
+  #   anomaly (exit 3): mirror tag matches neither pins nor upstream —
+  #     possible mirror tampering or a failed sync push. Never auto-pinned;
+  #     needs eyes (THI-4468 watchdog owns the escalation path).
+  # hygiene (exit 2): unpinned/inconsistent refs — fails the PR that did it.
+  # Note on the update PR: PRs created with GITHUB_TOKEN do not trigger
+  # workflow events, so its checks populate only after a maintainer push —
+  # the pin diff is mechanical digest strings and mirror-verified by this
+  # job before the PR exists. Merge still requires green checks + review
+  # like every PR (THI-36 / branch protection).
+  drift-check:
+    name: Mirror pin drift (THI-4467)
+    if: github.event_name != 'pull_request'
+    needs: mirror
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check pins == mirror == upstream (exit 1 drift, 3 anomaly)
+        run: bash scripts/update-mirror-pins.sh check
+      - name: Open/update digest-pin update PR (drift only)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: chore/mirror-pin-update
+        run: |
+          set -euo pipefail
+          out=$(bash scripts/update-mirror-pins.sh --write)
+          printf '%s\n' "$out"
+          if git diff --quiet; then
+            echo "::notice::drift was transient (pins already current) — no PR needed"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add -A
+          git commit -q -m "ops(mirrors): re-pin ghcr mirror digests to current upstream (automated THI-4467 drift update)"
+          git push -q --force origin "$BRANCH"
+          title="ops(mirrors): re-pin ghcr mirror digests to current upstream (THI-4467)"
+          { echo "Automated digest-pin update opened by the mirror-sync drift-check (THI-4467).";
+            echo;
+            echo '```'; echo "$out"; echo '```';
+            echo;
+            echo "The pinned refs in Dockerfile + ci.yml are the only change; update-mirror-pins.sh verified each new digest is served verbatim by the ghcr mirror before writing.";
+            echo;
+            echo "PRs created with GITHUB_TOKEN do not trigger CI events — push any commit to this branch (or re-run the checks) to populate them; merge still requires green checks + review like every PR.";
+          } > body.md
+          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file body.md
+          else
+            gh pr create --base main --head "$BRANCH" --title "$title" --body-file body.md
+          fi
+          rm -f body.md

@@ -5,10 +5,10 @@
 This repo's CI no longer pulls anything from Docker Hub. The two upstream images
 CI depends on are mirrored verbatim into the org's ghcr:
 
-| Upstream (Docker Hub)      | Mirror (ghcr)                          | Used by                        |
-| -------------------------- | -------------------------------------- | ------------------------------ |
-| `node:22-alpine`           | `ghcr.io/thingery/node:22-alpine`      | `Dockerfile` build/runtime     |
-| `pgvector/pgvector:pg16`   | `ghcr.io/thingery/pgvector:pg16`   | `verify` service container (`ci.yml`) |
+| Upstream (Docker Hub)    | Mirror (ghcr)                     | CI consumes (digest pin, THI-4467)                       | Used by                                |
+| ------------------------ | --------------------------------- | -------------------------------------------------------- | -------------------------------------- |
+| `node:22-alpine`         | `ghcr.io/thingery/node:22-alpine` | `ghcr.io/thingery/node:22-alpine@sha256:b68355f52e…`     | `Dockerfile` build/runtime             |
+| `pgvector/pgvector:pg16` | `ghcr.io/thingery/pgvector:pg16`  | `ghcr.io/thingery/pgvector:pg16@sha256:e838cd233b…`      | `verify` service container (`ci.yml`)  |
 
 
 ## Why (incident record, 2026-12-16)
@@ -40,12 +40,26 @@ pull-auth error before any step runs.
   dispatch). Each job pulls the upstream tag (8 retries with backoff) and
   pushes the retagged image to ghcr.
 - Tags track upstream: the mirror tag always points at whatever the upstream
-  tag resolves to at sync time. Digest changes upstream are picked up on the
-  next daily sync; nothing pins digests here by design (CI wants the moving
-  `:22-alpine` / `:pg16` tags, same as before).
+  tag resolves to at sync time. CI does not consume these tags directly —
+  see "Digest pins (post-THI-4467)" below for how upstream moves reach CI.
 - First-publish bootstrap: label a same-repo PR `mirror-bootstrap` to run the
   sync from that PR's head (this is how the mirrors were created, run
   49905152935, before the mirrored `ci.yml`/`Dockerfile` landed on main).
+
+## Digest pins (post-THI-4467)
+
+CI consumes the mirrors **by digest**, not by tag: the `Dockerfile`
+build/runtime stages and `verify`'s pgvector service container pin exact
+manifests (current values live in `Dockerfile` and `ci.yml`; the table above
+shows them short-form). A mutated or re-pushed mirror tag therefore cannot
+silently change what CI runs.
+
+Convergence with upstream is automated: after each daily sync, the
+`drift-check` job runs `scripts/update-mirror-pins.sh check`; if upstream
+moved, the job opens (or updates) a `chore/mirror-pin-update` PR carrying the
+new digests — each verified to be served verbatim by the ghcr mirror before
+anything is written. That PR merges like any other (green checks + review),
+and merging it is what moves CI onto the new upstream content.
 
 ## Runbook: mirror verification / re-publish
 
@@ -53,9 +67,11 @@ pull-auth error before any step runs.
    Both matrix jobs green + digests in the step summary = healthy.
 2. Verify anonymous pull (any box, `docker logout ghcr.io` first):
    `docker pull ghcr.io/thingery/node:22-alpine && docker pull ghcr.io/thingery/pgvector:pg16`
-3. Upstream tag moved and CI needs it now: run
-   `gh workflow run mirror-sync --repo thingery/thingery`, then confirm both
-   jobs green before merging anything that depends on the new content.
+3. Upstream tag moved and CI needs the new content now: run
+   `gh workflow run mirror-sync --repo thingery/thingery` and confirm both
+   sync jobs green; the `drift-check` job then opens (or updates) a
+   `chore/mirror-pin-update` PR — merge it (green checks + review, like any
+   PR) to move CI's digest pins onto the new content.
 4. Mirror push fails (ghcr outage): CI keeps working off the last synced tag —
    do not point CI back at Docker Hub; wait for ghcr recovery and re-run.
 5. Upstream pull fails (Docker Hub lockout recurrence): the 8× retry rides out

@@ -23,17 +23,22 @@
 
 import { pool } from "./db.js";
 
-export type TrackingEventType = "query" | "impression" | "click_out" | "click_out_404";
+export type TrackingEventType = "query" | "impression" | "click_out" | "click_out_404" | "external_click_out";
 
 /** Fixed reason enum for click_out_404 rows (schema CHECK; P7's watermark
- *  hook consumes the availability subset — spec §3.5). */
+ *  hook consumes the availability subset — spec §3.5). THI-4574 rev 2 (F3)
+ *  adds `external_missing`: an external offer that cannot be redirected
+ *  (removed/blocked at the source, or its stored URL failed the click-time
+ *  registry-domain discipline). It is a NON-availability reason — it says
+ *  nothing about any first-party item's stock. */
 export type ClickOut404Reason =
   | "item_malformed_id"
   | "item_missing"
   | "item_not_live"
   | "shop_not_onboarded"
   | "no_external_url"
-  | "external_url_invalid";
+  | "external_url_invalid"
+  | "external_missing";
 
 const CLICK_OUT_404_REASONS: readonly ClickOut404Reason[] = [
   "item_malformed_id",
@@ -42,18 +47,25 @@ const CLICK_OUT_404_REASONS: readonly ClickOut404Reason[] = [
   "shop_not_onboarded",
   "no_external_url",
   "external_url_invalid",
+  "external_missing",
 ];
 
-/** 404 reasons where NO items row exists (input isn't a UUID / unknown id):
- *  the FK forces item_id NULL for these — the emitter's per-reason fixed
- *  shape sets it (DDL stays permissive-nullable, spec §3.3). */
-const ITEM_LESS_404_REASONS: readonly ClickOut404Reason[] = ["item_malformed_id", "item_missing"];
+/** 404 reasons where NO items row exists (input isn't a UUID / unknown id /
+ *  external-offer failures — the FK forces item_id NULL for these; the
+ *  emitter's per-reason fixed shape sets it, spec §3.3 + THI-4574 F3). */
+const ITEM_LESS_404_REASONS: readonly ClickOut404Reason[] = [
+  "item_malformed_id",
+  "item_missing",
+  "external_missing",
+];
 
 /** Reasons that are NOT availability signals (never re-checked by P7):
- *  garbage ids and un-onboarded shops say nothing about a listing's stock. */
+ *  garbage ids, un-onboarded shops, and external-offer failures say nothing
+ *  about a first-party listing's stock (THI-4574 F3 pin). */
 export const NON_AVAILABILITY_404_REASONS: readonly ClickOut404Reason[] = [
   "item_malformed_id",
   "shop_not_onboarded",
+  "external_missing",
 ];
 
 export type TrackingChannel = "web" | "mcp" | "api";
@@ -101,6 +113,8 @@ export interface TrackingEventInput {
   itemId?: string | null;
   sellerId?: string | null;
   queryId?: string | null;
+  /** external_click_out only (THI-4574 F2): the external_listings row. */
+  externalListingId?: string | null;
   channel?: TrackingChannel;
   reason?: ClickOut404Reason;
   details?: QueryEventDetails;
@@ -111,6 +125,7 @@ export interface TrackingEventRow {
   itemId: string | null;
   sellerId: string | null;
   queryId: string | null;
+  externalListingId: string | null;
   type: TrackingEventType;
   channel: TrackingChannel;
   reason: ClickOut404Reason | null;
@@ -129,8 +144,26 @@ export function toEventRow(input: TrackingEventInput): Omit<TrackingEventRow, "i
   const itemId = isUuid(input.itemId) ? input.itemId : null;
   const sellerId = isUuid(input.sellerId) ? input.sellerId : null;
   const queryId = isUuid(input.queryId) ? input.queryId : null;
+  const externalListingId = isUuid(input.externalListingId) ? input.externalListingId : null;
   const channel: TrackingChannel =
     input.channel === "mcp" || input.channel === "api" ? input.channel : "web";
+
+  if (input.type === "external_click_out") {
+    // THI-4574 F2, symmetric guards: an external click carries ONLY the
+    // external listing (no item — external offers are not items; no query —
+    // Phase 1 /external browse creates no core-side query rows; no reason).
+    if (!externalListingId || itemId || sellerId || queryId) return null;
+    return {
+      type: "external_click_out",
+      itemId: null,
+      sellerId: null,
+      queryId: null,
+      externalListingId,
+      channel,
+      reason: null,
+      details: {},
+    };
+  }
 
   if (input.type === "query") {
     // Query rows never carry an item (schema guard: query_no_item_check).
@@ -140,6 +173,7 @@ export function toEventRow(input: TrackingEventInput): Omit<TrackingEventRow, "i
       itemId: null,
       sellerId,
       queryId: null, // a query row IS the query — it never references another
+      externalListingId: null,
       channel,
       reason: null,
       // Re-clamp through the fixed-shape builder: this stays the single
@@ -149,7 +183,7 @@ export function toEventRow(input: TrackingEventInput): Omit<TrackingEventRow, "i
   }
   if (input.type === "impression" || input.type === "click_out") {
     if (!itemId) return null;
-    return { type: input.type, itemId, sellerId, queryId, channel, reason: null, details: {} };
+    return { type: input.type, itemId, sellerId, queryId, externalListingId: null, channel, reason: null, details: {} };
   }
   // click_out_404
   const reason = input.reason;
@@ -158,8 +192,9 @@ export function toEventRow(input: TrackingEventInput): Omit<TrackingEventRow, "i
   return {
     type: "click_out_404",
     itemId: noItem ? null : itemId,
-    sellerId,
+    sellerId: noItem && reason === "external_missing" ? null : sellerId,
     queryId,
+    externalListingId: null, // schema F2: only external_click_out carries it
     channel,
     reason,
     details: {},
@@ -197,10 +232,10 @@ async function insertEvent(input: TrackingEventInput): Promise<string | null | u
     const row = toEventRow(input);
     if (!row) return null;
     const insert = pool.query<{ id: string }>(
-      `INSERT INTO tracking_events (type, item_id, seller_id, query_id, channel, reason, details)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+      `INSERT INTO tracking_events (type, item_id, seller_id, query_id, external_listing_id, channel, reason, details)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
        RETURNING id`,
-      [row.type, row.itemId, row.sellerId, row.queryId, row.channel, row.reason, JSON.stringify(row.details)],
+      [row.type, row.itemId, row.sellerId, row.queryId, row.externalListingId, row.channel, row.reason, JSON.stringify(row.details)],
     );
     const raced = await Promise.race([
       insert,

@@ -85,8 +85,12 @@ export function parseIsoDate(value: unknown): string | undefined {
 
 /** Shared candidate→NormalizedListing gate. `raws` carries the raw source
  *  fields; `built` carries adapter-built strings (title/price already
- *  parsed by the caller). Returns null + increments the matching drop
- *  counter on any gate failure. */
+ *  parsed by the caller). Category provenance policy (spec §7.3): the
+ *  ROW-level category is preferred; the backfill query's registry category
+ *  (`fallbackCategory`) is used only when the row-level value is absent or
+ *  unmapped — the registry queries are curated with a named category, and
+ *  the raw row stays in `raw` for audit. Returns null + increments the
+ *  matching drop counter on any gate failure. */
 export function gateListing(
   src: ExternalSource,
   candidate: {
@@ -96,6 +100,7 @@ export function gateListing(
     currency: unknown;
     sourceUrl: unknown;
     sourceCategory: unknown;
+    fallbackCategory?: unknown;
     sourceCondition: unknown;
   },
   drops: AdapterDrops,
@@ -104,7 +109,11 @@ export function gateListing(
     drops.malformed++;
     return null;
   }
-  const category = mapCategory(src, candidate.sourceCategory);
+  let rawCategory = candidate.sourceCategory;
+  if (mapCategory(src, rawCategory) === null && candidate.fallbackCategory !== undefined) {
+    rawCategory = candidate.fallbackCategory;
+  }
+  const category = mapCategory(src, rawCategory);
   if (category === null) {
     drops.unmapped_category++;
     return null;
@@ -131,7 +140,7 @@ export function gateListing(
     sourceUrl: url,
     category,
     condition: cond.condition,
-    sourceCategory: normalizeSourceValue(String(candidate.sourceCategory)),
+    sourceCategory: normalizeSourceValue(String(rawCategory)),
     sourceCondition: typeof candidate.sourceCondition === "string" && candidate.sourceCondition.length > 0 ? String(candidate.sourceCondition) : undefined,
   };
 }

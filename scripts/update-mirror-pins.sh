@@ -26,23 +26,34 @@
 #                         digest-update PR that re-pins consumption.
 #                      2  unpinned or inconsistent mirror refs in the
 #                         tracked files (pin hygiene broken — the daily
-#                         drift-check goes red until the consumer is
-#                         pinned or removed)
+#                         drift-check goes red, and ci.yml's offline
+#                         hygiene step (THI-4484) fails the PR that
+#                         introduced the breakage)
 #                      3  mirror anomaly: the ghcr tag matches neither the
 #                         pins nor upstream (possible mirror tampering or a
 #                         failed sync). NEVER auto-updated — needs eyes;
 #                         the THI-4468 watchdog owns the escalation signal.
 #                      4  operational failure (registry unreachable after
 #                         retries)
+#   hygiene          offline subset of check (THI-4484): only the exit-2
+#                    conditions above — every mirror ref digest-pinned and
+#                    consistent across files. No registry access, so CI can
+#                    gate every PR on it (wired into ci.yml's verify job);
+#                    exit codes 0 (hygiene ok) and 2 (hygiene broken) only.
 #   --write          rewrite the pins to the current upstream linux/amd64
 #                    digests. Refuses (exit 3) unless the ghcr mirror already
 #                    serves exactly those manifests, so this only ever pins
-#                    content the sync verified verbatim.
+#                    content the sync verified verbatim. Refuses (exit 2)
+#                    when a consumer is missing or inconsistently pinned:
+#                    --write re-pins existing consumption, it never adds a
+#                    first pin or picks between conflicting ones.
 #
 # Upstream/mirror digest discovery is metadata-only (docker buildx
 # imagetools inspect — no image pulls), with the same Docker Hub 429
 # backoff pattern as mirror-sync.yml. Run from anywhere in the repo:
-#   bash scripts/update-mirror-pins.sh check
+#   bash scripts/update-mirror-pins.sh check    # full three-way (network)
+#   bash scripts/update-mirror-pins.sh hygiene  # offline pin-presence gate
+#   bash scripts/update-mirror-pins.sh --write  # re-pin to upstream (network)
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -144,7 +155,15 @@ if [[ "${1:-check}" == "--write" ]]; then
       exit 3
     fi
     mapfile -t pins < <(pinned_digests "$mirror_ref")
-    if (( ${#pins[@]} != 1 )) || [[ "${pins[0]}" == "$up" ]]; then
+    if (( ${#pins[@]} == 0 )); then
+      echo "FAIL: no digest pin for $mirror_ref in $(printf '%s ' "${FILES[@]}") — nothing written; --write re-pins existing consumption, it does not add a first pin (hygiene exit 2)" >&2
+      exit 2
+    fi
+    if (( ${#pins[@]} > 1 )); then
+      echo "FAIL: inconsistent pins for $mirror_ref (${pins[*]}) — nothing written; fix pin hygiene first, --write will not pick between pins" >&2
+      exit 2
+    fi
+    if [[ "${pins[0]}" == "$up" ]]; then
       echo "ok: $mirror_ref already pinned to $up"
       continue
     fi
@@ -156,6 +175,35 @@ if [[ "${1:-check}" == "--write" ]]; then
     echo "pins already current; nothing to write"
   fi
   exit 0
+fi
+
+# --- hygiene mode (offline subset of check; THI-4484) ---------------------
+# PR-gated in ci.yml's verify job: exit-2 conditions only (pin presence and
+# consistency), no registry reads — a PR that breaks pin hygiene fails
+# itself instead of waiting for the next daily drift-check to go red.
+if [[ "${1:-check}" == "hygiene" ]]; then
+  exit_code=0
+  for pair in "${PAIRS[@]}"; do
+    mirror_ref=${pair##*|}
+    mapfile -t pins < <(pinned_digests "$mirror_ref")
+    bare=$(bare_ref_count "$mirror_ref")
+    if (( bare > 0 )); then
+      echo "FAIL: $mirror_ref appears $bare time(s) WITHOUT a @sha256 digest pin ($(printf '%s ' "${FILES[@]}"))" >&2
+      exit_code=2
+    elif (( ${#pins[@]} == 0 )); then
+      echo "FAIL: $mirror_ref not found in $(printf '%s ' "${FILES[@]}") — pin or remove the consumer" >&2
+      exit_code=2
+    elif (( ${#pins[@]} > 1 )); then
+      echo "FAIL: inconsistent pins for $mirror_ref: ${pins[*]}" >&2
+      exit_code=2
+    else
+      echo "ok: $mirror_ref pinned (${pins[0]})"
+    fi
+  done
+  if (( exit_code == 0 )); then
+    echo "mirror pin hygiene ok (digest VALUES are compared by check mode / drift-check)"
+  fi
+  exit "$exit_code"
 fi
 
 # --- check mode (default) ------------------------------------------------

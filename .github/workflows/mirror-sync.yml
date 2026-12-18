@@ -24,6 +24,15 @@ on:
     # Daily at 04:17 UTC — off the hour to avoid scheduled-run congestion.
     - cron: "17 4 * * *"
   workflow_dispatch:
+    # THI-4484: pr_drill exercises the drift-PR path end-to-end (git push
+    # auth under persist-credentials: false, branch create, gh pr
+    # create/view/close with the ephemeral token) without waiting for real
+    # upstream drift. Self-cleaning — see the pr-drill job below.
+    inputs:
+      pr_drill:
+        description: "Run the drift-PR path drill (push + open + close a throwaway PR)"
+        type: boolean
+        default: false
   # Bootstrap path (THI-4401): adding the `mirror-bootstrap` label to a PR
   # runs a publish from the PR head so the mirrors exist before the mirrored
   # ci.yml/Dockerfile land on main. Same-repo heads only; forks never push.
@@ -103,7 +112,10 @@ jobs:
   #   anomaly (exit 3): mirror tag matches neither pins nor upstream —
   #     possible mirror tampering or a failed sync push. Never auto-pinned;
   #     needs eyes (THI-4468 watchdog owns the escalation path).
-  # hygiene (exit 2): unpinned/inconsistent refs — fails the PR that did it.
+  #   hygiene (exit 2): unpinned/inconsistent refs — the daily drift-check
+  #     goes red, and ci.yml's offline hygiene step (THI-4484) fails any PR
+  #     that introduces the breakage. This job's PR path only handles drift
+  #     (exit 1); hygiene breakage is never auto-fixed.
   # Note on the update PR: PRs created with GITHUB_TOKEN do not trigger
   # workflow events, so its checks populate only after a maintainer push —
   # the pin diff is mechanical digest strings and mirror-verified by this
@@ -114,7 +126,12 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: mirror
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 20m, not 15m (THI-4510 minor 8b): the worst-case inspect retry ladder
+    # in update-mirror-pins.sh (8 attempts x escalating backoff x 2 refs
+    # x 2 pairs ≈ 12-13 min) must not collide with the job timeout — a
+    # rate-limit stall should end as a visible script failure, not an
+    # ambiguous timeout kill with the same red outcome and worse signal.
+    timeout-minutes: 20
     permissions:
       contents: write
       pull-requests: write
@@ -123,9 +140,24 @@ jobs:
         with:
           persist-credentials: false
       - name: Check pins == mirror == upstream (exit 1 drift, 3 anomaly)
-        run: bash scripts/update-mirror-pins.sh check
+        id: pins
+        # The default `bash -e` shell would kill the step before the code
+        # could be captured, so collect it explicitly and re-fail with it.
+        run: |
+          set +e
+          bash scripts/update-mirror-pins.sh check
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
       - name: Open/update digest-pin update PR (drift only)
-        if: failure()
+        # Gate on the captured exit code, not `failure()` (THI-4510 minor
+        # 8a): failure() also fires on hygiene (2) / anomaly (3). Today
+        # that is inert — --write refuses on anomaly, writes nothing on
+        # hygiene, and the git-diff guard below stops transient drift —
+        # but the gate should state the only case it serves: drift (1).
+        # !cancelled() lets the condition be evaluated after the failed
+        # check step; an empty/0/2/3 code never matches.
+        if: ${{ !cancelled() && steps.pins.outputs.code == '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: chore/mirror-pin-update
@@ -137,6 +169,13 @@ jobs:
             echo "::notice::drift was transient (pins already current) — no PR needed"
             exit 0
           fi
+          # THI-4484: the checkout above runs with persist-credentials:
+          # false and GH_TOKEN reaches only the gh CLI, so a plain `git
+          # push` below would die on auth. Wire the same ephemeral token
+          # into git for this step via a credential helper (the token stays
+          # in the process env — never in argv, config, or on disk).
+          # shellcheck disable=SC2016  # $GH_TOKEN must NOT expand here — the helper reads it from the env at invocation time
+          git config credential.helper '!f() { printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f'
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$BRANCH"
@@ -159,3 +198,57 @@ jobs:
             gh pr create --base main --head "$BRANCH" --title "$title" --body-file body.md
           fi
           rm -f body.md
+
+  # THI-4484 drill: exercises the drift-PR mechanics end-to-end without
+  # waiting for real upstream drift — the exact auth wiring the digest-update
+  # PR step uses (credential helper from the ephemeral token, checkout with
+  # persist-credentials: false), branch create/push, and gh pr
+  # create/view/close under GH_TOKEN. Runs only on workflow_dispatch with
+  # pr_drill: true; throws away everything it creates (closes the drill PR,
+  # deletes the branch), so a green run proves the path works and leaves no
+  # debris. Serialized with the sync by the workflow-level concurrency group.
+  pr-drill:
+    name: Drift-PR path drill (THI-4484)
+    if: github.event_name == 'workflow_dispatch' && inputs.pr_drill == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Push + open + verify + close a throwaway PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: chore/mirror-pin-drill
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Same credential wiring as the digest-update PR step above —
+          # keep in sync; this drill exists to rot loudly when that path
+          # breaks instead of at the next real upstream re-publish.
+          # shellcheck disable=SC2016  # $GH_TOKEN must NOT expand here — the helper reads it from the env at invocation time
+          git config credential.helper '!f() { printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f'
+          git checkout -B "$BRANCH"
+          date -u +'drill %Y-%m-%dT%H:%M:%SZ (PR auto-closed; branch deleted after)' > .github/mirror-pr-drill-marker
+          git add .github/mirror-pr-drill-marker
+          git commit -q -m "ops(mirrors): drift-PR path drill marker (auto-closed, THI-4484)"
+          git push -q --force origin "$BRANCH"
+          number=$(gh pr list --head "$BRANCH" --state all --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            gh pr create --base main --head "$BRANCH" \
+              --title "ops(mirrors): drift-PR path drill (auto-closed, nothing to review)" \
+              --body "Mechanical drill of the mirror drift-PR path (THI-4484): git push auth under persist-credentials:false, branch create, gh pr create with the ephemeral workflow token. The drill closes this PR and deletes the branch itself; nothing to review or merge."
+          fi
+          gh pr view "$BRANCH" --json number,state,title --jq '"drill PR #\(.number) [\(.state)] \(.title)"'
+          if [ "$(gh pr view "$BRANCH" --json state --jq .state)" = "OPEN" ]; then
+            gh pr close "$BRANCH" --comment "Drill complete — PR path verified (auth'd push, PR create, PR view). Auto-closing and deleting the branch; nothing to review."
+          else
+            echo "::notice::drill PR #$number already closed (stale run) — nothing to close"
+          fi
+          git push -q --delete origin "$BRANCH"
+          rm -f .github/mirror-pr-drill-marker
+          echo "::notice::drift-PR drill passed: auth'd push, PR open/view/close, branch delete all exercised"

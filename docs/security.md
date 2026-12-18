@@ -901,6 +901,59 @@ pass. Fix the instance (env indirection / quoting / pinning); if you believe
 a finding is a true positive that cannot be fixed, raise it to Security with
 the workflow, the failing rule, and the blast radius.
 
+## 4g. GitHub Actions creating pull requests (THI-4544)
+
+The mirror-sync drift path (`mirror-sync.yml` `drift-check`/`pr-drill` jobs)
+opens the automated `chore/mirror-pin-update` digest-repin PR with the
+ephemeral workflow token. GitHub gates that behind the repo setting
+"Allow GitHub Actions to create and approve pull requests"
+(`can_approve_pull_request_reviews` in the workflow-permissions API), which is
+**disabled by default**: with it off, `gh pr create` under `GITHUB_TOKEN`
+fails with "GitHub Actions is not permitted to create or approve pull
+requests" — observed in pr-drill run 50263163723 (2026-12-18), i.e. the
+THI-4484 drill failing loudly exactly as designed instead of at the next real
+upstream re-publish.
+
+**Decision (Security, 2026-12-18): ENABLED.** It is a precondition for the
+drift PR to exist; without it the pin-update loop is dead code and upstream
+re-publishes stay red-only with no automated fix.
+
+Trust analysis:
+
+- The setting only unlocks capabilities for workflows that request
+  `pull-requests: write`; in this repo that is exactly the two job-scoped
+  mirror-sync jobs (the workflow-level token stays `contents: read`, per §4f
+  posture).
+- Workflows reach `main` only through the full merge gate (required checks
+  incl. gate-coverage, review, freeze). The trust set that could abuse the
+  capability is identical to the set that can already edit the workflows —
+  the setting grants it no new privilege class.
+- Separation of duties on bot PRs is structural: `github-actions[bot]` both
+  authors the drift PR and makes its last push, and branch protection
+  requires an approval submitted after the last push, so the bot can never
+  satisfy its own merge gate. PRs created with `GITHUB_TOKEN` also do not
+  trigger CI events, so their checks stay empty (fail-closed, unmergeable)
+  until a maintainer push populates them.
+
+Guardrails (violating any of these = revert the setting and re-decide):
+
+1. No workflow may call PR review/approve endpoints (`gh pr review
+   --approve`). The drift path creates PRs; it never approves anything.
+2. `pull-requests: write` stays job-scoped to `drift-check` and `pr-drill`;
+   the workflow-level token stays `contents: read`.
+3. Branch protection on `main` keeps `required_approving_review_count: 1`
+   and `require_last_push_approval: true`; weakening either requires a fresh
+   Security decision.
+4. The `pr_drill` workflow_dispatch drill remains the rot detector for this
+   path and must keep passing end-to-end.
+
+Residual risk: a workflow that legitimately lands on `main` in the future
+could request `pull-requests: write` and use the approve endpoint on other
+PRs; guardrail 1 forbids it by policy and the head-pinned machine review is
+the mechanical check. Backlog follow-up: a CODEOWNERS entry for
+`.github/workflows/` so workflow changes always pull a dedicated reviewer
+(only `/docs/` has an owner today).
+
 ## 5. Secrets hygiene policy
 
 **Policy: keys and secrets live only in GitHub Secrets (CI/CD) or the VPS

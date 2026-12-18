@@ -1,0 +1,121 @@
+# External feeds (external listings)
+
+External listings are **offers for sale on other platforms** that Thingery
+ingests read-only and shows alongside first-party inventory. Thingery never
+holds the item, never checks out, and never implies availability: every external
+listing is a provenance-tracked pointer with explicit "sold at source"
+semantics, attributed to its source, with a deep link back to the source
+selling channel.
+
+This page documents how ingestion works for self-hosters: the source registry,
+the listing lifecycle, the redirector, and the guarded internal read endpoint.
+For the decision record see [ADR 0014](adr/0014-external-feed-ingestion.md).
+
+## What is and is not ingested
+
+- **API-only.** Ingestion uses each source's official API with anonymous or
+  self-serve credentials. Nothing is scraped; pages are never fetched outside
+  the source's API.
+- **GREEN sources only.** Launch sources: Reverb, eBay, Discogs, Allegro,
+  Marktplaats. Sources are classified GREEN (open/legal API feeds), YELLOW
+  (partner/affiliate routes — not ingested in Phase 1), RED (never ingested:
+  Grailed, Vinted, Kleinanzeigen, Craigslist, FB Marketplace).
+- **Quality gates.** A listing is stored only with a non-empty title, a parseable
+  price, an https `source_url` on a registry-listed domain, and a source category
+  that maps to the Thingery category registry. Unmappable categories and
+  stated-but-unmapped conditions are dropped and counted, never guessed.
+- **Launch caps.** Per-source listing caps (registry-tunable) bound the initial
+  backfill.
+
+## Source registry
+
+Sources are configured in `src/external/registry.json` — data/config, not
+hardcoded — loaded by a typed, fail-closed loader (`src/external/registry.ts`):
+any schema violation, unknown domain, or unmappable category reference fails the
+whole load at boot; the engine never partially enables sources.
+
+Each source entry carries:
+
+| Field group | Contents |
+| --- | --- |
+| identity | `source_id` (table slug), display name, allowed API host(s) |
+| cadence | revalidation interval, stale window, remove window, raw retention |
+| caps | initial backfill cap |
+| mapping | category map (source tree → registry category), condition map |
+| credentials | env var name for the API token (empty = anonymous API) |
+
+Changing cadence, retention, or caps is a registry edit — no code change.
+Mappings must reference the existing category registry; the registry stays
+authoritative and mappings never invent categories.
+
+## Listing lifecycle
+
+`external_listings` is machine-owned and separate from first-party `items`
+(their `status` machine and availability side-table are untouched). Lifecycle
+transitions are enforced by CHECK constraints; illegal transitions are rejected,
+never silent:
+
+| Status | Meaning | Set when |
+| --- | --- | --- |
+| `active` | listed at source, freshly observed | backfill or successful revalidation (`observed_at` refreshed) |
+| `stale` | source still lists it but our view aged out | revalidation window missed (stale window per source) |
+| `removed` | confirmed gone / delisted at source | remove window reached or source says gone |
+| `blocked` | guard-tripped (e.g. domain/ToS guard) | recorded with a reason; excluded from all reads |
+
+Retention: `raw` (the original API payload, kept for audit and re-mapping) is
+purged per source after the retention window — the row survives as an
+id/URL/observed_at shell so provenance and click history stay coherent. eBay is
+the strictest source: 6 h revalidation, 24 h stale, 48 h remove, 7-day raw purge.
+Every sync run is recorded in `external_sync_runs` (outcome, counts, error
+samples).
+
+## Redirector — `/go/:ref`
+
+The referral redirector (`/go/:itemId` for first-party items) extends to external
+listings under one namespace:
+
+- `/go/{item_id}` → first-party item referral (unchanged, tried first);
+- `/go/{external_listing_id}` → `302` to the listing's canonical `source_url`
+  (https, registry-domain validated at write time).
+
+Each external redirect logs one `tracking_events` row with
+`type = 'external_click_out'` (platform-side click analytics; no affiliate
+wrapping in Phase 1 — outbound goes straight to the source).
+
+## Website read path — guarded internal endpoint
+
+The website integration reads external listings over the compose network via:
+
+- `GET /internal/external-listings?q=&category=&source=&sort=&page=`
+- `GET /internal/external-listings/:id`
+
+Guarantees:
+
+- **Fail-closed dark gate.** If `INTERNAL_API_TOKEN` is unset or shorter than
+  the minimum length, the endpoints do not exist (404) — the surface is dark,
+  never open. A wrong token is a content-free 401.
+- **Fixed projection.** `raw`, `blocked_reason`, and any affiliate fields are
+  structurally excluded from responses — callers get listing cards (title,
+  price + currency verbatim, condition, category, source, attribution URL),
+  never payloads.
+- **Allow-listed validation.** Query is length-capped, page is bounded, sort is
+  from a fixed set, category must exist in the registry, source must be a
+  registry table slug; all SQL is parameterized.
+- **Rate-limited, no-store.** Responses are not cacheable.
+
+## Separation from first-party items
+
+- External listings are never part of first-party search ranking, carts, or
+  checkout; there is no order path for an external listing.
+- Surfaces rendering external listings show per-source attribution and a
+  "verify at source" disclaimer (a day-1 requirement, not polish).
+- The MCP tool surface is unchanged: agents see first-party inventory exactly as
+  before. Any future MCP exposure of external listings is a separate, reviewed
+  change.
+
+## Running it
+
+The engine is off by default. A source ingests only when it is enabled in the
+registry and its credentials (if required) are present in the environment. With
+no source enabled, the tables stay empty and the endpoints return empty result
+sets (still dark-gated on the token).

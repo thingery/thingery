@@ -40,10 +40,22 @@ export function validateSourceUrl(src: ExternalSource, raw: unknown): string | n
 }
 
 /** §7.3: the source category must be present AND map to a registry slug;
- *  anything else drops. */
+ *  anything else drops. Source taxonomies nest with "/"-separated paths
+ *  ("Electric Guitars / Solid Body"); when the full stated path misses the
+ *  map, the nearest mapped ancestor SEGMENT wins — every fallback candidate
+ *  is still a name the source itself stated (never synthesized). Bootstrap
+ *  finding 2026-12-19 (THI-4574): Reverb v3.0 serves such paths where the
+ *  registry keys only cover top-level names. */
 export function mapCategory(src: ExternalSource, raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length === 0) return null;
-  return src.category_map[normalizeSourceValue(raw)] ?? null;
+  const normalized = normalizeSourceValue(raw);
+  const direct = src.category_map[normalized];
+  if (direct) return direct;
+  for (const segment of normalized.split("/")) {
+    const mapped = src.category_map[segment.trim()];
+    if (mapped) return mapped;
+  }
+  return null;
 }
 
 /** §7.5: stated-but-unmapped conditions DROP (never guess); an ABSENT

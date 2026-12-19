@@ -42,12 +42,12 @@ describe("reverb adapter — §7 mapping (fixture offline)", () => {
   it("maps the happy row: leaf category, condition slug, price cents, https images, verbatim currency", async () => {
     const { fetch } = fixtureFetch(FIXTURE);
     const page = await adapter({ fetchImpl: fetch }).search({ q: "used electric guitar" }, 1);
-    expect(page.listings.length).toBe(1); // all other rows drop (fixtures below)
+    expect(page.listings.length).toBe(2); // all other rows drop (fixtures below)
     const l = page.listings[0]!;
     expect(l.source_id).toBe("reverb");
-    expect(l.external_id).toBe("l-1172");
-    expect(l.category).toBe("instruments"); // leaf "Electric Guitars" → map
-    expect(l.source_category).toBe("electric guitars");
+    expect(l.external_id).toBe("91142514"); // v3.0 serves numeric ids — stringified
+    expect(l.category).toBe("instruments"); // stated path "Electric Guitars / Solid Body" → segment fallback
+    expect(l.source_category).toBe("electric guitars / solid body");
     expect(l.condition).toBe("like_new"); // slug "mint"
     expect(l.source_condition).toBe("mint");
     expect(l.price_cents).toBe(149900); // float-free decimal parse
@@ -56,16 +56,31 @@ describe("reverb adapter — §7 mapping (fixture offline)", () => {
     expect(l.location).toBe("Berlin, DE");
     expect(l.stock_state).toBe("one_off");
     expect(l.price_basis).toBe("fixed");
-    expect(l.source_url).toBe("https://reverb.com/item/1172-fender-american-professional-ii-stratocaster");
+    expect(l.source_url).toBe("https://reverb.com/item/91142514-fender-american-professional-ii-stratocaster");
     expect(l.images).toEqual(["https://reverb-assets.cdn.reverb.com/image-upload/s--abc--/a_0/ex/001.jpg"]); // http image skipped
     expect(l.attributes).toEqual({});
+  });
+
+  it("v3.0 prod shape (bootstrap 2026-12-19): numeric id + full_name category path maps through", async () => {
+    // Regression for the first-bootstrap 13,570× malformed drop: pre-fix the
+    // adapter read ids with a strings-only helper and categories via a `name`
+    // field v3.0 no longer serves — every live row dropped before the gates.
+    const { fetch } = fixtureFetch(FIXTURE);
+    const page = await adapter({ fetchImpl: fetch }).search({ q: "used drum machine" }, 1);
+    const second = page.listings.find((l) => l.external_id === "83652135");
+    expect(second).toBeDefined();
+    expect(second!.category).toBe("instruments"); // "Keyboards and Synths / Drum Machines" → live-name key
+    expect(second!.source_category).toBe("keyboards and synths / drum machines");
+    expect(second!.condition).toBe("good"); // slug "very-good"
+    expect(second!.price_cents).toBe(45000);
+    expect(second!.currency).toBe("GBP"); // verbatim, no FX
   });
 
   it("counts §7 drops per page: unmapped category/condition, quality failures, malformed id", async () => {
     const { fetch } = fixtureFetch(FIXTURE);
     const page = await adapter({ fetchImpl: fetch }).search({ q: "used drum machine" }, 1);
     expect(page.dropped).toEqual({ unmapped_category: 1, unmapped_condition: 1, quality: 2, malformed: 1 });
-    expect(page.hasMore).toBe(false); // 6 fixture rows < per_page 50
+    expect(page.hasMore).toBe(false); // 7 fixture rows < per_page 50
   });
 
   it("requests the documented endpoint with pagination params", async () => {
@@ -99,7 +114,7 @@ describe("reverb adapter — T5 credential posture", () => {
     const { fetch } = fixtureFetch({ secret_payload: "do-not-echo-me" }, 503);
     let caught: unknown;
     try {
-      await adapter({ fetchImpl: fetch }).fetchOne("l-1172");
+      await adapter({ fetchImpl: fetch }).fetchOne("91142514");
     } catch (err) {
       caught = err;
     }
@@ -118,24 +133,30 @@ describe("reverb adapter — T5 credential posture", () => {
 });
 
 describe("reverb adapter — fetchOne revalidation probe", () => {
-  it("state 'all' → active", async () => {
-    const { fetch } = fixtureFetch({ id: "l-1172", state: "all" });
-    expect(await adapter({ fetchImpl: fetch }).fetchOne("l-1172")).toEqual({ status: "active" });
+  it("v3.0 object state {slug:'live'} → active (bootstrap 2026-12-19: pre-fix read the legacy bare string)", async () => {
+    const { fetch } = fixtureFetch({ id: 91142514, state: { slug: "live", description: "Live" } });
+    expect(await adapter({ fetchImpl: fetch }).fetchOne("91142514")).toEqual({ status: "active" });
   });
 
-  it("state 'ended'/'sold_out' → removed; 404/410 → removed", async () => {
-    const { fetch } = fixtureFetch({ id: "l-1172", state: "ended" });
-    expect(await adapter({ fetchImpl: fetch }).fetchOne("l-1172")).toEqual({ status: "removed" });
+  it("legacy string state 'all' → active; v3.0 object 'ended' / string 'ended'/'sold_out' → removed; 404/410 → removed", async () => {
+    const legacy = fixtureFetch({ id: 91142514, state: "all" });
+    expect(await adapter({ fetchImpl: legacy.fetch }).fetchOne("91142514")).toEqual({ status: "active" });
+
+    const ended = fixtureFetch({ id: 91142514, state: { slug: "ended", description: "Ended" } });
+    expect(await adapter({ fetchImpl: ended.fetch }).fetchOne("91142514")).toEqual({ status: "removed" });
+
+    const endedString = fixtureFetch({ id: 91142514, state: "ended" });
+    expect(await adapter({ fetchImpl: endedString.fetch }).fetchOne("91142514")).toEqual({ status: "removed" });
 
     const notFound = fixtureFetch({ error: "gone" }, 404);
-    expect(await adapter({ fetchImpl: notFound.fetch }).fetchOne("l-1172")).toEqual({ status: "removed" });
+    expect(await adapter({ fetchImpl: notFound.fetch }).fetchOne("91142514")).toEqual({ status: "removed" });
 
     const gone = fixtureFetch({ error: "gone" }, 410);
-    expect(await adapter({ fetchImpl: gone.fetch }).fetchOne("l-1172")).toEqual({ status: "removed" });
+    expect(await adapter({ fetchImpl: gone.fetch }).fetchOne("91142514")).toEqual({ status: "removed" });
   });
 
   it("5xx propagates as a status-only error (run counts it, body never read)", async () => {
     const { fetch } = fixtureFetch({ oops: true }, 500);
-    await expect(adapter({ fetchImpl: fetch }).fetchOne("l-1172")).rejects.toMatchObject({ status: 500 });
+    await expect(adapter({ fetchImpl: fetch }).fetchOne("91142514")).rejects.toMatchObject({ status: 500 });
   });
 });

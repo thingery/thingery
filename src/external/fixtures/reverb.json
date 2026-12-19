@@ -1,66 +1,73 @@
 {
   "listings": [
     {
-      "id": "l-1172",
+      "id": 91142514,
       "title": "Fender American Professional II Stratocaster 2020 Olympic White",
       "description": "<p>Excellent shape, played at home only. Comes with OHSC.</p>",
-      "condition": { "slug": "mint", "name": "Mint", "display_name": "Mint" },
-      "price": { "amount": "1499.00", "currency": "EUR", "symbol": "€" },
+      "condition": { "uuid": "cond-uuid-mint", "slug": "mint", "display_name": "Mint" },
+      "price": { "tax_included": false, "amount": "1499.00", "amount_cents": 149900, "currency": "EUR", "symbol": "€", "display": "€1,499.00" },
       "brand": { "name": "Fender" },
       "gtin": null,
       "location": { "city": "Berlin", "country_code": "DE", "region": "Berlin" },
-      "state": "all",
+      "state": { "slug": "live", "description": "Live" },
       "categories": [
-        { "uuid": "cat-guitars-uuid", "name": "Guitars", "permalink": "guitars" },
-        { "uuid": "cat-electrics-uuid", "name": "Electric Guitars", "permalink": "electric-guitars" }
+        { "uuid": "cat-uuid-electrics", "full_name": "Electric Guitars / Solid Body" }
       ],
       "photos": [
         { "_links": { "src": { "href": "https://reverb-assets.cdn.reverb.com/image-upload/s--abc--/a_0/ex/001.jpg" } } },
         { "_links": { "src": { "href": "http://not-secure.example.com/img.jpg" } } }
       ],
       "_links": {
-        "web": { "href": "https://reverb.com/item/1172-fender-american-professional-ii-stratocaster", "method": null },
-        "self": { "href": "https://api.reverb.com/api/listings/l-1172", "method": null }
+        "web": { "href": "https://reverb.com/item/91142514-fender-american-professional-ii-stratocaster", "method": null },
+        "self": { "href": "https://api.reverb.com/api/listings/91142514", "method": null }
       }
     },
     {
-      "id": "l-1173",
+      "id": 83652135,
+      "title": "Sequential Circuits Model 700 Programmer drum machine 1979",
+      "condition": { "uuid": "cond-uuid-vg", "slug": "very-good", "display_name": "Very Good" },
+      "price": { "amount": "450.00", "amount_cents": 45000, "currency": "GBP", "symbol": "£", "display": "£450.00" },
+      "categories": [{ "uuid": "cat-uuid-keys", "full_name": "Keyboards and Synths / Drum Machines" }],
+      "_links": { "web": { "href": "https://reverb.com/item/83652135-sequential-circuits-model-700-programmer" } }
+    },
+    {
+      "id": 94092950,
       "title": "Vintage drum machine with box",
-      "condition": { "slug": "very-good", "name": "Very Good" },
-      "price": { "amount": "450.00", "currency": "GBP" },
-      "categories": [{ "uuid": "cat-other-uuid", "name": "Unmapped Widgets", "permalink": "unmapped-widgets" }],
-      "_links": { "web": { "href": "https://reverb.com/item/1173-vintage-drum-machine" } }
+      "condition": { "uuid": "cond-uuid-vg2", "slug": "very-good", "display_name": "Very Good" },
+      "price": { "amount": "450.00", "amount_cents": 45000, "currency": "GBP", "symbol": "£", "display": "£450.00" },
+      "categories": [{ "uuid": "cat-uuid-parts", "full_name": "Parts / Guitar Parts / Bridges" }],
+      "_links": { "web": { "href": "https://reverb.com/item/94092950-vintage-drum-machine" } }
     },
     {
-      "id": "l-1174",
+      "id": 93252667,
       "title": "Bo",
-      "condition": { "slug": "good", "name": "Good" },
-      "price": { "amount": "12.00", "currency": "EUR" },
-      "categories": [{ "uuid": "cat-guitars-uuid", "name": "Guitars" }],
-      "_links": { "web": { "href": "https://reverb.com/item/1174-bo" } }
+      "condition": { "uuid": "cond-uuid-good", "slug": "good", "display_name": "Good" },
+      "price": { "amount": "12.00", "amount_cents": 1200, "currency": "EUR", "symbol": "€", "display": "€12.00" },
+      "categories": [{ "uuid": "cat-uuid-electrics", "full_name": "Electric Guitars" }],
+      "_links": { "web": { "href": "https://reverb.com/item/93252667-bo" } }
     },
     {
-      "id": "l-1175",
+      "id": 105379884,
       "title": "Korg Volca Beats analog drum machine",
-      "condition": { "slug": "fair", "name": "Fair" },
-      "price": { "amount": "0.00", "currency": "EUR" },
-      "categories": [{ "uuid": "cat-keys-uuid", "name": "Keys & Synths" }],
-      "_links": { "web": { "href": "https://reverb.com/item/1175-korg-volca" } }
+      "condition": { "uuid": "cond-uuid-fair", "slug": "fair", "display_name": "Fair" },
+      "price": { "amount": "0.00", "amount_cents": 0, "currency": "EUR", "symbol": "€", "display": "€0.00" },
+      "categories": [{ "uuid": "cat-uuid-keys", "full_name": "Keyboards and Synths / Drum Machines" }],
+      "_links": { "web": { "href": "https://reverb.com/item/105379884-korg-volca" } }
     },
     {
       "title": "Listing with no id",
       "condition": { "slug": "good" },
-      "price": { "amount": "10.00", "currency": "EUR" },
-      "categories": [{ "name": "Guitars" }],
+      "price": { "amount": "10.00", "amount_cents": 1000, "currency": "EUR", "symbol": "€", "display": "€10.00" },
+      "categories": [{ "full_name": "Electric Guitars" }],
       "_links": { "web": { "href": "https://reverb.com/item/1176-no-id" } }
     },
     {
-      "id": "l-1177",
+      "id": 102885870,
       "title": "Stated but unmapped condition must drop",
-      "condition": { "slug": "mint-condition", "name": "Mint Condition" },
-      "price": { "amount": "99.00", "currency": "EUR" },
-      "categories": [{ "name": "Guitars" }],
-      "_links": { "web": { "href": "https://reverb.com/item/1177-unmapped-condition" } }
+      "condition": { "uuid": "cond-uuid-mintinv", "slug": "mint-inventory", "display_name": "Mint Inventory" },
+      "price": { "amount": "99.00", "amount_cents": 9900, "currency": "EUR", "symbol": "€", "display": "€99.00" },
+      "categories": [{ "uuid": "cat-uuid-electrics", "full_name": "Electric Guitars" }],
+      "_links": { "web": { "href": "https://reverb.com/item/102885870-unmapped-condition" } }
     }
   ]
 }

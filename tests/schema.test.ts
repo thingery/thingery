@@ -598,6 +598,7 @@ it("creates tracking_events and enforces the per-type event guards (THI-3117 §3
     "query_id",
     "channel",
     "reason",
+    "external_listing_id", // THI-4574 Phase 1 (external_click_out only)
     "details",
   ]);
 

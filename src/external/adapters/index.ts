@@ -4,15 +4,19 @@
 // registry but whose adapter has not shipped yet also return null (the
 // runner reports a run error; they are never silently skipped).
 
+import { createAllegroAdapter } from "./allegro.js";
+import { createDiscogsAdapter } from "./discogs.js";
 import { createEbayAdapter } from "./ebay.js";
+import { createMarktplaatsAdapter } from "./marktplaats.js";
 import { createReverbAdapter } from "./reverb.js";
 import type { AdapterDeps, ExternalAdapter } from "../types.js";
 
 const FACTORIES: Record<string, (deps: AdapterDeps) => ExternalAdapter> = {
   reverb: createReverbAdapter,
   ebay: createEbayAdapter,
-  // PR 4: discogs, allegro, marktplaats (registered in the registry from
-  // PR 2 — adapters intentionally land after the GREEN-1 pair).
+  discogs: createDiscogsAdapter,
+  allegro: createAllegroAdapter,
+  marktplaats: createMarktplaatsAdapter,
 };
 
 export function createExternalAdapter(sourceKey: string, deps: AdapterDeps = {}): ExternalAdapter | null {
@@ -20,8 +24,7 @@ export function createExternalAdapter(sourceKey: string, deps: AdapterDeps = {})
   return factory === undefined ? null : factory(deps);
 }
 
-/** Keys with a shipped adapter (registry may list more — that gap is a run
- *  error in the runner, never a silent skip). */
+/** Keys with a shipped adapter (all five GREEN sources as of PR 4). */
 export function adapterSourceKeys(): string[] {
   return Object.keys(FACTORIES).sort();
 }

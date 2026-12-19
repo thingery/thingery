@@ -122,10 +122,10 @@
     "rate_limit_rps": 1,
     "backfill": {
       "queries": [
-        { "q": "techno vinyl" },
-        { "q": "jazz vinyl" },
-        { "q": "indie rock vinyl" },
-        { "q": "ambient cassette" }
+        { "q": "techno vinyl", "category": "vinyl" },
+        { "q": "jazz vinyl", "category": "vinyl" },
+        { "q": "indie rock vinyl", "category": "vinyl" },
+        { "q": "ambient cassette", "category": "cassette" }
       ],
       "cap_per_query": 1250,
       "max_listings": 5000
@@ -168,8 +168,8 @@
     "rate_limit_rps": 1,
     "backfill": {
       "queries": [
-        { "q": "używany iphone" },
-        { "q": "używany laptop" }
+        { "q": "używany iphone", "category": "telefony i akcesoria" },
+        { "q": "używany laptop", "category": "laptopy i notebooki" }
       ],
       "cap_per_query": 1000,
       "max_listings": 2000
@@ -206,8 +206,8 @@
     "rate_limit_rps": 1,
     "backfill": {
       "queries": [
-        { "q": "iphone tweedehands" },
-        { "q": "laptop tweedehands" }
+        { "q": "iphone tweedehands", "category": "telefonie" },
+        { "q": "laptop tweedehands", "category": "computers en software" }
       ],
       "cap_per_query": 1000,
       "max_listings": 2000

@@ -16,7 +16,7 @@
 // marks auctions (price_basis auction / stock_state auction_live). Seller
 // handles in summaries are DROPPED on the floor (T4: no contact fields).
 
-import { AdapterCredentialError, AdapterHttpError, RateGate, asObject, fetchJson, str } from "../adapter-http.js";
+import { AdapterCredentialError, AdapterHttpError, ClientCredentialsTokenManager, RateGate, asObject, fetchJson, str } from "../adapter-http.js";
 import {
   gateListing,
   harvestImageUrls,
@@ -51,39 +51,19 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   if (clientId === "") throw new AdapterCredentialError("ebay", src.auth.env_names.client_id ?? "EBAY_CLIENT_ID");
   if (clientSecret === "") throw new AdapterCredentialError("ebay", src.auth.env_names.client_secret ?? "EBAY_CLIENT_SECRET");
 
-  // OAuth2 client-credentials: in-memory cache keyed on expiry. The token
-  // value never leaves this closure except into the Authorization header.
-  let cachedToken: { value: string; expiresAtMs: number } | null = null;
-  async function bearerToken(): Promise<string> {
-    const now = Date.now();
-    if (cachedToken !== null && cachedToken.expiresAtMs - 60_000 > now) return cachedToken.value;
-    const body = new URLSearchParams({
-      grant_type: "client_credentials",
-      scope: `${src.api_base}/oauth/api_scope`,
-    });
-    await gate.pass();
-    const { body: tokenBody } = await fetchJson(
-      `${src.api_base}/identity/v2/oauth2/token`,
-      {
-        method: "POST",
-        // Basic id:secret over https only; never logged, never stored.
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}` },
-        body: body.toString(),
-      },
-      { source: "ebay", endpoint: "oauth2/token", fetchImpl: deps.fetchImpl },
-    );
-    const obj = asObject(tokenBody);
-    const token = str(obj?.access_token);
-    const expiresIn = typeof obj?.expires_in === "number" ? obj.expires_in : NaN;
-    if (obj === null || token === undefined || !Number.isFinite(expiresIn)) {
-      throw new AdapterHttpError("ebay", "oauth2/token", 200, "bad_shape");
-    }
-    cachedToken = { value: token, expiresAtMs: now + expiresIn * 1000 };
-    return token;
-  }
+  // OAuth2 client-credentials (shared in-memory manager, T5 posture).
+  const tokens = new ClientCredentialsTokenManager({
+    source: "ebay",
+    tokenUrl: `${src.api_base}/identity/v2/oauth2/token`,
+    clientId,
+    clientSecret,
+    scope: `${src.api_base}/oauth/api_scope`,
+    fetchImpl: deps.fetchImpl,
+    rateGate: gate,
+  });
 
   async function get(path: string, endpoint: string): Promise<Record<string, unknown>> {
-    const token = await bearerToken();
+    const token = await tokens.token();
     await gate.pass();
     const { body } = await fetchJson(
       `${src.api_base}${path}`,
@@ -110,7 +90,8 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
         priceCents: price === null ? null : parsePriceToCents(price.value),
         currency: price === null ? undefined : price.currency,
         sourceUrl: str(r.itemWebUrl),
-        sourceCategory: query.category,
+        sourceCategory: str(r.categoryId),
+        fallbackCategory: query.category,
         sourceCondition: str(r.conditionId),
       },
       drops,

@@ -47,6 +47,52 @@ export class RateGate {
   }
 }
 
+/** OAuth2 client-credentials token source (eBay Browse, Allegro public
+ *  data — T5): the token is fetched with Basic auth over https and held IN
+ *  MEMORY ONLY with its expiry (refreshed ≥60 s before it lapses). The
+ *  token value and the Basic credentials never leave this class except
+ *  into the Authorization headers returned below — never persisted, never
+ *  logged, never serialized into an error (T5). */
+export class ClientCredentialsTokenManager {
+  private cached: { value: string; expiresAtMs: number } | null = null;
+  constructor(
+    private readonly opts: {
+      source: string;
+      tokenUrl: string;
+      clientId: string;
+      clientSecret: string;
+      scope?: string;
+      fetchImpl?: typeof fetch;
+      rateGate?: RateGate;
+    },
+  ) {}
+  async token(): Promise<string> {
+    const now = Date.now();
+    if (this.cached !== null && this.cached.expiresAtMs - 60_000 > now) return this.cached.value;
+    const body = new URLSearchParams({ grant_type: "client_credentials" });
+    if (this.opts.scope !== undefined) body.set("scope", this.opts.scope);
+    if (this.opts.rateGate !== undefined) await this.opts.rateGate.pass();
+    const { body: tokenBody } = await fetchJson(
+      this.opts.tokenUrl,
+      {
+        method: "POST",
+        // Basic id:secret over https only; never logged, never stored.
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Basic ${btoa(`${this.opts.clientId}:${this.opts.clientSecret}`)}` },
+        body: body.toString(),
+      },
+      { source: this.opts.source, endpoint: "oauth2/token", fetchImpl: this.opts.fetchImpl },
+    );
+    const obj = asObject(tokenBody);
+    const token = str(obj?.access_token);
+    const expiresIn = typeof obj?.expires_in === "number" ? obj.expires_in : NaN;
+    if (obj === null || token === undefined || !Number.isFinite(expiresIn)) {
+      throw new AdapterHttpError(this.opts.source, "oauth2/token", 200, "bad_shape");
+    }
+    this.cached = { value: token, expiresAtMs: now + expiresIn * 1000 };
+    return token;
+  }
+}
+
 /** JSON fetch with timeout + status-only errors. Headers are NEVER echoed:
  *  neither into errors nor into any thrown message (T5). */
 export async function fetchJson(

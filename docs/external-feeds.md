@@ -51,9 +51,9 @@ authoritative and mappings never invent categories.
 ## Listing lifecycle
 
 `external_listings` is machine-owned and separate from first-party `items`
-(their `status` machine and availability side-table are untouched). Lifecycle
-transitions are enforced by CHECK constraints; illegal transitions are rejected,
-never silent:
+(their `status` machine and availability side-table are untouched). Legal states
+and the blocked/reason pairing are enforced by CHECK constraints; the sync engine
+owns transitions and never writes an illegal one:
 
 | Status | Meaning | Set when |
 | --- | --- | --- |

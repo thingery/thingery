@@ -24,7 +24,7 @@ Constraints verified against the repos:
 - The MCP tool surface must not change in Phase 1 (CEO decision on the research
   open questions). The website integration therefore reads a guarded internal
   HTTP endpoint on the core — the same non-MCP pattern as `/healthz` and
-  `/api/track` (ADR 0001 boundary).
+  `/api/track`.
 - Repo split (THI-565): the ingestion engine, schema, and redirector are
   open-core (any self-hoster can run them); per-source enablement, credentials,
   scheduling, and the website surface are company-side.
@@ -44,13 +44,13 @@ MCP surface change, attribution mandatory from day 1.**
    lifecycle. First-party `items`, their status machine, and the MCP payload are
    untouched. Search over external listings stays structurally separate from
    first-party search (no shared ranking, no cart/checkout).
-2. **Named lifecycle state machine, storage-enforced.** `active → stale →
+2. **Named lifecycle state machine.** `active → stale →
    removed` mirrors the availability engine's `live → verify → delisted`
   (ADR 0011): revalidation refreshes `observed_at`; a missed window marks
    `stale`; a confirmed-gone source removes the listing. `blocked` is a
    guard-tripped state with a recorded reason (F3 reason matrix in the spec).
-   CHECK constraints pin legal transitions; illegal transitions are rejected,
-   never undefined.
+   CHECK constraints pin legal states and the blocked/reason pairing (illegal
+   states are rejected, never undefined); the sync engine owns transitions.
 3. **Redirector extends `/go` (option A).** The existing first-party referral
    redirector (THI-3117) gains an external branch: item id first, then external
    listing id — one namespace, 302 to the canonical `source_url`, click logged

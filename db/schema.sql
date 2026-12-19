@@ -1438,12 +1438,116 @@ CREATE TABLE IF NOT EXISTS availability_events (
 );
 CREATE INDEX IF NOT EXISTS availability_events_item_ts_idx ON availability_events (item_id, ts DESC);
 CREATE INDEX IF NOT EXISTS availability_events_seller_ts_idx ON availability_events (seller_id, ts DESC);
+
+-- ============================================================================
+-- External listings (THI-4574 Phase 1: GREEN used-item feed ingestion).
+-- Protected path: ships only in a PR that states the spec (THI-4574 `spec`
+-- rev 2), the Security verdict (THI-4575: APPROVE WITH CONSTRAINTS, T3
+-- satisfied here), and CEO sign-off (board approval 99469b16). Additive,
+-- idempotent, expand-phase only.
+--
+-- One row per offer observed at an external marketplace (Reverb, eBay,
+-- Discogs, Allegro, Marktplaats). Thingery never holds the item and never
+-- checks out: a listing is a provenance-tracked pointer that deep-links back
+-- to the source selling channel. Provenance is a hard gate — source_id is a
+-- source-registry key (src/external/registry.json); sources outside the
+-- registry are structurally un-ingestable (the sync runner refuses them),
+-- and RED sources are absent from the registry by design. No scraping:
+-- every adapter calls a documented API.
+--
+-- State machine (explicit; the sync engine owns transitions, the schema owns
+-- membership and the blocked/reason pairing — illegal states are rejected,
+-- never undefined): active (observed in a successful sync) → stale
+-- (now() - observed_at > source stale_after; display-hidden) → removed
+-- (source signals gone) or removed via the remove_after TTL; stale → active
+-- and removed → active on re-observation; blocked is admin-only in both
+-- directions (blocked_reason must be set exactly when status = 'blocked').
+-- Every transition writes no audit row in Phase 1 (tracking_events click
+-- rows are the only external analytics surface); external_sync_runs carries
+-- per-run counts.
+--
+-- raw keeps the original payload for audit/re-map; the --purge-raw sweep
+-- strips it after the source's raw_retention_days (eBay strictest: 7 d)
+-- regardless of status — the row persists as an id/URL/observed_at shell
+-- that can still 404/redirect (THI-4575 T4). mapped columns carry the
+-- display+redirect minimum only: no external-seller contact fields (email,
+-- phone, handle) are stored in Phase 1 (T4).
+--
+-- Rollback invariant (spec §4.4): these objects drop cleanly while
+-- external_sync_runs is empty (no external sync ran in production);
+-- afterwards revert is code-level only (tables dormant).
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS external_listings (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_id      TEXT NOT NULL,              -- source registry key (registry.json; no FK — registry is data)
+  external_id    TEXT NOT NULL,              -- stable id at the source
+  source_url     TEXT NOT NULL,              -- canonical deep link; https-only, registry-domain validated (write gate) + re-validated at click time
+  affiliate_url  TEXT,                       -- network-wrapped link; NULL in Phase 1 (affiliates are Phase 2, board sign-off)
+  title          TEXT NOT NULL,
+  description    TEXT,
+  category       TEXT NOT NULL DEFAULT 'other',   -- Thingery category registry slug (unmappable source categories are dropped at ingest, spec §7.3)
+  source_category TEXT,                      -- raw source category, kept for cheap re-mapping (spec §4.1)
+  condition      TEXT NOT NULL DEFAULT 'good'     -- same enum as items (mapping per spec §7.5: stated-but-unmapped conditions drop, never guess)
+                 CHECK (condition IN ('new','like_new','good','fair','poor')),
+  source_condition TEXT,                     -- raw source condition (re-map audit trail, spec §4.1)
+  brand          TEXT,
+  model          TEXT,
+  gtin           TEXT,                       -- EAN/UPC where feeds provide it
+  price_cents    BIGINT NOT NULL,            -- BIGINT (spec §4.1 deviation: free insurance for auction aggregations)
+  currency       CHAR(3) NOT NULL DEFAULT 'EUR',  -- source currency verbatim; NO FX conversion in Phase 1 (spec §7.2)
+  price_basis    TEXT NOT NULL DEFAULT 'fixed'
+                 CHECK (price_basis IN ('fixed','auction','cash','credit','exchange')),
+  ends_at        TIMESTAMPTZ,                -- auctions only
+  location       TEXT,
+  stock_state    TEXT NOT NULL DEFAULT 'unknown'
+                 CHECK (stock_state IN ('in_stock','one_off','auction_live','unknown')),
+  images         TEXT[] NOT NULL DEFAULT '{}',
+  attributes     JSONB NOT NULL DEFAULT '{}',    -- mapped characteristics (research §2.1); GIN reserved, not in Phase 1 (no query needs it — YAGNI)
+  raw            JSONB NOT NULL DEFAULT '{}',    -- original payload (audit/re-map); purged past raw_retention_days (T4)
+  first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  observed_at    TIMESTAMPTZ NOT NULL,           -- last sync observation (cache/ToS compliance, spec §6)
+  status         TEXT NOT NULL DEFAULT 'active'
+                 CHECK (status IN ('active','stale','removed','blocked')),
+  blocked_reason TEXT,                       -- admin-only; must be set exactly when status = 'blocked'
+  CONSTRAINT external_listings_source_external_uniq UNIQUE (source_id, external_id),
+  CONSTRAINT external_listings_blocked_reason_pair_check
+    CHECK ((status = 'blocked') = (blocked_reason IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS external_listings_status_category_idx ON external_listings (status, category);
+CREATE INDEX IF NOT EXISTS external_listings_source_observed_idx ON external_listings (source_id, observed_at);
+-- Dedup diagnostics (spec §4.1): same canonical URL re-observed under a new
+-- external_id. md5() keeps the btree entry bounded on long marketplace URLs.
+CREATE INDEX IF NOT EXISTS external_listings_source_url_idx ON external_listings (md5(source_url));
+
+-- Per-source sync run log (mirror of sync_runs without seller columns;
+-- spec §4.2). One row per runner invocation. outcome is NULL while running.
+-- details carries counts/reasons/state only — never raw payloads, never
+-- credential-bearing values (THI-4575 T4).
+CREATE TABLE IF NOT EXISTS external_sync_runs (
+  id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  source_id        TEXT NOT NULL,           -- registry key; no FK (registry is data)
+  trigger          TEXT NOT NULL CHECK (trigger IN ('scheduled','manual')),
+  started_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at      TIMESTAMPTZ,
+  outcome          TEXT CHECK (outcome IN ('ok','partial','error')),  -- NULL while running
+  listings_seen    INT NOT NULL DEFAULT 0,
+  listings_upserted INT NOT NULL DEFAULT 0,
+  transitions      INT NOT NULL DEFAULT 0,
+  errors           INT NOT NULL DEFAULT 0,
+  details          JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS external_sync_runs_source_started_idx
+  ON external_sync_runs (source_id, started_at DESC);
+
 -- Click-out tracking & attribution event store (spec THI-3117 v2 §3.3;
 -- rollout step 1 — dark table until the core-routes PR wires producers).
 -- One pseudonymous row per tracked event: query (a search via MCP tool or
 -- the web /browse; carries no item_id), impression (item-detail page
--- render), click_out (successful /go/{itemId} redirect) and click_out_404
--- (a /go click that failed closed). Privacy contract (docs/metrics.md):
+-- render), click_out (successful /go/{itemId} redirect), click_out_404
+-- (a /go click that failed closed) and external_click_out (successful
+-- /go/{listingId} redirect to an external marketplace, THI-4574 Phase 1 —
+-- carries external_listing_id, never item_id/query_id). Privacy contract
+-- (docs/metrics.md):
 -- UUIDs, timestamps, counts and the fixed reason enum only — no IPs, no
 -- user agents, no query text, no free-form content (`details` is built from
 -- per-type fixed shapes in src/tracking-events.ts).
@@ -1479,30 +1583,107 @@ CREATE INDEX IF NOT EXISTS availability_events_seller_ts_idx ON availability_eve
 -- losing their rows).
 CREATE TABLE IF NOT EXISTS tracking_events (
   id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  type      TEXT NOT NULL CHECK (type IN ('query','impression','click_out','click_out_404')),
+  type      TEXT NOT NULL CHECK (type IN ('query','impression','click_out','click_out_404','external_click_out')),
   ts        TIMESTAMPTZ NOT NULL DEFAULT now(),
   item_id   UUID REFERENCES items(id) ON DELETE CASCADE,
   seller_id UUID REFERENCES sellers(id) ON DELETE SET NULL,
   query_id  UUID REFERENCES tracking_events(id) ON DELETE SET NULL,
   channel   TEXT NOT NULL DEFAULT 'web' CHECK (channel IN ('web','mcp','api')),
   reason    TEXT,                                -- click_out_404 only
+  external_listing_id UUID REFERENCES external_listings(id) ON DELETE CASCADE,
+       -- external_click_out only (THI-4574 Phase 1). ON DELETE CASCADE, not
+       -- SET NULL (Security THI-4575 F1): SET NULL would fire the required-
+       -- NOT-NULL CHECK on the FK-action's own UPDATE, making the parent
+       -- DELETE itself fail once click rows exist. CASCADE is the house
+       -- pattern — analytics rows die with their subject (item_id precedent).
   details   JSONB NOT NULL DEFAULT '{}'::jsonb,
   -- Note: `reason IN (...)` alone cannot reject NULL (three-valued logic —
   -- NULL IN (...) is NULL and CHECK passes on NULL), so the 404-needs-reason
   -- side is split into an explicit IS NOT NULL guard (spec v2.1).
   CONSTRAINT tracking_events_reason_enum_check CHECK (type <> 'click_out_404' OR reason IN
     ('item_malformed_id','item_missing','item_not_live',
-     'shop_not_onboarded','no_external_url','external_url_invalid')),
+     'shop_not_onboarded','no_external_url','external_url_invalid','external_missing')),
   CONSTRAINT tracking_events_reason_required_check CHECK (type <> 'click_out_404' OR reason IS NOT NULL),
   CONSTRAINT tracking_events_reason_null_check CHECK (type = 'click_out_404' OR reason IS NULL),
   CONSTRAINT tracking_events_query_no_item_check CHECK (type <> 'query' OR item_id IS NULL),
-  CONSTRAINT tracking_events_click_item_check CHECK (type NOT IN ('impression','click_out') OR item_id IS NOT NULL)
+  CONSTRAINT tracking_events_click_item_check CHECK (type NOT IN ('impression','click_out') OR item_id IS NOT NULL),
+  -- External click state machine (THI-4574 spec §5, Security THI-4575 F2 —
+  -- symmetric guards). external_click_out rows carry external_listing_id and
+  -- nothing else: no item_id (external offers are not items), no query_id
+  -- (Phase 1 /external browse creates no core-side query rows). Every other
+  -- type must leave external_listing_id NULL — mirror of the reason
+  -- required/null split. Reason matrix (THI-4575 F3): id in neither table ⇒
+  -- item_missing (shape unchanged); external listing removed|blocked ⇒
+  -- external_missing. external_missing is a non-availability reason — it
+  -- never feeds the first-party availability watermark.
+  CONSTRAINT tracking_events_external_id_required_check CHECK (type <> 'external_click_out' OR external_listing_id IS NOT NULL),
+  CONSTRAINT tracking_events_external_id_null_check CHECK (type = 'external_click_out' OR external_listing_id IS NULL),
+  CONSTRAINT tracking_events_external_no_item_check CHECK (type <> 'external_click_out' OR (item_id IS NULL AND query_id IS NULL))
 );
 CREATE INDEX IF NOT EXISTS tracking_events_ts_idx        ON tracking_events (ts DESC);
 CREATE INDEX IF NOT EXISTS tracking_events_type_ts_idx   ON tracking_events (type, ts DESC);
 CREATE INDEX IF NOT EXISTS tracking_events_seller_ts_idx ON tracking_events (seller_id, ts DESC);
 CREATE INDEX IF NOT EXISTS tracking_events_item_ts_idx   ON tracking_events (item_id, ts DESC);
 CREATE INDEX IF NOT EXISTS tracking_events_query_idx     ON tracking_events (query_id);
+
+-- THI-4574 Phase 1 migrations for databases created before the external-
+-- listings section above (fresh installs get everything from the CREATE
+-- TABLE inline; this block is skipped when already widened/add — idempotent
+-- under double migrate, THI-4575 T3). Column add is IF NOT EXISTS; the type
+-- and reason CHECK widenings follow the established items_status_check
+-- pattern (drop/re-add when the existing constraint lacks the new value);
+-- the three named external guards are added only when absent.
+ALTER TABLE tracking_events ADD COLUMN IF NOT EXISTS external_listing_id
+  UUID REFERENCES external_listings(id) ON DELETE CASCADE;
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tracking_events_type_check'
+      AND conrelid = 'tracking_events'::regclass
+      AND pg_get_constraintdef(oid) NOT LIKE '%external_click_out%'
+  ) THEN
+    ALTER TABLE tracking_events DROP CONSTRAINT tracking_events_type_check;
+    ALTER TABLE tracking_events ADD CONSTRAINT tracking_events_type_check
+      CHECK (type IN ('query','impression','click_out','click_out_404','external_click_out'));
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tracking_events_reason_enum_check'
+      AND conrelid = 'tracking_events'::regclass
+      AND pg_get_constraintdef(oid) NOT LIKE '%external_missing%'
+  ) THEN
+    ALTER TABLE tracking_events DROP CONSTRAINT tracking_events_reason_enum_check;
+    ALTER TABLE tracking_events ADD CONSTRAINT tracking_events_reason_enum_check
+      CHECK (type <> 'click_out_404' OR reason IN
+        ('item_malformed_id','item_missing','item_not_live',
+         'shop_not_onboarded','no_external_url','external_url_invalid','external_missing'));
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tracking_events_external_id_required_check'
+      AND conrelid = 'tracking_events'::regclass
+  ) THEN
+    ALTER TABLE tracking_events ADD CONSTRAINT tracking_events_external_id_required_check
+      CHECK (type <> 'external_click_out' OR external_listing_id IS NOT NULL);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tracking_events_external_id_null_check'
+      AND conrelid = 'tracking_events'::regclass
+  ) THEN
+    ALTER TABLE tracking_events ADD CONSTRAINT tracking_events_external_id_null_check
+      CHECK (type = 'external_click_out' OR external_listing_id IS NULL);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'tracking_events_external_no_item_check'
+      AND conrelid = 'tracking_events'::regclass
+  ) THEN
+    ALTER TABLE tracking_events ADD CONSTRAINT tracking_events_external_no_item_check
+      CHECK (type <> 'external_click_out' OR (item_id IS NULL AND query_id IS NULL));
+  END IF;
+END $$;
 
 -- ============================================================================
 -- External seller reputation (THI-859; S1 spec THI-857 rev 2 §4.2 verbatim +

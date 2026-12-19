@@ -77,6 +77,12 @@ describe("reverb adapter — §7 mapping (fixture offline)", () => {
 });
 
 describe("reverb adapter — T5 credential posture", () => {
+  it("sends Accept-Version: 3.0 — API rejects calls without it (first-sync search_http_400 finding, THI-4574)", async () => {
+    const { fetch, calls } = fixtureFetch(FIXTURE);
+    await adapter({ fetchImpl: fetch }).search({ q: "q" }, 1);
+    expect((calls[0]!.init.headers as Record<string, string>)["Accept-Version"]).toBe("3.0");
+  });
+
   it("anonymous by default: no Authorization header without REVERB_TOKEN", async () => {
     const { fetch, calls } = fixtureFetch(FIXTURE);
     await adapter({ fetchImpl: fetch, env: {} }).search({ q: "q" }, 1);

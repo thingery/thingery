@@ -7,6 +7,22 @@
 // the core, so no proxy change (fail-closed 404 today, redirect after this
 // PR).
 //
+// THI-4574 Phase 1 (spec rev 2 §5, THI-4575 T2/F3): the SAME `/go/:id`
+// endpoint gains an external-listing branch. Lookup order is ITEMS FIRST —
+// the first-party path above is byte-for-byte unchanged — then
+// external_listings. The external branch 302s `source_url` verbatim (no
+// attribution params) only for `active|stale` rows and only when the URL
+// passes the full THI-3146 discipline AT CLICK TIME (https-only, no
+// userinfo, ≤2048 chars, exact WHATWG host equality against the registry's
+// allow-listed domains — the write-time §7.4 gate is defense in depth,
+// never a substitute). removed|blocked — or any registry/URL validation
+// failure — answers 404 + `external_missing` (F3; non-availability: never
+// feeds the first-party availability watermark). An id found in NEITHER
+// table stays `item_missing` with both ids NULL — existing analytics
+// meaning untouched. Success emits `external_click_out` (external_listing_id
+// only — no item/query refs, F2). The target is never fetched, never
+// stored, never logged (privacy contract; no SSRF surface).
+//
 // Fail-closed at every step; every failure emits a `click_out_404` event and
 // answers 404 (spec §3.2 pipeline, reasons in the fixed schema enum):
 //   1. id is not a UUID            → item_malformed_id   (no ids stored)
@@ -39,6 +55,8 @@ import type { Request, Response, NextFunction } from "express";
 import { pool } from "./db.js";
 import { RateLimiter } from "./rate-limit.js";
 import { trackEvent, type ClickOut404Reason } from "./tracking-events.js";
+import { getExternalSource } from "./external/registry.js";
+import { validateSourceUrl } from "./external/quality-gate.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -152,6 +170,62 @@ async function emitClickOut404(
   });
 }
 
+/** THI-4574 §5 — the external-listing branch of `/go/:id`. Called ONLY when
+ *  the id parsed as a UUID but no items row exists (item-first precedence).
+ *  Returns true when the request was fully handled (redirect or 404); false
+ *  when the id is unknown to BOTH tables (caller emits the unchanged
+ *  `item_missing` 404 — F3: existing analytics meaning untouched).
+ *
+ *  Redirectability (T2): `active|stale` only; the stored source_url must
+ *  pass the full THI-3146 discipline at CLICK TIME against the registry's
+ *  allow-listed domains (exact WHATWG host — no subdomain wildcards). Any
+ *  failure (removed/blocked/registry-less source/invalid URL) answers 404 +
+ *  `external_missing` — one fixed reason for "this external offer cannot be
+ *  redirected", and a non-availability signal for the watermark (F3). */
+async function goExternalRedirect(
+  res: Response,
+  listingId: string,
+  queryId: string | null,
+): Promise<boolean> {
+  const row = await pool.query<{ id: string; source_id: string; source_url: string; status: string }>(
+    "SELECT id, source_id, source_url, status FROM external_listings WHERE id = $1",
+    [listingId],
+  );
+  if (row.rows.length === 0) return false;
+  const listing = row.rows[0];
+
+  const failClosed = async (): Promise<void> => {
+    // F3: external_missing carries item_id NULL, seller NULL (no first-party
+    // parties involved); the schema keeps external_listing_id NULL on 404
+    // rows — the reason class is the record.
+    await emitClickOut404("external_missing", { itemId: null, sellerId: null, queryId });
+    notFound(res);
+  };
+
+  // `active|stale` only (T2): removed/blocked never redirect. TTL-staled rows
+  // stay redirectable until the remove TTL parks them (accepted residual).
+  if (listing.status !== "active" && listing.status !== "stale") {
+    await failClosed();
+    return true;
+  }
+
+  // Click-time THI-3146 discipline against the registry allow-list. An
+  // unknown source_id (registry pruned since ingest) fails closed too.
+  const src = getExternalSource(listing.source_id);
+  const target = src === null ? null : validateSourceUrl(src, listing.source_url);
+  if (target === null) {
+    await failClosed();
+    return true;
+  }
+
+  // Success: `external_click_out` (external_listing_id only — F2), then a
+  // plain 302 to the source URL VERBATIM — no attribution params in Phase 1,
+  // target never stored/logged/fetched.
+  await trackEvent({ type: "external_click_out", externalListingId: listing.id, channel: "web" });
+  res.redirect(302, target);
+  return true;
+}
+
 function notFound(res: Response): void {
   res.set("Cache-Control", "no-store");
   res.status(404).json({ error: "Not found." });
@@ -180,6 +254,10 @@ export async function goRedirect(req: Request, res: Response): Promise<void> {
       [rawId],
     );
     if (item.rows.length === 0) {
+      // THI-4574 §5: item-first precedence — an id absent from `items` may
+      // still be an external listing. The external branch fully handles
+      // (302 or its own 404) or reports "unknown to both tables".
+      if (await goExternalRedirect(res, rawId, queryId)) return;
       await emitClickOut404("item_missing", { itemId: null, sellerId: null, queryId });
       notFound(res);
       return;

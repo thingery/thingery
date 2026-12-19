@@ -157,6 +157,12 @@ export interface OrderFlowConfig {
   // short ⇒ every /admin page 404s, indistinguishable from absent. The JSON
   // endpoint keeps its own adminRouteEnabled gate (Bearer-key transport).
   adminUiEnabled: boolean;
+  // THI-4574 PR 7 (spec §5 rev 2, Security verdict THI-4575 T1): the guarded
+  // internal external-listings read endpoint is dark unless INTERNAL_API_TOKEN
+  // is a real secret — unset or shorter than 32 chars ⇒ every
+  // /internal/external-listings route answers 404, indistinguishable from
+  // absent. Deliberately distinct from ADMIN_API_KEY; never logged.
+  internalListingsEnabled: boolean;
   // Deadline / abuse-cap windows (spec §4.4; rev 3 §11.3 adds 8–9).
   paymentDeadlineHours: number;          // 24
   disputeWindowHours: number;            // 48 (buyer/carrier-confirmed)
@@ -525,6 +531,9 @@ export function orderFlowConfig(): OrderFlowConfig {
 
   const adminKey = envValue("ADMIN_API_KEY");
   const sessionSecret = envValue("SESSION_SECRET");
+  // THI-4574 PR 7 (T1): web-only read token for /internal/external-listings —
+  // its own secret, never shared with or derived from ADMIN_API_KEY.
+  const internalApiToken = envValue("INTERNAL_API_TOKEN");
 
   if (stripeKey !== undefined && !/^(sk_test_|sk_live_)/.test(stripeKey)) {
     console.error(
@@ -563,6 +572,7 @@ export function orderFlowConfig(): OrderFlowConfig {
     adminUiEnabled:
       adminKey !== undefined && adminKey.length >= 32 &&
       sessionSecret !== undefined && sessionSecret.length >= 32,
+    internalListingsEnabled: internalApiToken !== undefined && internalApiToken.length >= 32,
     paymentDeadlineHours: envInt("PAYMENT_DEADLINE_HOURS", 24),
     disputeWindowHours: envInt("DISPUTE_WINDOW_HOURS", 48),
     systemConfirmedDisputeWindowHours: envInt("SYSTEM_CONFIRMED_DISPUTE_WINDOW_HOURS", 336),
@@ -782,6 +792,9 @@ export function logConfigBootReport(cfg: OrderFlowConfig = orderFlowConfig()): O
         "(all /admin pages 404). The JSON admin endpoint is unaffected. Set SESSION_SECRET " +
         "explicitly (`openssl rand -hex 32`) so admin sessions survive restarts.",
     );
+  }
+  if (!cfg.internalListingsEnabled) {
+    console.log("[config] Internal external-listings endpoint disabled (INTERNAL_API_TOKEN unset or shorter than 32 chars)");
   }
   // THI-296: presence-only signal — the challenge token value is public-by-design
   // but still never printed (logs stay clean of verbatim operator input).

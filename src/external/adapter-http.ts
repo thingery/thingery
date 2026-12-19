@@ -48,11 +48,14 @@ export class RateGate {
 }
 
 /** OAuth2 client-credentials token source (eBay Browse, Allegro public
- *  data — T5): the token is fetched with Basic auth over https and held IN
- *  MEMORY ONLY with its expiry (refreshed ≥60 s before it lapses). The
- *  token value and the Basic credentials never leave this class except
- *  into the Authorization headers returned below — never persisted, never
- *  logged, never serialized into an error (T5). */
+ *  data, Marktplaats free tier — T5): the token is fetched over https and
+ *  held IN MEMORY ONLY with its expiry (refreshed ≥60 s before it lapses).
+ *  Client credentials are sent either as the Basic header (default) or, per
+ *  `credentialsInBody`, as client_id/client_secret form fields (Marktplaats
+ *  documents the form-field flow). The token value and the credentials
+ *  never leave this class except into that single token request and the
+ *  Authorization headers returned below — never persisted, never logged,
+ *  never serialized into an error (T5). */
 export class ClientCredentialsTokenManager {
   private cached: { value: string; expiresAtMs: number } | null = null;
   constructor(
@@ -62,6 +65,9 @@ export class ClientCredentialsTokenManager {
       clientId: string;
       clientSecret: string;
       scope?: string;
+      /** Send client_id/client_secret as form fields instead of the Basic
+       *  header (Marktplaats documents the form-field flow, THI-4685). */
+      credentialsInBody?: boolean;
       fetchImpl?: typeof fetch;
       rateGate?: RateGate;
     },
@@ -71,13 +77,22 @@ export class ClientCredentialsTokenManager {
     if (this.cached !== null && this.cached.expiresAtMs - 60_000 > now) return this.cached.value;
     const body = new URLSearchParams({ grant_type: "client_credentials" });
     if (this.opts.scope !== undefined) body.set("scope", this.opts.scope);
+    if (this.opts.credentialsInBody === true) {
+      // Form-field credentials (documented flow); never logged, never stored.
+      body.set("client_id", this.opts.clientId);
+      body.set("client_secret", this.opts.clientSecret);
+    }
     if (this.opts.rateGate !== undefined) await this.opts.rateGate.pass();
+    const headers: Record<string, string> = { "Content-Type": "application/x-www-form-urlencoded" };
+    if (this.opts.credentialsInBody !== true) {
+      // Basic id:secret over https only; never logged, never stored.
+      headers.Authorization = `Basic ${btoa(`${this.opts.clientId}:${this.opts.clientSecret}`)}`;
+    }
     const { body: tokenBody } = await fetchJson(
       this.opts.tokenUrl,
       {
         method: "POST",
-        // Basic id:secret over https only; never logged, never stored.
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Basic ${btoa(`${this.opts.clientId}:${this.opts.clientSecret}`)}` },
+        headers,
         body: body.toString(),
       },
       { source: this.opts.source, endpoint: "oauth2/token", fetchImpl: this.opts.fetchImpl },

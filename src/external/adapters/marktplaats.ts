@@ -1,31 +1,80 @@
 // THI-4574 Phase 1 PR 4 — Marktplaats adapter (spec §3, §7; THI-4575 T4/T5).
-// Documented public v1 API only (https://api.marktplaats.nl/v1), HAL JSON.
-// Registry auth mode is "none" (anonymous tier at launch — research §1.2);
-// the optional MARKTPLAATS_CLIENT_ID/SECRET env NAMES stay pinned in the
-// registry for the free-tier OAuth upgrade, but no credential is sent today.
-// Price amounts arrive as integer CENTS (v1 contract) — parsed float-free;
-// currency verbatim EUR (no FX). Condition is usually absent on classifieds
-// → registry default applies (never guessed); when the source states one it
-// goes through the §7.5 map (nieuw / zo goed als nieuw / goed / redelijk).
+// THI-4685 upstream fix: public discovery is GET /v1/search (HAL, embedded
+// "mp:search-result", offset/limit paging — offset must be a multiple of
+// limit, offset*limit ≤ 5000). The old /v1/advertisements path is the
+// AUTHENTICATED seller collection: anon it returns only a _links index, so
+// runs parsed 0 rows and recorded ok/0 — silently empty. /v1/search is
+// OAuth-gated upstream (anon → 401), so the optional MARKTPLAATS_CLIENT_ID /
+// MARKTPLAATS_CLIENT_SECRET pair (registry env NAMES, free-tier OAuth per
+// spec §1.2) fetches a client-credentials token from the documented
+// endpoint auth.marktplaats.nl/accounts/oauth/token — client_id/secret as
+// FORM FIELDS, not Basic (T5: values live only inside that token request
+// and the Bearer header; never logged, never persisted). Without
+// credentials the run fails LOUD (search_http_401 recorded by the runner),
+// never silently empty.
+//
+// Search rows carry priceModel.askingPrice as integer CENTS (float-free).
+// Marktplaats is a single-currency marketplace: EUR is the documented
+// platform currency (the same items' /v1/advertisements resource states
+// currency "EUR") — stored verbatim, never converted (§7.2, no FX).
+// Rows carry numeric categoryIds → §7.3 provenance rides the curated
+// backfill query's registry category token (Allegro precedent). Condition
+// is absent on search rows → registry default (§7.5, never guessed; a
+// stated condition still goes through the registry map). The canonical web
+// URL is built from itemId on the registry host
+// (www.marktplaats.nl/a/{itemId}.html — upstream 301s to its canonical
+// form; the row's mp:advertisement-website-link is an http tracking host
+// and fails §7.4). Rows embed API-only image relations (no public https
+// URL) → images stay empty (cosmetic, not gate material).
 
-import { AdapterHttpError, RateGate, asObject, fetchJson, str } from "../adapter-http.js";
-import { gateListing, harvestImageUrls, newDrops, stripContactFields } from "../quality-gate.js";
+import { AdapterCredentialError, AdapterHttpError, ClientCredentialsTokenManager, RateGate, asObject, fetchJson, str } from "../adapter-http.js";
+import { gateListing, newDrops, stripContactFields } from "../quality-gate.js";
 import { getExternalSource } from "../registry.js";
 import type { AdapterDeps, AdapterPage, ExternalAdapter, ExternalBackfillQuery, ExternalSource, NormalizedListing } from "../types.js";
 
+// /v1/search limit: default 30, max 200. 25 keeps offset*limit far under
+// the upstream 5000 deep-paging cap at registry page counts.
 const PER_PAGE = 25;
 
 export function createMarktplaatsAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   const reg = getExternalSource("marktplaats");
   if (reg === null) throw new Error("marktplaats missing from source registry (fail-closed)");
   const src: ExternalSource = reg;
+  const env = deps.env ?? process.env;
   const gate = new RateGate(deps.rateIntervalMs ?? Math.ceil(1000 / src.rate_limit_rps));
 
+  // OAuth free tier is OPTIONAL (registry auth.optional): anon remains a
+  // supported tier — upstream rejects it with 401, which the runner records
+  // (search_http_401 / probe_http_401). A HALF-configured pair is a setup
+  // error: fail closed, naming the missing ENV NAME only (never a value).
+  const idName = src.auth.env_names.client_id ?? "MARKTPLAATS_CLIENT_ID";
+  const secretName = src.auth.env_names.client_secret ?? "MARKTPLAATS_CLIENT_SECRET";
+  const clientId = env[idName] ?? "";
+  const clientSecret = env[secretName] ?? "";
+  if ((clientId === "") !== (clientSecret === "")) {
+    throw new AdapterCredentialError("marktplaats", clientId === "" ? idName : secretName);
+  }
+  const tokens =
+    clientId !== "" && clientSecret !== ""
+      ? new ClientCredentialsTokenManager({
+          source: "marktplaats",
+          tokenUrl: "https://auth.marktplaats.nl/accounts/oauth/token",
+          clientId,
+          clientSecret,
+          credentialsInBody: true, // Marktplaats documents form-field credentials (no Basic)
+          fetchImpl: deps.fetchImpl,
+          rateGate: gate,
+        })
+      : null;
+
   async function get(path: string, endpoint: string): Promise<Record<string, unknown>> {
+    const token = tokens !== null ? await tokens.token() : undefined;
     await gate.pass();
+    const headers: Record<string, string> = { Accept: "application/hal+json" };
+    if (token !== undefined) headers.Authorization = `Bearer ${token}`; // value only ever placed here (T5)
     const { body } = await fetchJson(
       `${src.api_base}${path}`,
-      { method: "GET", headers: { Accept: "application/hal+json" } },
+      { method: "GET", headers },
       { source: "marktplaats", endpoint, fetchImpl: deps.fetchImpl },
     );
     const obj = asObject(body);
@@ -33,13 +82,14 @@ export function createMarktplaatsAdapter(deps: AdapterDeps = {}): ExternalAdapte
     return obj;
   }
 
-  /** HAL _embedded advertisement collections (key spellings vary). */
-  function advertisementRows(body: Record<string, unknown>): unknown[] {
+  /** HAL _embedded rows: documented rel "mp:search-result" on /v1/search;
+   *  the "advertisement" spellings stay tolerated (older recorded shapes). */
+  function searchRows(body: Record<string, unknown>): unknown[] {
     const embedded = asObject(body._embedded);
     if (embedded === null) return [];
     const rows: unknown[] = [];
     for (const [key, value] of Object.entries(embedded)) {
-      if (key.includes("advertisement") && Array.isArray(value)) rows.push(...value);
+      if ((key.includes("search-result") || key.includes("advertisement")) && Array.isArray(value)) rows.push(...value);
     }
     return rows;
   }
@@ -50,31 +100,28 @@ export function createMarktplaatsAdapter(deps: AdapterDeps = {}): ExternalAdapte
       drops.malformed++;
       return null;
     }
-    const price = asObject(r.price);
-    const amount = price === null ? null : asObject(price.amount);
-    // v1: amount.amount is integer cents. Never float math.
-    const centsRaw = amount === null ? undefined : amount.amount;
+    const priceModel = asObject(r.priceModel);
+    // v1 /v1/search: priceModel.askingPrice is integer CENTS. Never float math.
+    const centsRaw = priceModel === null ? undefined : priceModel.askingPrice;
     const priceCents = typeof centsRaw === "number" && Number.isSafeInteger(centsRaw) ? centsRaw : null;
-    const category = asObject(r.category);
-    const location = asObject(r.location);
+    const itemId = str(r.itemId);
     const g = gateListing(
       src,
       {
-        externalId: typeof r.id === "number" ? String(r.id) : str(r.id),
+        externalId: itemId,
         title: r.title,
         priceCents,
-        currency: amount === null ? undefined : amount.currency,
-        sourceUrl: str(asObject(asObject(r._links)?.self)?.href) ?? marktplaatsSelfHref(r) ?? (typeof r.id === "number" ? `https://www.marktplaats.nl/a/${String(r.id)}.html` : undefined),
-        sourceCategory: str(category?.name),
+        // Single-currency marketplace (see header note) — verbatim, no FX.
+        currency: priceCents !== null ? "EUR" : undefined,
+        sourceUrl: itemId !== undefined ? `https://www.marktplaats.nl/a/${encodeURIComponent(itemId)}.html` : undefined,
+        sourceCategory: typeof r.categoryId === "number" ? String(r.categoryId) : str(r.categoryId),
         fallbackCategory: query.category,
-        sourceCondition: str(r.condition),
+        sourceCondition: str(r.condition), // search rows carry none → registry default (§7.5)
       },
       drops,
     );
     if (g === null) return null;
 
-    const media = Array.isArray(r.media) ? r.media : [];
-    const imageUrls = media.map((m) => str(asObject(m)?.url) ?? str(m)).filter((u): u is string => typeof u === "string");
     return {
       source_id: "marktplaats",
       external_id: g.externalId,
@@ -90,32 +137,34 @@ export function createMarktplaatsAdapter(deps: AdapterDeps = {}): ExternalAdapte
       price_cents: g.priceCents,
       currency: g.currency,
       price_basis: "fixed",
-      location: location ? [str(location.cityName), str(location.countryCode)].filter(Boolean).join(", ") || undefined : undefined,
+      location: undefined, // /v1/search rows carry no location
       stock_state: "one_off",
-      images: harvestImageUrls(imageUrls, 10),
+      images: [], // rows embed API-only image relations — no public https URL (§7.4 harvest skips)
       attributes: {},
-      raw: stripContactFields(r), // strips seller-ish keys if the tier adds them — T4
+      raw: stripContactFields(r), // strips top-level seller {sellerId, sellerName} — T4
     };
   }
 
   return {
     sourceKey: "marktplaats",
     async search(query: ExternalBackfillQuery, page: number): Promise<AdapterPage> {
+      // /v1/search pagination: offset must be a MULTIPLE of limit (upstream
+      // answers 400 pagination-invalid otherwise) — hence (page-1)*PER_PAGE.
+      const pageNo = Math.max(1, Math.trunc(page));
       const qs = new URLSearchParams({
         query: query.q,
-        page: String(Math.max(1, Math.trunc(page))),
+        offset: String((pageNo - 1) * PER_PAGE),
         limit: String(PER_PAGE),
       });
-      const data = await get(`/v1/advertisements?${qs.toString()}`, "v1/advertisements");
-      const rows = advertisementRows(data);
+      const data = await get(`/v1/search?${qs.toString()}`, "v1/search");
+      const rows = searchRows(data);
       const drops = newDrops();
       const listings = rows.map((row) => normalizeRow(row, query, drops)).filter((l): l is NormalizedListing => l !== null);
-      // hasMore: canonical HAL _links.next, fallback to full-page heuristic.
-      const nextPage = str(asObject(asObject(data._links)?.next)?.href);
-      const pageMeta = asObject(data.page);
-      const total = pageMeta !== null && typeof pageMeta.totalElements === "number" ? pageMeta.totalElements : null;
-      const pageNo = pageMeta !== null && typeof pageMeta.number === "number" ? pageMeta.number : Math.max(1, Math.trunc(page));
-      const hasMore = nextPage !== undefined ? true : total !== null ? pageNo * PER_PAGE < total : rows.length === PER_PAGE;
+      // hasMore: preferred HAL _links.next; else totalCount page math; else
+      // full-page heuristic (upstream caps deep paging at offset*limit 5000).
+      const hasMore =
+        str(asObject(asObject(data._links)?.next)?.href) !== undefined ||
+        (typeof data.totalCount === "number" ? pageNo * PER_PAGE < data.totalCount : rows.length === PER_PAGE);
       return { listings, dropped: drops, hasMore };
     },
     async fetchOne(externalId: string) {
@@ -131,14 +180,4 @@ export function createMarktplaatsAdapter(deps: AdapterDeps = {}): ExternalAdapte
       }
     },
   };
-}
-
-/** Find rel="self" href in the HAL links array. */
-function marktplaatsSelfHref(row: Record<string, unknown>): string | undefined {
-  const links = Array.isArray(row.links) ? row.links : [];
-  for (const l of links) {
-    const link = asObject(l);
-    if (link !== null && str(link.rel) === "self") return str(link.href);
-  }
-  return undefined;
 }

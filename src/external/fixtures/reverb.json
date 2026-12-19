@@ -1,0 +1,66 @@
+{
+  "listings": [
+    {
+      "id": "l-1172",
+      "title": "Fender American Professional II Stratocaster 2020 Olympic White",
+      "description": "<p>Excellent shape, played at home only. Comes with OHSC.</p>",
+      "condition": { "slug": "mint", "name": "Mint", "display_name": "Mint" },
+      "price": { "amount": "1499.00", "currency": "EUR", "symbol": "€" },
+      "brand": { "name": "Fender" },
+      "gtin": null,
+      "location": { "city": "Berlin", "country_code": "DE", "region": "Berlin" },
+      "state": "all",
+      "categories": [
+        { "uuid": "cat-guitars-uuid", "name": "Guitars", "permalink": "guitars" },
+        { "uuid": "cat-electrics-uuid", "name": "Electric Guitars", "permalink": "electric-guitars" }
+      ],
+      "photos": [
+        { "_links": { "src": { "href": "https://reverb-assets.cdn.reverb.com/image-upload/s--abc--/a_0/ex/001.jpg" } } },
+        { "_links": { "src": { "href": "http://not-secure.example.com/img.jpg" } } }
+      ],
+      "_links": {
+        "web": { "href": "https://reverb.com/item/1172-fender-american-professional-ii-stratocaster", "method": null },
+        "self": { "href": "https://api.reverb.com/api/listings/l-1172", "method": null }
+      }
+    },
+    {
+      "id": "l-1173",
+      "title": "Vintage drum machine with box",
+      "condition": { "slug": "very-good", "name": "Very Good" },
+      "price": { "amount": "450.00", "currency": "GBP" },
+      "categories": [{ "uuid": "cat-other-uuid", "name": "Unmapped Widgets", "permalink": "unmapped-widgets" }],
+      "_links": { "web": { "href": "https://reverb.com/item/1173-vintage-drum-machine" } }
+    },
+    {
+      "id": "l-1174",
+      "title": "Bo",
+      "condition": { "slug": "good", "name": "Good" },
+      "price": { "amount": "12.00", "currency": "EUR" },
+      "categories": [{ "uuid": "cat-guitars-uuid", "name": "Guitars" }],
+      "_links": { "web": { "href": "https://reverb.com/item/1174-bo" } }
+    },
+    {
+      "id": "l-1175",
+      "title": "Korg Volca Beats analog drum machine",
+      "condition": { "slug": "fair", "name": "Fair" },
+      "price": { "amount": "0.00", "currency": "EUR" },
+      "categories": [{ "uuid": "cat-keys-uuid", "name": "Keys & Synths" }],
+      "_links": { "web": { "href": "https://reverb.com/item/1175-korg-volca" } }
+    },
+    {
+      "title": "Listing with no id",
+      "condition": { "slug": "good" },
+      "price": { "amount": "10.00", "currency": "EUR" },
+      "categories": [{ "name": "Guitars" }],
+      "_links": { "web": { "href": "https://reverb.com/item/1176-no-id" } }
+    },
+    {
+      "id": "l-1177",
+      "title": "Stated but unmapped condition must drop",
+      "condition": { "slug": "mint-condition", "name": "Mint Condition" },
+      "price": { "amount": "99.00", "currency": "EUR" },
+      "categories": [{ "name": "Guitars" }],
+      "_links": { "web": { "href": "https://reverb.com/item/1177-unmapped-condition" } }
+    }
+  ]
+}

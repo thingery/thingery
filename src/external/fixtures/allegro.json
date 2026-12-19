@@ -1,0 +1,58 @@
+{
+  "items": {
+    "regular": [
+      {
+        "id": "10345678901",
+        "name": "Apple iPhone 13 128GB Używany Bardzo Dobry",
+        "sellingMode": { "format": "BUY_NOW", "price": { "amount": "1849.00", "currency": "PLN" } },
+        "category": { "id": "165492" },
+        "images": [{ "url": "https://images.allegro-static.com/img/phone13.jpg" }],
+        "parameters": [
+          { "name": "Stan", "values": [{ "id": "222640", "value": "Używany" }] },
+          { "name": "Kolor", "values": [{ "value": "Czarny" }] }
+        ],
+        "location": { "city": "Warszawa", "country": "Polska" },
+        "ean": null
+      },
+      {
+        "id": "10987654321",
+        "name": "Używany laptop Dell Latitude 7420 i5 16GB",
+        "sellingMode": { "format": "AUCTION", "price": { "amount": "799.00", "currency": "PLN" } },
+        "category": { "id": "165594" },
+        "images": [{ "url": "https://images.allegro-static.com/img/dell.jpg" }],
+        "parameters": [{ "name": "Stan", "values": [{ "value": "Używany" }] }],
+        "itemEndDate": "2026-12-21T18:00:00Z",
+        "location": { "city": "Kraków", "country": "Polska" }
+      }
+    ],
+    "promoted": [
+      {
+        "id": "10555544433",
+        "name": "Uszkodzony iphone 12 na części",
+        "sellingMode": { "format": "BUY_NOW", "price": { "amount": "350.00", "currency": "PLN" } },
+        "category": { "id": "165492" },
+        "images": [{ "url": "http://insecure.example.com/x.jpg" }],
+        "parameters": [{ "name": "Stan", "values": [{ "value": "Uszkodzony" }] }],
+        "location": { "city": "Gdańsk", "country": "Polska" },
+        "seller": { "id": 777, "login": "pan_roman_77" }
+      },
+      {
+        "id": "10444455566",
+        "name": "Telefon bez parametru stanu (absent → default)",
+        "sellingMode": { "format": "BUY_NOW", "price": { "amount": "600.00", "currency": "PLN" } },
+        "category": { "id": "165492" },
+        "images": [],
+        "location": { "city": "Poznań", "country": "Polska" }
+      },
+      {
+        "id": "10333322211",
+        "name": "Płyta CD z stanem nie mapowanym",
+        "sellingMode": { "format": "BUY_NOW", "price": { "amount": "20.00", "currency": "PLN" } },
+        "category": { "id": "999" },
+        "images": [],
+        "parameters": [{ "name": "Stan", "values": [{ "value": "Wystawiony" }] }],
+        "location": { "city": "Łódź", "country": "Polska" }
+      }
+    ]
+  }
+}

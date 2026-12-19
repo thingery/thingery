@@ -1,0 +1,73 @@
+{
+  "access_token_fixture": "FIXTURE-ACCESS-TOKEN-NOT-A-SECRET",
+  "expires_in_fixture": 7200,
+  "search": {
+    "total": 3,
+    "limit": 100,
+    "offset": 0,
+    "itemSummaries": [
+      {
+        "itemId": "v1|123456789012|0",
+        "title": "Apple iPhone 13 128GB Midnight - Used, fully functional",
+        "price": { "value": "429.99", "currency": "EUR" },
+        "conditionId": "3000",
+        "condition": "Used",
+        "itemWebUrl": "https://www.ebay.com/itm/123456789012",
+        "image": { "imageUrl": "https://i.ebayimg.com/images/g/test/s-l500.jpg" },
+        "itemLocation": { "city": "Rotterdam", "countryCode": "NL" },
+        "brand": "Apple",
+        "seller": { "username": "trusted_seller_42", "feedbackPercentage": "99.2", "feedbackScore": 4821 }
+      },
+      {
+        "itemId": "v1|987654321098|1234567890",
+        "title": "Nikon AF-S 50mm f/1.8G Lens (Used)",
+        "price": { "value": "89.00", "currency": "USD" },
+        "conditionId": "4000",
+        "condition": "Very Good",
+        "itemWebUrl": "https://www.ebay.co.uk/itm/987654321098",
+        "image": { "imageUrl": "https://i.ebayimg.com/images/g/test2/s-l500.jpg" },
+        "itemLocation": { "city": "Manchester", "countryCode": "GB" },
+        "itemEndDate": "2026-12-20T19:05:03.000Z"
+      },
+      {
+        "itemId": "v1|555000111222|0",
+        "title": "Certified Refurbished Lenovo ThinkPad T480 i5 16GB",
+        "price": { "value": "249.95", "currency": "EUR" },
+        "conditionId": "2000",
+        "condition": "Certified Refurbished",
+        "itemWebUrl": "https://www.ebay.de/itm/555000111222",
+        "itemLocation": { "city": "Wien", "countryCode": "AT" },
+        "brand": "Lenovo"
+      },
+      {
+        "itemId": "v1|333444555666|0",
+        "title": "Mystery gadget with unmapped condition id",
+        "price": { "value": "59.00", "currency": "EUR" },
+        "conditionId": "9999",
+        "itemWebUrl": "https://www.ebay.com/itm/333444555666",
+        "itemLocation": { "city": "Berlin", "countryCode": "DE" }
+      },
+      {
+        "itemId": "v1|broken|0",
+        "title": "Unparsable item id must count malformed",
+        "price": { "value": "19.00", "currency": "EUR" },
+        "conditionId": "3000",
+        "itemWebUrl": "https://www.ebay.com/itm/0",
+        "itemLocation": { "city": "Berlin", "countryCode": "DE" }
+      },
+      {
+        "itemId": "v1|444555666777|0",
+        "title": "http-only deep link must fail the quality gate",
+        "price": { "value": "39.00", "currency": "EUR" },
+        "conditionId": "3000",
+        "itemWebUrl": "http://www.ebay.com/itm/444555666777",
+        "itemLocation": { "city": "Berlin", "countryCode": "DE" }
+      }
+    ]
+  },
+  "item_active": {
+    "itemId": "v1|123456789012|0",
+    "title": "Apple iPhone 13 128GB Midnight - Used, fully functional",
+    "itemWebUrl": "https://www.ebay.com/itm/123456789012"
+  }
+}

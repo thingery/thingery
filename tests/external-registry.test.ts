@@ -143,7 +143,7 @@ describe("external registry — §6 cadence/retention table pinned", () => {
 describe("external registry — §7 filtering data", () => {
   it("condition maps cover the research §2.2 rows; default 'good' only for absent conditions", () => {
     const reverb = getExternalSource("reverb")!;
-    expect(reverb.condition_map).toMatchObject({ "brand new": "new", mint: "like_new", "very good": "good", fair: "fair", poor: "poor", "non functioning": "poor" });
+    expect(reverb.condition_map).toMatchObject({ "brand-new": "new", mint: "like_new", "very-good": "good", fair: "fair", poor: "poor", "non-functioning": "poor" });
     const discogs = getExternalSource("discogs")!;
     expect(discogs.condition_map).toMatchObject({ "near mint": "like_new", "very good": "good", "good plus": "fair", poor: "poor" });
     const ebay = getExternalSource("ebay")!;

@@ -1,0 +1,138 @@
+// THI-4574 Phase 1 PR 3 — Reverb adapter (spec §3, §7; THI-4575 T4/T5).
+// Documented API only (https://api.reverb.com/api, Accept: v2+json): no
+// scraping anywhere. Anonymous at launch; REVERB_TOKEN (registry env NAME)
+// upgrades the tier when present — the header is built here and never
+// logged (T5). Reverb listings are unique used items → price_basis fixed /
+// stock_state one_off. Currency is stored verbatim (§7.2 — no FX). The §7
+// gates (category/condition/quality) are enforced by quality-gate.ts with
+// drop counts surfaced per page.
+
+import { fetchJson, asObject, str, RateGate, AdapterHttpError } from "../adapter-http.js";
+import {
+  gateListing,
+  harvestImageUrls,
+  newDrops,
+  stripContactFields,
+  parsePriceToCents,
+} from "../quality-gate.js";
+import { getExternalSource } from "../registry.js";
+import type { AdapterDeps, AdapterPage, ExternalAdapter, ExternalBackfillQuery, ExternalSource, NormalizedListing } from "../types.js";
+
+const PER_PAGE = 50; // Reverb per_page max
+
+export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
+  const reg = getExternalSource("reverb");
+  if (reg === null) throw new Error("reverb missing from source registry (fail-closed)");
+  const src: ExternalSource = reg; // narrowed capture for closures below
+  const env = deps.env ?? process.env;
+  const gate = new RateGate(deps.rateIntervalMs ?? Math.ceil(1000 / src.rate_limit_rps));
+
+  // REVERB_TOKEN is OPTIONAL (registry auth.optional): anonymous works at
+  // launch. The token value is read here and only ever placed in the header.
+  const token = env[src.auth.env_names.token ?? ""] ?? "";
+
+  function headers(): Record<string, string> {
+    const h: Record<string, string> = { Accept: "application/vnd.reverb.v2+json" };
+    if (token !== "") h.Authorization = `Bearer ${token}`;
+    return h;
+  }
+
+  async function get(path: string, endpoint: string): Promise<Record<string, unknown>> {
+    await gate.pass();
+    const { body } = await fetchJson(`${src.api_base}${path}`, { method: "GET", headers: headers() }, {
+      source: "reverb",
+      endpoint,
+      fetchImpl: deps.fetchImpl,
+    });
+    const obj = asObject(body);
+    if (obj === null) throw new AdapterHttpError("reverb", endpoint, 200, "bad_shape");
+    return obj;
+  }
+
+  function normalizeRow(row: unknown, drops: ReturnType<typeof newDrops>): NormalizedListing | null {
+    const r = asObject(row);
+    if (r === null) {
+      drops.malformed++;
+      return null;
+    }
+    const price = asObject(r.price);
+    const g = gateListing(
+      src,
+      {
+        externalId: str(r.id),
+        title: r.title,
+        priceCents: price === null ? null : parsePriceToCents(price.amount),
+        currency: price === null ? undefined : price.currency,
+        sourceUrl: str(asObject(asObject(r._links)?.web)?.href) ?? str(r.listing_url),
+        sourceCategory: lastCategoryName(r.categories),
+        sourceCondition: str(asObject(r.condition)?.slug),
+      },
+      drops,
+    );
+    if (g === null) return null;
+
+    const location = asObject(r.location);
+    const photoUrls = (Array.isArray(r.photos) ? r.photos : [])
+      .map((p) => str(asObject(asObject(asObject(p)?._links)?.src)?.href) ?? str(p))
+      .filter((u): u is string => typeof u === "string");
+    return {
+      source_id: "reverb",
+      external_id: g.externalId,
+      source_url: g.sourceUrl,
+      title: g.title,
+      description: typeof r.description === "string" ? r.description.slice(0, 4000) : undefined,
+      category: g.category,
+      source_category: g.sourceCategory,
+      condition: g.condition,
+      source_condition: g.sourceCondition,
+      brand: str(asObject(r.brand)?.name),
+      gtin: str(r.gtin),
+      price_cents: g.priceCents,
+      currency: g.currency,
+      price_basis: "fixed",
+      location: location ? [str(location.city), str(location.country_code)].filter(Boolean).join(", ") || undefined : undefined,
+      stock_state: "one_off",
+      images: harvestImageUrls(photoUrls, 10),
+      attributes: {},
+      raw: stripContactFields(r),
+    };
+  }
+
+  return {
+    sourceKey: "reverb",
+    async search(query: ExternalBackfillQuery, page: number): Promise<AdapterPage> {
+      const qs = new URLSearchParams({
+        query: query.q,
+        page: String(Math.max(1, Math.trunc(page))),
+        per_page: String(PER_PAGE),
+      });
+      const data = await get(`/listings/all?${qs.toString()}`, "listings/all");
+      const rows = Array.isArray(data.listings) ? data.listings : [];
+      const drops = newDrops();
+      const listings = rows.map((row) => normalizeRow(row, drops)).filter((l): l is NormalizedListing => l !== null);
+      return { listings, dropped: drops, hasMore: rows.length === PER_PAGE };
+    },
+    async fetchOne(externalId: string) {
+      await gate.pass();
+      const path = `/listings/${encodeURIComponent(externalId)}`;
+      try {
+        const data = await get(path, "listings/{id}");
+        // `state` "all" = live; ended/sold_out signal gone (removed).
+        return str(data.state) === "all" ? { status: "active" as const } : { status: "removed" as const };
+      } catch (err) {
+        if (err instanceof AdapterHttpError && (err.status === 404 || err.status === 410)) {
+          return { status: "removed" as const };
+        }
+        throw err;
+      }
+    },
+  };
+}
+
+/** Leaf-most category name from the categories array (Reverb nests parents
+ *  first). Unset → undefined (gate drops on §7.3). */
+function lastCategoryName(v: unknown): string | undefined {
+  if (!Array.isArray(v) || v.length === 0) return undefined;
+  const leaf = asObject(v[v.length - 1]);
+  return leaf === null ? undefined : str(leaf.name);
+}

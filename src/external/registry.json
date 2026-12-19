@@ -27,18 +27,22 @@
       "max_listings": 5000
     },
     "condition_map": {
-      "brand new": "new",
+      "brand-new": "new",
+      "brand_new": "new",
       "mint": "like_new",
       "excellent": "like_new",
-      "very good": "good",
+      "very-good": "good",
+      "very_good": "good",
       "good": "good",
       "fair": "fair",
       "poor": "poor",
-      "non functioning": "poor"
+      "non-functioning": "poor",
+      "non_functioning": "poor"
     },
     "condition_default_when_absent": "good",
     "category_map": {
       "guitars": "instruments",
+      "electric guitars": "instruments",
       "bass": "instruments",
       "keys & synths": "instruments",
       "drums & percussion": "instruments",

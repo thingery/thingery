@@ -103,3 +103,35 @@ export interface NormalizedListing {
  *  source-signals-gone. Errors are the adapter's own thrown/handled failures
  *  (status codes only in logs — never response bodies, T5). */
 export type FetchOneResult = { status: "active" } | { status: "removed" };
+
+/** One search page. `dropped` carries the §7 drop tallies (counts only —
+ *  the runner aggregates them into run `details`, never payloads — T4). */
+export interface AdapterPage {
+  listings: NormalizedListing[];
+  dropped: {
+    unmapped_category: number;
+    unmapped_condition: number;
+    quality: number;
+    malformed: number;
+  };
+  hasMore: boolean;
+}
+
+/** The per-source adapter contract (spec §3): plain `fetch`, zero new npm
+ *  dependencies. `search` walks the backfill query set (runner enforces
+ *  caps/pagination); `fetchOne` probes one id for revalidation. */
+export interface ExternalAdapter {
+  readonly sourceKey: string;
+  search(query: ExternalBackfillQuery, page: number): Promise<AdapterPage>;
+  fetchOne(externalId: string): Promise<FetchOneResult>;
+}
+
+/** Injectable seams so tests run fully offline against recorded fixtures
+ *  (no network, no real time, no real env). */
+export interface AdapterDeps {
+  fetchImpl?: typeof fetch;
+  /** Credential lookup override (defaults to process.env). */
+  env?: Record<string, string | undefined>;
+  /** Rate-gate interval override; 0 disables pacing (tests). */
+  rateIntervalMs?: number;
+}

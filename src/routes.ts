@@ -145,6 +145,7 @@ import {
 import crypto from "node:crypto";
 import { pool } from "./db.js";
 import { orderFlowConfig, envValue } from "./config.js";
+import { resolveCategory, categoryFilterNames } from "./categories.js";
 import { runShopManually } from "./sync/scheduler.js";
 import { stepAvailability, type AvailState } from "./sync/state-machine.js";
 import { applyTransition, IllegalTransitionError, settleNothingDueRefund, type OrderRow } from "./orders.js";
@@ -4120,6 +4121,162 @@ adminPages.post("/admin/reports/:id/dismiss", asyncHandler(async (req: Request, 
     return;
   }
   res.redirect(303, `/admin/reports?done=${encodeURIComponent(report.id)}&action=dismiss`);
+}));
+
+// ─── THI-4574 PR 7: guarded internal read endpoint for external listings ────
+// Spec §5/§8 (rev c3e3f8f2) + Security verdict THI-4575 constraint T1. The
+// platform web container reads external offers over the compose network
+// (THINGERY_INTERNAL_URL discipline, ADR 0001 precedent — same class as
+// /healthz and /api/track); the MCP surface stays untouched in Phase 1
+// (CEO decision). Per-request discipline, in order:
+//   1. Dark gate: INTERNAL_API_TOKEN unset or < 32 chars ⇒ every
+//      /internal/external-listings route answers 404 before anything else —
+//      disabled ≡ absent (the ADMIN_API_KEY boot-gate discipline, F7).
+//   2. Per-IP limiter sized for the web container's shared egress IP (one
+//      bucket IP serves every page render — a tight cap would lock the site
+//      out of its own data); 429 replies carry Cache-Control: no-store.
+//   3. Bearer token, constant-time compare (adminKeyMatches is the generic
+//      THI-566 secret compare); configured-but-wrong ⇒ content-free 401.
+//      INTERNAL_API_TOKEN is a distinct secret — never a shared value with
+//      ADMIN_API_KEY, never logged.
+//   4. Fixed projection: explicit column list, never SELECT *; raw,
+//      blocked_reason (admin-only) and affiliate_url (Phase 2) are never
+//      serialized — on success and error paths alike (T1).
+//   5. Input validation: q length-capped, page bounded, sort allow-listed to
+//      fixed SQL fragments, category resolved against the registry
+//      (resolveCategory + subtree closure — same semantics as search),
+//      source validated against the slugs admitted to the table (the ingest
+//      write gate §7.4 makes table slugs ≡ registry slugs); every query is
+//      parameterized.
+// The route is deliberately absent from the OpenAPI bridge / llms.txt / public
+// docs (those enumerate MCP tools only) and no CORS is added — the web calls
+// it server-side; no browser origin is authorized.
+export const internalListingsLimiter = new RateLimiter(600, 60 * 1000); // 600/min per IP (shared web-IP safe, T1) — exported for tests
+const INTERNAL_LISTINGS_PAGE_SIZE = 24;
+// Allow-list of sort keys → fixed SQL fragments; the key never reaches SQL.
+const INTERNAL_LISTINGS_SORTS: Record<string, string> = {
+  recent: "observed_at DESC, id DESC",
+  newest: "first_seen_at DESC, id DESC",
+  price_asc: "price_cents ASC, id DESC",
+  price_desc: "price_cents DESC, id ASC",
+};
+// Same fixed projection for list + detail: display + redirect minimum (the
+// verdict T4 mapped-column rule — no seller contact fields exist on this
+// table); raw / blocked_reason / affiliate_url are structurally excluded.
+const INTERNAL_LISTING_COLUMNS = `id, source_id, external_id, source_url, title, description, category,
+  source_category, condition, source_condition, brand, model, gtin, price_cents, currency, price_basis,
+  ends_at, location, stock_state, images, attributes, first_seen_at, observed_at, status`;
+// Web-visible set: active + stale (§8 robots include active/stale, exclude
+// removed/blocked; the redirector's live set is the same active|stale).
+const INTERNAL_LISTINGS_VISIBLE = "status IN ('active', 'stale')";
+const internalListQuerySchema = z.object({
+  q: z.string().trim().max(120).optional(),
+  category: z.string().trim().max(100).optional(),
+  source: z.string().trim().max(40).regex(/^[a-z0-9_-]+$/, "source slug").optional(),
+  sort: z.enum(["recent", "newest", "price_asc", "price_desc"]).default("recent"),
+  page: z.coerce.number().int().min(1).max(200).default(1),
+});
+
+/** Bearer parse for the internal endpoint; undefined without an exact
+ *  "Bearer <token>" header (value trimmed before the constant-time compare). */
+function internalBearerToken(req: Request): string | undefined {
+  const header = req.get("Authorization");
+  return header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : undefined;
+}
+
+/** Guard chain shared by both routes: dark gate → per-IP limiter → bearer.
+ *  Returns false when the request must stop; every reply is content-free. */
+function guardInternalListings(req: Request, res: Response): boolean {
+  if (!orderFlowConfig().internalListingsEnabled) {
+    res.status(404).json({ error: "Not found." });
+    return false;
+  }
+  if (!internalListingsLimiter.allow(`ip:${clientIp(req)}`)) {
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many requests." });
+    return false;
+  }
+  if (!adminKeyMatches(internalBearerToken(req), envValue("INTERNAL_API_TOKEN"))) {
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "Not authorized." });
+    return false;
+  }
+  return true;
+}
+
+api.get("/internal/external-listings", asyncHandler(async (req: Request, res: Response) => {
+  if (!guardInternalListings(req, res)) return;
+  const parsed = internalListQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid query parameters." });
+    return;
+  }
+  const { q, category, source, sort, page } = parsed.data;
+  const where: string[] = [INTERNAL_LISTINGS_VISIBLE];
+  const params: unknown[] = [];
+  if (q) {
+    const pattern = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+    params.push(pattern);
+    where.push(
+      `(title ILIKE $${params.length} ESCAPE '\\' OR brand ILIKE $${params.length} ESCAPE '\\'
+       OR model ILIKE $${params.length} ESCAPE '\\' OR description ILIKE $${params.length} ESCAPE '\\')`,
+    );
+  }
+  if (category) {
+    const resolved = await resolveCategory(category);
+    if (!resolved) {
+      res.set("Cache-Control", "no-store");
+      res.status(400).json({ error: "Unknown category." });
+      return;
+    }
+    params.push(await categoryFilterNames(resolved.canonical));
+    where.push(`category = ANY($${params.length})`);
+  }
+  if (source) {
+    const known = await pool.query<{ source_id: string }>("SELECT DISTINCT source_id FROM external_listings");
+    if (!known.rows.some((r) => r.source_id === source)) {
+      res.set("Cache-Control", "no-store");
+      res.status(400).json({ error: "Unknown source." });
+      return;
+    }
+    params.push(source);
+    where.push(`source_id = $${params.length}`);
+  }
+  const whereSql = `WHERE ${where.join(" AND ")}`;
+  const totals = await pool.query<{ total: number }>(
+    `SELECT count(*)::int AS total FROM external_listings ${whereSql}`,
+    params,
+  );
+  params.push(INTERNAL_LISTINGS_PAGE_SIZE, (page - 1) * INTERNAL_LISTINGS_PAGE_SIZE);
+  const { rows } = await pool.query(
+    `SELECT ${INTERNAL_LISTING_COLUMNS} FROM external_listings ${whereSql}
+     ORDER BY ${INTERNAL_LISTINGS_SORTS[sort]}
+     LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params,
+  );
+  res.set("Cache-Control", "no-store");
+  res.json({ listings: rows, page, page_size: INTERNAL_LISTINGS_PAGE_SIZE, total: totals.rows[0]?.total ?? 0 });
+}));
+
+api.get("/internal/external-listings/:id", asyncHandler(async (req: Request, res: Response) => {
+  if (!guardInternalListings(req, res)) return;
+  const id = String(req.params.id);
+  if (!ADMIN_UUID_RE.test(id)) {
+    res.set("Cache-Control", "no-store");
+    res.status(404).json({ error: "Not found." });
+    return;
+  }
+  const { rows } = await pool.query(
+    `SELECT ${INTERNAL_LISTING_COLUMNS} FROM external_listings WHERE id = $1 AND ${INTERNAL_LISTINGS_VISIBLE}`,
+    [id],
+  );
+  res.set("Cache-Control", "no-store");
+  if (!rows[0]) {
+    res.status(404).json({ error: "Not found." });
+    return;
+  }
+  res.json(rows[0]);
 }));
 
 /**

@@ -1,0 +1,47 @@
+{
+  "_links": { "self": { "href": "https://api.marktplaats.nl/v1/advertisements?query=iphone%20tweedehands&page=1" } },
+  "_embedded": {
+    "advertisements": [
+      {
+        "id": 2043998877,
+        "title": "iPhone 13 128GB in nette staat",
+        "description": "Nette iPhone 13, lichte gebruikssporen, met doos.",
+        "condition": "zo goed als nieuw",
+        "price": { "amount": { "amount": 45000, "currency": "EUR" }, "shipping": false },
+        "links": [{ "rel": "self", "href": "https://www.marktplaats.nl/a/telefoons/2043998877-iphone-13.html" }],
+        "location": { "cityName": "Utrecht", "countryCode": "NL" },
+        "category": { "name": "telefonie" },
+        "media": [{ "title": "foto1", "url": "https://images.marktplaats.com/f1.jpg" }, { "title": "broken", "url": "ftp://not-https.example/x.jpg" }]
+      },
+      {
+        "id": 2043998878,
+        "title": "Tweedehands laptop met aparte prijsvorm",
+        "price": { "amount": { "amount": "not-a-number", "currency": "EUR" } },
+        "links": [{ "rel": "self", "href": "https://www.marktplaats.nl/a/2043998878.html" }],
+        "location": { "cityName": "Den Haag", "countryCode": "NL" },
+        "category": { "name": "computers en software" }
+      },
+      {
+        "id": 2043998879,
+        "title": "Advertentie met onbekende categorie",
+        "price": { "amount": { "amount": 15000, "currency": "EUR" } },
+        "links": [{ "rel": "self", "href": "https://www.marktplaats.nl/a/2043998879.html" }],
+        "location": { "cityName": "Rotterdam", "countryCode": "NL" },
+        "category": { "name": "vreemde rubriek" }
+      },
+      {
+        "title": "Zonder id moet malformed tellen",
+        "price": { "amount": { "amount": 5000, "currency": "EUR" } },
+        "category": { "name": "telefonie" }
+      },
+      {
+        "id": 2043998881,
+        "title": "Absente conditie krijgt de registry default",
+        "price": { "amount": { "amount": 8000, "currency": "EUR" } },
+        "links": [{ "rel": "self", "href": "https://www.marktplaats.nl/a/2043998881.html" }],
+        "location": { "cityName": "Eindhoven", "countryCode": "NL" }
+      }
+    ]
+  },
+  "page": { "number": 1, "size": 25, "totalPages": 1, "totalElements": 5 }
+}

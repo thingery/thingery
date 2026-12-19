@@ -1,0 +1,230 @@
+{
+  "reverb": {
+    "key": "reverb",
+    "display_name": "Reverb",
+    "attribution": "Listing data from Reverb",
+    "legal_note": "Offers shown via the Reverb public API. Reverb sells and ships this item; verify availability on reverb.com.",
+    "api_base": "https://api.reverb.com/api",
+    "auth": {
+      "mode": "none",
+      "optional": true,
+      "env_names": { "token": "REVERB_TOKEN" }
+    },
+    "redirect_domains": ["reverb.com", "www.reverb.com"],
+    "revalidate_hours": 24,
+    "stale_after_hours": 48,
+    "remove_after_hours": 168,
+    "raw_retention_days": 30,
+    "rate_limit_rps": 1,
+    "backfill": {
+      "queries": [
+        { "q": "used electric guitar" },
+        { "q": "used analog synthesizer" },
+        { "q": "used drum machine" },
+        { "q": "used studio monitor" }
+      ],
+      "cap_per_query": 1250,
+      "max_listings": 5000
+    },
+    "condition_map": {
+      "brand-new": "new",
+      "brand_new": "new",
+      "mint": "like_new",
+      "excellent": "like_new",
+      "very-good": "good",
+      "very_good": "good",
+      "good": "good",
+      "fair": "fair",
+      "poor": "poor",
+      "non-functioning": "poor",
+      "non_functioning": "poor"
+    },
+    "condition_default_when_absent": "good",
+    "category_map": {
+      "guitars": "instruments",
+      "electric guitars": "instruments",
+      "bass": "instruments",
+      "keys & synths": "instruments",
+      "drums & percussion": "instruments",
+      "brass & wind": "instruments",
+      "strings": "instruments",
+      "recording gear": "electronics",
+      "pro audio": "electronics",
+      "dj gear": "electronics"
+    }
+  },
+  "ebay": {
+    "key": "ebay",
+    "display_name": "eBay",
+    "attribution": "Listing data from eBay",
+    "legal_note": "Offers shown via the eBay Browse API. The seller on eBay sells and ships this item; verify availability on ebay.com.",
+    "api_base": "https://api.ebay.com",
+    "auth": {
+      "mode": "client_credentials",
+      "optional": false,
+      "env_names": { "client_id": "EBAY_CLIENT_ID", "client_secret": "EBAY_CLIENT_SECRET" }
+    },
+    "redirect_domains": ["www.ebay.com", "www.ebay.co.uk", "www.ebay.de"],
+    "revalidate_hours": 6,
+    "stale_after_hours": 24,
+    "remove_after_hours": 48,
+    "raw_retention_days": 7,
+    "rate_limit_rps": 1,
+    "backfill": {
+      "queries": [
+        { "q": "used iphone", "category": "20349" },
+        { "q": "used laptop", "category": "177" },
+        { "q": "used tablet", "category": "171485" },
+        { "q": "used camera", "category": "3252" }
+      ],
+      "cap_per_query": 1250,
+      "max_listings": 5000
+    },
+    "condition_map": {
+      "1000": "new",
+      "1500": "new",
+      "1750": "good",
+      "2000": "like_new",
+      "2010": "like_new",
+      "2020": "good",
+      "2030": "good",
+      "3000": "good",
+      "4000": "good",
+      "5000": "good",
+      "6000": "fair",
+      "7000": "poor"
+    },
+    "condition_default_when_absent": "good",
+    "category_map": {
+      "20349": "phones",
+      "177": "computers",
+      "171485": "computers",
+      "3252": "cameras",
+      "112529": "electronics"
+    }
+  },
+  "discogs": {
+    "key": "discogs",
+    "display_name": "Discogs",
+    "attribution": "Listing data from Discogs",
+    "legal_note": "Offers shown via the Discogs API. The seller on Discogs sells and ships this item; verify availability on discogs.com.",
+    "api_base": "https://api.discogs.com",
+    "auth": {
+      "mode": "bearer_token",
+      "optional": false,
+      "env_names": { "token": "DISCOGS_TOKEN" }
+    },
+    "redirect_domains": ["www.discogs.com"],
+    "revalidate_hours": 24,
+    "stale_after_hours": 72,
+    "remove_after_hours": 168,
+    "raw_retention_days": 30,
+    "rate_limit_rps": 1,
+    "backfill": {
+      "queries": [
+        { "q": "techno vinyl", "category": "vinyl" },
+        { "q": "jazz vinyl", "category": "vinyl" },
+        { "q": "indie rock vinyl", "category": "vinyl" },
+        { "q": "ambient cassette", "category": "cassette" }
+      ],
+      "cap_per_query": 1250,
+      "max_listings": 5000
+    },
+    "condition_map": {
+      "mint": "like_new",
+      "near mint": "like_new",
+      "very good plus": "good",
+      "very good": "good",
+      "good plus": "fair",
+      "good": "fair",
+      "fair": "poor",
+      "poor": "poor"
+    },
+    "condition_default_when_absent": "good",
+    "category_map": {
+      "vinyl": "music",
+      "cd": "music",
+      "cassette": "music",
+      "shellac": "music",
+      "dvd": "music"
+    }
+  },
+  "allegro": {
+    "key": "allegro",
+    "display_name": "Allegro",
+    "attribution": "Listing data from Allegro",
+    "legal_note": "Offers shown via the Allegro public API. The seller on Allegro sells and ships this item; verify availability on allegro.pl.",
+    "api_base": "https://api.allegro.pl",
+    "auth": {
+      "mode": "client_credentials",
+      "optional": false,
+      "env_names": { "client_id": "ALLEGRO_CLIENT_ID", "client_secret": "ALLEGRO_CLIENT_SECRET" }
+    },
+    "redirect_domains": ["allegro.pl"],
+    "revalidate_hours": 24,
+    "stale_after_hours": 72,
+    "remove_after_hours": 168,
+    "raw_retention_days": 30,
+    "rate_limit_rps": 1,
+    "backfill": {
+      "queries": [
+        { "q": "używany iphone", "category": "telefony i akcesoria" },
+        { "q": "używany laptop", "category": "laptopy i notebooki" }
+      ],
+      "cap_per_query": 1000,
+      "max_listings": 2000
+    },
+    "condition_map": {
+      "nowy": "new",
+      "używany": "good",
+      "uszkodzony": "poor"
+    },
+    "condition_default_when_absent": "good",
+    "category_map": {
+      "telefony i akcesoria": "phones",
+      "laptopy i notebooki": "computers",
+      "fotografia": "cameras",
+      "elektronika": "electronics"
+    }
+  },
+  "marktplaats": {
+    "key": "marktplaats",
+    "display_name": "Marktplaats",
+    "attribution": "Listing data from Marktplaats",
+    "legal_note": "Offers shown via the Marktplaats API. The seller on Marktplaats sells and ships this item; verify availability on marktplaats.nl.",
+    "api_base": "https://api.marktplaats.nl",
+    "auth": {
+      "mode": "none",
+      "optional": true,
+      "env_names": { "client_id": "MARKTPLAATS_CLIENT_ID", "client_secret": "MARKTPLAATS_CLIENT_SECRET" }
+    },
+    "redirect_domains": ["www.marktplaats.nl"],
+    "revalidate_hours": 12,
+    "stale_after_hours": 48,
+    "remove_after_hours": 168,
+    "raw_retention_days": 30,
+    "rate_limit_rps": 1,
+    "backfill": {
+      "queries": [
+        { "q": "iphone tweedehands", "category": "telefonie" },
+        { "q": "laptop tweedehands", "category": "computers en software" }
+      ],
+      "cap_per_query": 1000,
+      "max_listings": 2000
+    },
+    "condition_map": {
+      "nieuw": "new",
+      "zo goed als nieuw": "like_new",
+      "zeer goed": "good",
+      "goed": "good",
+      "redelijk": "fair"
+    },
+    "condition_default_when_absent": "good",
+    "category_map": {
+      "telefonie": "phones",
+      "computers en software": "computers",
+      "audio, tv en foto": "electronics",
+      "muziek en instrumenten": "instruments"
+    }
+  }
+}

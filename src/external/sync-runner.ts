@@ -1,0 +1,318 @@
+// THI-4574 Phase 1 PR 5 — the external sync engine (spec §3, §4.1, §6;
+// THI-4575 T4 binding). One invocation = one external_sync_runs row.
+//
+// Phase order per spec §3:
+//   A. revalidate probes   — active listings past the source's
+//      revalidate_hours get one fetchOne probe; 404/410 ⇒ removed
+//      (reason source_gone), 200 ⇒ observed_at refreshed.
+//   B. backfill upserts    — registry backfill queries walked page by page;
+//      §4.1 upsert (ON CONFLICT (source_id, external_id): mapped columns +
+//      observed_at refresh + revive to active; first_seen_at preserved;
+//      admin-blocked rows never unblocked). Caps enforced: cap_per_query
+//      per query, max_listings per run ⇒ outcome partial (spec §6).
+//   C. stale sweep         — active rows past stale_after_hours ⇒ stale.
+//   D. remove sweep        — stale rows past remove_after_hours ⇒ removed
+//      (TTL; reason ttl_expired).
+//   E. raw purge           — raw JSONB stripped past raw_retention_days
+//      REGARDLESS of status (T4: the row persists as an id/URL/observed_at
+//      shell).
+//
+// Run details carry counts/reasons/state ONLY — never payloads, never
+// credential-bearing values, never URLs of individual listings (T4). The
+// provenance gate lives here too: a source key outside the registry is
+// refused before any run row exists (structurally un-ingestable).
+
+import type { Pool } from "pg";
+
+import { pool as defaultPool } from "../db.js";
+import { AdapterHttpError } from "./adapter-http.js";
+import { createExternalAdapter } from "./adapters/index.js";
+import { externalSourceKeys, getExternalSource } from "./registry.js";
+import { validateSourceUrl, type AdapterDrops } from "./quality-gate.js";
+import type { NormalizedListing, ExternalSource } from "./types.js";
+
+const PROBE_BATCH_LIMIT = 500; // bounds a run at 1 rps to ≤ ~8.5 min of probing
+
+export interface ExternalSyncDeps {
+  pool?: Pool;
+  /** Test seam — defaults to the registry-keyed factory. */
+  createAdapter?: (sourceKey: string) => ReturnType<typeof createExternalAdapter>;
+  /** Clock override (tests pin the cadence arithmetic). */
+  now?: () => Date;
+  /** Test seam for cap/cadence arithmetic — the key must STILL be in the
+   *  registry (the provenance gate never bypasses); only the numbers swap. */
+  sourceOverride?: ExternalSource;
+}
+
+export type ExternalSyncOutcome = "ok" | "partial" | "error";
+
+/** Counts/reasons/state only (T4). No payloads, no per-listing URLs. */
+export interface ExternalSyncDetails {
+  counts: { queries: number; pages: number; seen: number; upserted: number; probes: number; probe_errors: number };
+  drops: Required<AdapterDrops> & { invalid_source_url: number };
+  transitions: { to_active: number; to_stale: number; to_removed_source_gone: number; to_removed_ttl: number };
+  purge: { raw_purged: number };
+  cap_hit: boolean;
+  state: Record<string, number>;
+  reasons: string[];
+}
+
+export interface ExternalSyncResult {
+  runId: string | null;
+  sourceId: string;
+  outcome: ExternalSyncOutcome;
+  details: ExternalSyncDetails;
+}
+
+export class ExternalSourceRefusedError extends Error {
+  constructor(sourceKey: string) {
+    super(`source key "${sourceKey}" is not in the external source registry (refused, never guessed)`);
+    this.name = "ExternalSourceRefusedError";
+  }
+}
+
+function emptyDetails(): ExternalSyncDetails {
+  return {
+    counts: { queries: 0, pages: 0, seen: 0, upserted: 0, probes: 0, probe_errors: 0 },
+    drops: { unmapped_category: 0, unmapped_condition: 0, quality: 0, malformed: 0, invalid_source_url: 0 },
+    transitions: { to_active: 0, to_stale: 0, to_removed_source_gone: 0, to_removed_ttl: 0 },
+    purge: { raw_purged: 0 },
+    cap_hit: false,
+    state: {},
+    reasons: [],
+  };
+}
+
+const UPSERT_SQL = `INSERT INTO external_listings (
+  source_id, external_id, source_url, title, description, category, source_category,
+  condition, source_condition, brand, gtin, price_cents, currency, price_basis,
+  ends_at, location, stock_state, images, attributes, raw, observed_at
+) VALUES (
+  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::jsonb,$21::timestamptz
+)
+ON CONFLICT (source_id, external_id) DO UPDATE SET
+  source_url = EXCLUDED.source_url,
+  title = EXCLUDED.title,
+  description = EXCLUDED.description,
+  category = EXCLUDED.category,
+  source_category = EXCLUDED.source_category,
+  condition = EXCLUDED.condition,
+  source_condition = EXCLUDED.source_condition,
+  brand = EXCLUDED.brand,
+  gtin = EXCLUDED.gtin,
+  price_cents = EXCLUDED.price_cents,
+  currency = EXCLUDED.currency,
+  price_basis = EXCLUDED.price_basis,
+  ends_at = EXCLUDED.ends_at,
+  location = EXCLUDED.location,
+  stock_state = EXCLUDED.stock_state,
+  images = EXCLUDED.images,
+  attributes = EXCLUDED.attributes,
+  raw = EXCLUDED.raw,
+  observed_at = EXCLUDED.observed_at,
+  status = 'active'
+WHERE external_listings.status <> 'blocked'
+-- xmax = 0 identifies a fresh INSERT (vs a conflict-refresh) — §4.1/§3
+-- first_seen preservation + to_active transition counting.
+RETURNING id, (xmax = 0) AS inserted`;
+
+function listingParams(src: ReturnType<typeof getExternalSource>, l: NormalizedListing, observedAt: Date): unknown[] {
+  return [
+    l.source_id,
+    l.external_id,
+    l.source_url,
+    l.title,
+    l.description ?? null,
+    l.category,
+    l.source_category ?? null,
+    l.condition,
+    l.source_condition ?? null,
+    l.brand ?? null,
+    l.gtin ?? null,
+    l.price_cents,
+    l.currency,
+    l.price_basis,
+    l.ends_at ?? null,
+    l.location ?? null,
+    l.stock_state,
+    l.images,
+    JSON.stringify(l.attributes ?? {}),
+    JSON.stringify(l.raw ?? {}),
+    observedAt,
+  ];
+}
+
+/** Run one sync for one registry source. Throws ExternalSourceRefusedError
+ *  for keys outside the registry (before any run row is created). */
+export async function runExternalSync(
+  sourceKey: string,
+  opts: { trigger: "scheduled" | "manual" } & ExternalSyncDeps = { trigger: "manual" },
+): Promise<ExternalSyncResult> {
+  const src = opts.sourceOverride ?? getExternalSource(sourceKey);
+  if (src === null || src.key !== sourceKey) throw new ExternalSourceRefusedError(sourceKey);
+  const db = opts.pool ?? defaultPool;
+  const now = opts.now ?? (() => new Date());
+  const details = emptyDetails();
+  const backfill = src.backfill;
+
+  const adapter = opts.createAdapter !== undefined ? opts.createAdapter(sourceKey) : createExternalAdapter(sourceKey);
+  if (adapter === null) {
+    throw new Error(`no adapter shipped for registry source "${sourceKey}" (run refused, never silently skipped)`);
+  }
+
+  const run = await db.query<{ id: string }>(
+    "INSERT INTO external_sync_runs (source_id, trigger, started_at) VALUES ($1, $2, $3) RETURNING id",
+    [sourceKey, opts.trigger, now()],
+  );
+  const runId = run.rows[0]!.id;
+  let outcome: ExternalSyncOutcome = "ok";
+
+  try {
+    // Phase A — revalidate probes (active rows past revalidate_hours). The
+    // cadence arithmetic runs against the INJECTED clock, not DB now().
+    const due = await db.query<{ id: string; external_id: string }>(
+      `SELECT id, external_id FROM external_listings
+       WHERE source_id = $1 AND status = 'active' AND observed_at < $2::timestamptz - make_interval(hours => $3)
+       ORDER BY observed_at ASC LIMIT $4`,
+      [sourceKey, now(), src.revalidate_hours, PROBE_BATCH_LIMIT],
+    );
+    for (const row of due.rows) {
+      details.counts.probes++;
+      try {
+        const verdict = await adapter.fetchOne(row.external_id);
+        if (verdict.status === "removed") {
+          const gone = await db.query(
+            "UPDATE external_listings SET status = 'removed' WHERE id = $1 AND status = 'active'",
+            [row.id],
+          );
+          if (gone.rowCount !== null && gone.rowCount > 0) details.transitions.to_removed_source_gone++;
+        } else {
+          await db.query("UPDATE external_listings SET observed_at = $2::timestamptz WHERE id = $1", [row.id, now()]);
+        }
+      } catch (err) {
+        details.counts.probe_errors++;
+        outcome = "partial"; // errors > 0 ⇒ partial (schema contract)
+        details.reasons.push(err instanceof AdapterHttpError ? `probe_http_${err.status ?? err.kind}` : "probe_error");
+      }
+    }
+
+    // Phase B — backfill upserts (caps: per query + per run; §6).
+    let totalUpserted = 0;
+    for (const query of backfill.queries) {
+      let queryUpserted = 0;
+      for (let page = 1; ; page++) {
+        let result;
+        try {
+          result = await adapter.search(query, page);
+        } catch (err) {
+          details.reasons.push(err instanceof AdapterHttpError ? `search_http_${err.status ?? err.kind}` : "search_error");
+          outcome = "partial";
+          break;
+        }
+        details.counts.pages++;
+        const droppedTotal = result.dropped.unmapped_category + result.dropped.unmapped_condition + result.dropped.quality + result.dropped.malformed;
+        details.counts.seen += result.listings.length + droppedTotal;
+        details.drops.unmapped_category += result.dropped.unmapped_category;
+        details.drops.unmapped_condition += result.dropped.unmapped_condition;
+        details.drops.quality += result.dropped.quality;
+        details.drops.malformed += result.dropped.malformed;
+        for (const listing of result.listings) {
+          // Defense in depth: the write gate re-validates the deep link
+          // against the registry hosts even though the adapter's §7 gate did.
+          if (validateSourceUrl(src, listing.source_url) === null) {
+            details.drops.invalid_source_url++;
+            continue;
+          }
+          const inserted = await db.query<{ id: string; inserted: boolean }>(UPSERT_SQL, listingParams(src, listing, now()));
+          if (inserted.rows.length > 0) {
+            queryUpserted++;
+            totalUpserted++;
+            if (inserted.rows[0]!.inserted) details.transitions.to_active++;
+          }
+        }
+        // Cap checks (spec §6): stop pagination, mark run partial.
+        if (queryUpserted >= backfill.cap_per_query || totalUpserted >= backfill.max_listings) {
+          details.cap_hit = true;
+          outcome = "partial";
+          details.reasons.push("cap_per_query_reached");
+          break;
+        }
+        if (!result.hasMore) break;
+      }
+      details.counts.queries++;
+      if (details.cap_hit && totalUpserted >= backfill.max_listings) {
+        details.reasons.push("max_listings_reached");
+        break;
+      }
+    }
+    details.counts.upserted = totalUpserted;
+
+    // Phase C — stale sweep (active past stale_after_hours, injected clock).
+    const stale = await db.query(
+      `UPDATE external_listings SET status = 'stale'
+       WHERE source_id = $1 AND status = 'active' AND observed_at < $2::timestamptz - make_interval(hours => $3)`,
+      [sourceKey, now(), src.stale_after_hours],
+    );
+    details.transitions.to_stale = stale.rowCount ?? 0;
+
+    // Phase D — remove sweep (stale past remove_after_hours; TTL).
+    const removed = await db.query(
+      `UPDATE external_listings SET status = 'removed'
+       WHERE source_id = $1 AND status = 'stale' AND observed_at < $2::timestamptz - make_interval(hours => $3)`,
+      [sourceKey, now(), src.remove_after_hours],
+    );
+    details.transitions.to_removed_ttl = removed.rowCount ?? 0;
+
+    // Phase E — raw purge past retention, REGARDLESS of status (T4).
+    const purge = await db.query(
+      `UPDATE external_listings SET raw = '{}'::jsonb
+       WHERE source_id = $1 AND raw <> '{}'::jsonb AND observed_at < $2::timestamptz - make_interval(days => $3)`,
+      [sourceKey, now(), src.raw_retention_days],
+    );
+    details.purge.raw_purged = purge.rowCount ?? 0;
+
+    // State snapshot (counts only — T4).
+    const state = await db.query<{ status: string; n: string }>(
+      "SELECT status, count(*)::text AS n FROM external_listings WHERE source_id = $1 GROUP BY status",
+      [sourceKey],
+    );
+    for (const row of state.rows) details.state[row.status] = Number(row.n);
+  } catch (fatal) {
+    outcome = "error";
+    details.reasons.push("run_failed");
+    await finishRun(db, runId, outcome, details, now);
+    return { runId, sourceId: sourceKey, outcome, details };
+  }
+
+  await finishRun(db, runId, outcome, details, now);
+  return { runId, sourceId: sourceKey, outcome, details };
+}
+
+/** Distinguish first-time inserts from refreshes for the to_active counter:
+ *  first_seen_at within the run's clock tick ⇒ insert. Cheap single read. */
+async function finishRun(
+  db: Pool,
+  runId: string,
+  outcome: ExternalSyncOutcome,
+  details: ExternalSyncDetails,
+  now: () => Date,
+): Promise<void> {
+  await db.query(
+    `UPDATE external_sync_runs SET finished_at = $2, outcome = $3,
+       listings_seen = $4, listings_upserted = $5, transitions = $6, errors = $7, details = $8::jsonb
+     WHERE id = $1`,
+    [
+      runId,
+      now(),
+      outcome,
+      details.counts.seen,
+      details.counts.upserted,
+      details.transitions.to_stale + details.transitions.to_removed_source_gone + details.transitions.to_removed_ttl,
+      details.counts.probe_errors,
+      JSON.stringify(details),
+    ],
+  );
+}
+
+/** Registry keys (CLI --all walks these; the runner refuses anything else). */
+export { externalSourceKeys };

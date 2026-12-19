@@ -41,7 +41,7 @@
     "url": "https://github.com/thingery/thingery/issues"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node -e \"require('fs').copyFileSync('src/external/registry.json','dist/external/registry.json')\"",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",

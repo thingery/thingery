@@ -41,12 +41,13 @@
     "url": "https://github.com/thingery/thingery/issues"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node -e \"require('fs').copyFileSync('src/external/registry.json','dist/external/registry.json')\"",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:migrate": "tsx scripts/migrate.ts",
+    "sync:external": "tsx scripts/external-sync.ts",
     "db:seed": "tsx scripts/seed.ts",
     "backfill:reencode": "tsx scripts/reencode-existing-uploads.ts",
     "backfill:embeddings": "tsx scripts/backfill-embeddings.ts",

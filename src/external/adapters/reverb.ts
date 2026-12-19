@@ -32,7 +32,14 @@ export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   const token = env[src.auth.env_names.token ?? ""] ?? "";
 
   function headers(): Record<string, string> {
-    const h: Record<string, string> = { Accept: "application/vnd.reverb.v2+json" };
+    // Accept-Version: 3.0 — Reverb's API rejects every call without an
+    // Accept-Version header ("Please set your Accept-Version header", HTTP 400;
+    // first-sync finding 2026-12-19, THI-4574). 4.0 is unsupported (406); 3.0
+    // serves the same documented listings/all shape this adapter parses.
+    const h: Record<string, string> = {
+      Accept: "application/vnd.reverb.v2+json",
+      "Accept-Version": "3.0",
+    };
     if (token !== "") h.Authorization = `Bearer ${token}`;
     return h;
   }

@@ -140,13 +140,23 @@ jobs:
           # SSH_ORIGINAL_COMMAND for the wrapper's anchored parse). Never
           # interpolated into the script text itself (THI-2220 guard).
           APP_IMAGE_DIGEST: ${{ needs.build-app-image.outputs.image_digest }}
+          # THI-4675: declare deploy intent on the session so the wrapper can
+          # tell a push deploy (exists to land the merged HEAD — a forgotten
+          # .env APP_IMAGE_TAG pin is ignored there with a loud warning)
+          # from a manual workflow_dispatch (documented outage-style rollback:
+          # the pin still wins, THI-3441) or an old-wrapper session (line
+          # ignored, old semantics). Workflow-controlled constant value —
+          # never a secret, never user input (THI-2220 guard unaffected).
+          DEPLOY_TRIGGER: ${{ github.event_name }}
           # drone-ssh reads its config from INPUT_* env vars (the exact
           # bindings the appleboy/ssh-action composite wrapper produced).
           INPUT_HOST: ${{ vars.DEPLOY_HOST }}
           INPUT_USERNAME: ${{ vars.DEPLOY_USER }}
           INPUT_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          # THI-3442: forward the digest env into the session.
-          INPUT_ENVS: APP_IMAGE_DIGEST
+          # THI-3442/THI-4675: forward the digest + intent envs into the session
+          # (drone-ssh envs list is comma-separated; each name becomes one
+          # single-quoted `export NAME='…'` line the wrapper anchored-parses).
+          INPUT_ENVS: APP_IMAGE_DIGEST,DEPLOY_TRIGGER
           # Defaults the action previously passed (action.yml input defaults):
           # 30s connect timeout, 10m command timeout — kept for parity.
           INPUT_TIMEOUT: 30s

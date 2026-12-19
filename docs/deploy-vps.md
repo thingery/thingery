@@ -539,10 +539,14 @@ the forced command parses one anchored `export APP_IMAGE_DIGEST='sha256:…'` li
 then pulls `ghcr.io/thingery/thingery-app@sha256:…` and retags it to the expected
 `sha-<commit>` ref, so the compose file keeps its single `image:` line. A digest that was
 captured in the trusted, reviewed build job pins the content even if the tag is re-pointed
-later; an explicit `.env` `APP_IMAGE_TAG` pin still wins (operator rollback intent, with
-the THI-3441 caveat above), and a missing digest or failed digest pull degrades to the
-documented tag/on-box arms — availability unchanged. The `EXPECT_COMMIT` smoke remains
-the fail-closed backstop on top (THI-68).
+later; an explicit `.env` `APP_IMAGE_TAG` pin still wins on manual/`workflow_dispatch`
+deploys (operator rollback intent, with the THI-3441 caveat above) but is ignored on push
+deploys (THI-4675: a merge push exists to land HEAD, so a forgotten pin can no longer
+no-op it — the wrapper warns loudly and leaves `.env` untouched), and a missing digest or
+failed digest pull degrades to the documented tag/on-box arms — availability unchanged.
+The deploy session also carries one anchored `export DEPLOY_TRIGGER='push'` or
+`export DEPLOY_TRIGGER='workflow_dispatch'` line (THI-4675) so the wrapper can tell the
+two apart; the `EXPECT_COMMIT` smoke remains the fail-closed backstop on top (THI-68).
 
 **Checksum-pinned deploy client (THI-3449, THI-3444 finding F3).** The deploy job no
 longer consumes `appleboy/ssh-action`: its entrypoint downloaded the drone-ssh release
@@ -581,10 +585,15 @@ against the pinned commit instead (the commit is the tag suffix):
 EXPECT_COMMIT=$(sed -n 's/^APP_IMAGE_TAG=sha-//p' /opt/thingery/.env | tail -n1) bash scripts/prod-smoke.sh
 ```
 
-The pin also **persists** in `/opt/thingery/.env` across later deploys until removed: a
-forgotten pin keeps every subsequent deploy on the old image, and the repeatedly failing
-commit smoke is the tripwire that catches it. Clear `APP_IMAGE_TAG` (comment it out)
-once the incident is over to resume tracking `sha-<commit>`.
+The pin also **persists** in `/opt/thingery/.env` across later deploys until removed.
+Before THI-4675 a forgotten pin kept every subsequent deploy on the old image (the
+repeatedly failing commit smoke was the only tripwire — it fired 2026-12-19, run
+50515365604, prod stuck on the previous commit). Since THI-4675 a forgotten pin is
+ignored on push deploys (loud warning in the run log; `.env` is left untouched) and
+still honored on `workflow_dispatch`/manual deploys, where a pin/`EXPECT_COMMIT`
+mismatch fails the smoke by design (the THI-3441 caveat above is the signal, not a
+broken deploy). Clear `APP_IMAGE_TAG` (comment it out) once the incident is over to
+resume tracking `sha-<commit>` and silence the warning.
 
 **Manual compose on the box: export the running pin first (THI-2297 deviation,
 2026-12-14).** The wrapper exports `APP_IMAGE_TAG` per SSH session only — it is **not**

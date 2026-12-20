@@ -39,6 +39,18 @@ export function validateSourceUrl(src: ExternalSource, raw: unknown): string | n
   return src.redirect_domains.includes(u.hostname) ? u.toString() : null;
 }
 
+/** Own-property-only map read (THI-4697). The lookup keys come from REMOTE
+ *  source rows; the maps are plain JSON-parsed objects whose prototype is
+ *  Object.prototype, so a bare bracket read also resolves inherited members.
+ *  Lowercase normalization leaves "constructor" and "__proto__" reachable —
+ *  both return truthy non-string objects that silently PASSED the §7.3/§7.5
+ *  fail-closed gate instead of dropping the row. `Object.hasOwn` pins the
+ *  read to registry-authored keys without blocking legitimate own keys that
+ *  collide with inherited names (JSON.parse owns them, e.g. "constructor"). */
+function ownLookup<V>(map: Record<string, V>, key: string): V | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
 /** §7.3: the source category must be present AND map to a registry slug;
  *  anything else drops. Source taxonomies nest with "/"-separated paths
  *  ("Electric Guitars / Solid Body"); when the full stated path misses the
@@ -49,10 +61,10 @@ export function validateSourceUrl(src: ExternalSource, raw: unknown): string | n
 export function mapCategory(src: ExternalSource, raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length === 0) return null;
   const normalized = normalizeSourceValue(raw);
-  const direct = src.category_map[normalized];
+  const direct = ownLookup(src.category_map, normalized);
   if (direct) return direct;
   for (const segment of normalized.split("/")) {
-    const mapped = src.category_map[segment.trim()];
+    const mapped = ownLookup(src.category_map, segment.trim());
     if (mapped) return mapped;
   }
   return null;
@@ -67,7 +79,7 @@ export function mapCondition(
   if (typeof raw !== "string" || raw.length === 0) {
     return { ok: true, condition: src.condition_default_when_absent };
   }
-  const mapped = src.condition_map[normalizeSourceValue(raw)];
+  const mapped = ownLookup(src.condition_map, normalizeSourceValue(raw));
   return mapped ? { ok: true, condition: mapped } : { ok: false };
 }
 

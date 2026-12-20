@@ -1,11 +1,17 @@
 // THI-4574 Phase 1 PR 3 — Reverb adapter (spec §3, §7; THI-4575 T4/T5).
-// Documented API only (https://api.reverb.com/api, Accept: v2+json): no
-// scraping anywhere. Anonymous at launch; REVERB_TOKEN (registry env NAME)
-// upgrades the tier when present — the header is built here and never
-// logged (T5). Reverb listings are unique used items → price_basis fixed /
-// stock_state one_off. Currency is stored verbatim (§7.2 — no FX). The §7
-// gates (category/condition/quality) are enforced by quality-gate.ts with
-// drop counts surfaced per page.
+// Documented API only (https://api.reverb.com/api, Accept: v2+json +
+// Accept-Version: 3.0): no scraping anywhere. Anonymous at launch;
+// REVERB_TOKEN (registry env NAME) upgrades the tier when present — the
+// header is built here and never logged (T5). Reverb listings are unique
+// used items → price_basis fixed / stock_state one_off. Currency is stored
+// verbatim (§7.2 — no FX). The §7 gates (category/condition/quality) are
+// enforced by quality-gate.ts with drop counts surfaced per page.
+//
+// v3.0 response-shape findings (prod bootstrap 2026-12-19, THI-4574):
+// listing `id` is a JSON number; category entries carry `full_name`
+// ("-separated paths", no `name`); `state` is an object {slug}. The
+// adapter accepts both the v3.0 and legacy documented shapes; registry
+// category_map carries the live top-level names.
 
 import { fetchJson, asObject, str, RateGate, AdapterHttpError } from "../adapter-http.js";
 import {
@@ -66,7 +72,9 @@ export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
     const g = gateListing(
       src,
       {
-        externalId: str(r.id),
+        // v3.0 serves listing ids as JSON numbers (bootstrap finding
+        // 2026-12-19, THI-4574); accept both, stringify the numeric form.
+        externalId: idString(r.id),
         title: r.title,
         priceCents: price === null ? null : parsePriceToCents(price.amount),
         currency: price === null ? undefined : price.currency,
@@ -124,8 +132,11 @@ export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
       const path = `/listings/${encodeURIComponent(externalId)}`;
       try {
         const data = await get(path, "listings/{id}");
-        // `state` "all" = live; ended/sold_out signal gone (removed).
-        return str(data.state) === "all" ? { status: "active" as const } : { status: "removed" as const };
+        // v3.0 serves `state` as an object ({slug:"live"}); the legacy
+        // documented shape was the bare string "all" (bootstrap finding
+        // 2026-12-19, THI-4574). live/all = active; anything else = removed.
+        const slug = stateSlug(data.state);
+        return slug === "live" || slug === "all" ? { status: "active" as const } : { status: "removed" as const };
       } catch (err) {
         if (err instanceof AdapterHttpError && (err.status === 404 || err.status === 410)) {
           return { status: "removed" as const };
@@ -136,10 +147,23 @@ export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   };
 }
 
+/** Listing id as string: v3.0 serves JSON numbers; legacy strings stay
+ *  valid (fixtures + defensive). Non-finite/other → undefined (gate drops). */
+function idString(v: unknown): string | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? String(v) : str(v);
+}
+
+/** State slug: v3.0 object {slug} or legacy bare string. */
+function stateSlug(v: unknown): string | undefined {
+  return str(asObject(v)?.slug) ?? str(v);
+}
+
 /** Leaf-most category name from the categories array (Reverb nests parents
- *  first). Unset → undefined (gate drops on §7.3). */
+ *  first). v3.0 renamed the field to `full_name` ("Keyboards and Synths /
+ *  Drum Machines"); the legacy `name` stays accepted. Unset → undefined
+ *  (gate drops on §7.3; mapCategory's segment fallback maps stated paths). */
 function lastCategoryName(v: unknown): string | undefined {
   if (!Array.isArray(v) || v.length === 0) return undefined;
   const leaf = asObject(v[v.length - 1]);
-  return leaf === null ? undefined : str(leaf.name);
+  return leaf === null ? undefined : str(leaf.full_name) ?? str(leaf.name);
 }

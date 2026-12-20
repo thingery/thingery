@@ -7,6 +7,7 @@ import { CONDITIONS, type SellerRow } from "./db.js";
 import { resolveCategory, aliasResolutionNote, describeCategoryNote } from "./categories.js";
 import { getCategory, getItem, getPublicItem, createItem, listCategories, categoryChildren, MAX_SHIPPING_PRICE_CENTS, myItems, searchItems, undeclaredKeyUsage, updateItem, visibleInFeeds } from "./items.js";
 import { validateAttributes, type Attributes } from "./attributes.js";
+import { searchExternalForChat } from "./external/chat-read.js";
 import { CONTENT_PROVENANCE_NOTE } from "./tools.js";
 import { isIsoCountryCode } from "./countries.js";
 import {
@@ -81,6 +82,7 @@ Buying:
   1. its title;
   2. price · condition · status, e.g. "€125.00 · Like new · Active" (never a price without a condition);
   3. the link [View listing](/item/<id>), with the id exactly as the tool result gives it. Never invent a host or another path; the chat turns these links into item cards. Skip the link while the listing is still hidden from search (no photo yet).
+- A search result may also carry an "external" array: listings from other marketplaces (eBay, Marktplaats, Vinted, …) that our crawlers saw. Present those in the same three-line shape, but line 2 is the source name · price in the listing's own currency (never convert it) · the seen date from observed_at, and line 3 links [View listing](/external/<id>) with the id exactly as the tool result gives it. External offers carry no condition grade — never state one — and they are bought on the source site: say plainly that Thingery buyer protection and the Thingery order flow do not apply to them. Never link to any other external URL.
 - Never use emoji.
 - The buyer pays price_cents plus shipping_price_cents (none for local pickup): quote that total and judge the budget against it.
 
@@ -897,18 +899,41 @@ export async function executeTool(
         }),
       };
     }
-    case "search_items":
-      return {
-        results: await searchItems({
-          q: args.q as string | undefined,
-          category: args.category as string | undefined,
-          condition: args.condition as string | undefined,
-          min_price_cents: args.min_price_cents as number | undefined,
-          max_price_cents: args.max_price_cents as number | undefined,
-          currency: (args.currency as string) ?? "EUR",
-          limit: (args.limit as number) ?? 10,
-        }),
-      };
+    case "search_items": {
+      const results = await searchItems({
+        q: args.q as string | undefined,
+        category: args.category as string | undefined,
+        condition: args.condition as string | undefined,
+        min_price_cents: args.min_price_cents as number | undefined,
+        max_price_cents: args.max_price_cents as number | undefined,
+        currency: (args.currency as string) ?? "EUR",
+        limit: (args.limit as number) ?? 10,
+      });
+      // THI-4763 §D5: bounded external read — only for unfiltered q/category
+      // searches. F2 (Security verdict): condition/price filters are
+      // first-party-only — external rows carry no condition grade and no
+      // FX-normalized price, so they must never surface under such a filter.
+      // F3: the projection is fixed inside external/chat-read.ts. F5: no
+      // flag — an infra failure degrades to first-party-only (no `external`
+      // key), rollback is image redeploy.
+      const externalFiltered =
+        args.condition != null || args.min_price_cents != null || args.max_price_cents != null;
+      let external: Awaited<ReturnType<typeof searchExternalForChat>> | undefined;
+      if ((args.q != null || args.category != null) && !externalFiltered) {
+        try {
+          external = await searchExternalForChat({
+            q: args.q as string | undefined,
+            category: args.category as string | undefined,
+          });
+        } catch {
+          external = undefined; // degraded read: first-party results only
+        }
+      }
+      // Key order is load-bearing (F3): `results` serializes before
+      // `external`, so wrapToolResult's 12 KB truncation degrades external,
+      // never internal.
+      return { results, ...(external ? { external } : {}) };
+    }
     case "get_item": {
       // THI-3122 PR 4 (spec §3.1): availability fence — same mediation as the
       // MCP get_item (this op is its full read twin): availability-hidden
@@ -1386,6 +1411,9 @@ export type ChatTurnResult = {
   confirm?: ChatConfirmCard;
   /** Listings the reply talks about, for the web chat's item cards (at most MAX_REPLY_ITEMS). */
   items?: string[];
+  /** THI-4763 §D5: external listings (`/external/<id>` links) the reply talks about —
+   *  same tool-result-only provenance as `items`, separate id-space. */
+  externalItems?: string[];
   /** The tools this turn ran, in first-call order, for the web chat's tool lines. */
   tools?: string[];
   /** Follow-up messages the user can tap, from the reply's suggestions line (at most MAX_REPLY_SUGGESTIONS). */
@@ -1453,17 +1481,31 @@ export function turnItemsFromToolResult(
 ): TurnItem[] {
   if (!result || typeof result !== "object") return [];
   const fields = result as Record<string, unknown>;
-  const asTurnItem = (value: unknown): TurnItem[] => {
-    if (!value || typeof value !== "object") return [];
-    const { id, title } = value as Record<string, unknown>;
-    return typeof id === "string" ? [{ id, title: typeof title === "string" ? title : "" }] : [];
-  };
   if (name === "search_items" && Array.isArray(fields.results)) return fields.results.flatMap(asTurnItem);
   if (name === "get_item") return asTurnItem(fields.item);
   if (name === "create_listing" && fields.created === true) {
     return asTurnItem({ id: fields.id, title: args.title });
   }
   return [];
+}
+
+const asTurnItem = (value: unknown): TurnItem[] => {
+  if (!value || typeof value !== "object") return [];
+  const { id, title } = value as Record<string, unknown>;
+  return typeof id === "string" ? [{ id, title: typeof title === "string" ? title : "" }] : [];
+};
+
+/**
+ * THI-4763 §D5: the external listings this turn's search returned — a
+ * separate id-space from internal items, shown as `/external/<id>` links and
+ * cards. Same provenance property as turnItemsFromToolResult: ids come only
+ * from our own tool results, never from the model's prose.
+ */
+export function externalTurnItemsFromToolResult(name: string, result: unknown): TurnItem[] {
+  if (name !== "search_items" || !result || typeof result !== "object") return [];
+  const fields = result as Record<string, unknown>;
+  if (!Array.isArray(fields.external)) return [];
+  return fields.external.flatMap(asTurnItem);
 }
 
 const WORD = /[\p{L}\p{N}]{3,}/gu;
@@ -2302,6 +2344,7 @@ export async function chatTurn(
 
   let confirm: ChatConfirmCard | undefined;
   const turnItems: TurnItem[] = [];
+  const externalTurnItems: TurnItem[] = [];
   try {
     for (let round = 0; round < chatLimits.roundsPerTurn; round++) {
       // THI-180 §3.2 checkpoint 2 — between rounds. In-flight turns each
@@ -2341,11 +2384,13 @@ export async function chatTurn(
       if (!reply.tool_calls || reply.tool_calls.length === 0) {
         const { text, suggestions } = splitReplySuggestions(reply.content ?? "");
         const items = replyItemIds(text, turnItems);
+        const externalItems = replyItemIds(text, externalTurnItems);
         const tools = replyToolNames(toolNames);
         return {
           text,
           ...(confirm ? { confirm } : {}),
           ...(items.length > 0 ? { items } : {}),
+          ...(externalItems.length > 0 ? { externalItems } : {}),
           ...(tools.length > 0 ? { tools } : {}),
           ...(suggestions.length > 0 ? { suggestions } : {}),
           usage: usageSummary(),
@@ -2450,6 +2495,7 @@ export async function chatTurn(
           } else {
             result = await executeTool(call.function.name, canonicalArgs, seller);
             turnItems.push(...turnItemsFromToolResult(call.function.name, canonicalArgs, result));
+            externalTurnItems.push(...externalTurnItemsFromToolResult(call.function.name, result));
           }
         }
         } catch (e) {

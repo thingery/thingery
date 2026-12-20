@@ -33,7 +33,7 @@ function fixtureFetch(opts: { searchTotal?: number } = {}): { fetch: typeof fetc
     calls.push({ url, init: init ?? {} });
     let body: unknown;
     let status = 200;
-    if (url.includes("/identity/v2/oauth2/token")) {
+    if (url.includes("/identity/v1/oauth2/token")) {
       body = { access_token: FIXTURE.access_token_fixture, expires_in: FIXTURE.expires_in_fixture };
     } else if (url.includes("/item_summary/search")) {
       const search = structuredClone(FIXTURE.search) as Record<string, unknown>;
@@ -64,7 +64,7 @@ describe("ebay adapter — OAuth2 client-credentials (T5: in memory only)", () =
     const a = adapter({ fetchImpl: fetch });
     await a.search(Q, 1);
     await a.search(Q, 2);
-    const tokenCalls = calls.filter((c) => c.url.includes("/identity/v2/oauth2/token"));
+    const tokenCalls = calls.filter((c) => c.url.includes("/identity/v1/oauth2/token"));
     expect(tokenCalls.length).toBe(1); // cached for the second search
     const auth = (tokenCalls[0]!.init.headers as Record<string, string>).Authorization ?? "";
     expect(auth.startsWith("Basic ")).toBe(true);

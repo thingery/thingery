@@ -88,9 +88,7 @@ export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
     if (g === null) return null;
 
     const location = asObject(r.location);
-    const photoUrls = (Array.isArray(r.photos) ? r.photos : [])
-      .map((p) => str(asObject(asObject(asObject(p)?._links)?.src)?.href) ?? str(p))
-      .filter((u): u is string => typeof u === "string");
+    const photoUrls = photoHrefs(r.photos);
     return {
       source_id: "reverb",
       external_id: g.externalId,
@@ -169,4 +167,29 @@ function lastCategoryName(v: unknown): string | undefined {
   if (!Array.isArray(v) || v.length === 0) return undefined;
   const leaf = asObject(v[v.length - 1]);
   return leaf === null ? undefined : str(leaf.full_name) ?? str(leaf.name);
+}
+
+/** Photo hrefs from the documented listing shape (verified live 2026-12-20,
+ *  THI-4759): each entry of `photos` is an image resource whose `_links`
+ *  carry NAMED SIZE links (`full`, `large_crop`, `small_crop`, `thumbnail`)
+ *  and NO `src` link — the shipped `_links.src` read dropped every photo,
+ *  leaving all 1,950 prod rows imageless (2026-12-20 probe). Prefer the
+ *  largest deterministic size, fall through to any first link; the
+ *  https-only filter stays downstream in harvestImageUrls. */
+function photoHrefs(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const p of v) {
+    const links = asObject(asObject(p)?._links);
+    if (links === null) continue;
+    const preferred =
+      str(asObject(links.full)?.href) ??
+      str(asObject(links.large_crop)?.href) ??
+      str(asObject(links.thumbnail)?.href) ??
+      Object.values(links)
+        .map((l) => str(asObject(l)?.href))
+        .find((u): u is string => typeof u === "string");
+    if (typeof preferred === "string") out.push(preferred);
+  }
+  return out;
 }

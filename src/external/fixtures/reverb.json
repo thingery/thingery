@@ -14,8 +14,15 @@
         { "uuid": "cat-uuid-electrics", "full_name": "Electric Guitars / Solid Body" }
       ],
       "photos": [
-        { "_links": { "src": { "href": "https://reverb-assets.cdn.reverb.com/image-upload/s--abc--/a_0/ex/001.jpg" } } },
-        { "_links": { "src": { "href": "http://not-secure.example.com/img.jpg" } } }
+        {
+          "_links": {
+            "full": { "href": "https://rvb-img.reverb.com/i/s--NHwwCtQL--/quality=medium-low,height=800,width=800,fit=contain/a_0/ex/001.jpg" },
+            "large_crop": { "href": "https://rvb-img.reverb.com/i/s--NHwwCtQL--/quality=medium-low,height=800,width=800,fit=contain/a_0/ex/001.jpg" },
+            "small_crop": { "href": "https://rvb-img.reverb.com/i/s--GwC7WIRo--/quality=medium-low,height=400,width=400,fit=cover,gravity=bottom/a_0/ex/001.jpg" },
+            "thumbnail": { "href": "https://rvb-img.reverb.com/i/s--GwC7WIRo--/quality=medium-low,height=400,width=400,fit=cover,gravity=bottom/a_0/ex/001.jpg" }
+          }
+        },
+        { "_links": { "large_crop": { "href": "http://not-secure.example.com/img.jpg" } } }
       ],
       "_links": {
         "web": { "href": "https://reverb.com/item/91142514-fender-american-professional-ii-stratocaster", "method": null },

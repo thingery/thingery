@@ -57,7 +57,9 @@ describe("reverb adapter — §7 mapping (fixture offline)", () => {
     expect(l.stock_state).toBe("one_off");
     expect(l.price_basis).toBe("fixed");
     expect(l.source_url).toBe("https://reverb.com/item/91142514-fender-american-professional-ii-stratocaster");
-    expect(l.images).toEqual(["https://reverb-assets.cdn.reverb.com/image-upload/s--abc--/a_0/ex/001.jpg"]); // http image skipped
+    expect(l.images).toEqual([
+      "https://rvb-img.reverb.com/i/s--NHwwCtQL--/quality=medium-low,height=800,width=800,fit=contain/a_0/ex/001.jpg",
+    ]); // real API shape: named size links, no `src`; `full` preferred; http image skipped
     expect(l.attributes).toEqual({});
   });
 

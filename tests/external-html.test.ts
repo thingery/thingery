@@ -16,7 +16,7 @@ describe("plainText — allow-nothing HTML stripping (THI-4759)", () => {
     expect(out).not.toContain("<");
     expect(out).not.toContain(">");
     expect(out).toContain("alert"); // text content is kept; only markup is removed
-    expect(out).toBe("Nice alert('x') guitar with photo");
+    expect(out).toBe("Nice alert('x') guitar\nwith photo");
   });
 
   it("decodes the common named entities", () => {
@@ -25,8 +25,14 @@ describe("plainText — allow-nothing HTML stripping (THI-4759)", () => {
     );
   });
 
-  it("collapses whitespace runs and trims (HTML source indentation)", () => {
-    expect(plainText("<p>\n  Line one\n  <br>  line two\n</p>\n")).toBe("Line one line two");
+  it("keeps paragraph breaks: block tags and <br> become newlines, blank runs capped (THI-4765)", () => {
+    expect(plainText("<p>First para</p>\n<p>Second <b>para</b></p>\nthird line")).toBe(
+      "First para\nSecond para\nthird line",
+    );
+    expect(plainText("<p>First para</p><p>Second para</p>")).toBe("First para\nSecond para");
+    expect(plainText("line1<br>line2")).toBe("line1\nline2");
+    expect(plainText("line1<br><br>line2")).toBe("line1\n\nline2"); // double break = paragraph gap
+    expect(plainText("<p>\n  Line one\n  <br>  line two\n</p>\n")).toBe("Line one\nline two");
   });
 
   it("returns empty string for non-string and empty inputs (adapter maps '' → undefined)", () => {

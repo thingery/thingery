@@ -128,7 +128,12 @@ export function createMarktplaatsAdapter(deps: AdapterDeps = {}): ExternalAdapte
       external_id: g.externalId,
       source_url: g.sourceUrl,
       title: g.title,
-      description: plainText(r.description).slice(0, 4000) || undefined, // THI-4759: plain-text invariant, original kept in `raw`
+      // THI-4759 + THI-4787: cap source BEFORE plainText (CPU bound on hostile
+      // input), plain-text invariant, original kept in `raw`.
+      description:
+        typeof r.description === "string"
+          ? plainText(r.description.slice(0, 4000)).slice(0, 4000) || undefined // THI-4787: cap source BEFORE plainText
+          : undefined,
       category: g.category,
       source_category: g.sourceCategory,
       condition: g.condition,

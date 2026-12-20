@@ -19,10 +19,43 @@ describe("plainText — allow-nothing HTML stripping (THI-4759)", () => {
     expect(out).toBe("Nice alert('x') guitar\nwith photo");
   });
 
-  it("decodes the common named entities", () => {
+  it("decodes the common named entities — angle brackets neutralized, never emitted (THI-4787 finding 1)", () => {
     expect(plainText("Fender &amp; Co &quot;Mint&quot; &lt;sold&gt; it&#39;s M&#233;xico")).toBe(
-      "Fender & Co \"Mint\" <sold> it's México",
+      "Fender & Co \"Mint\" it's México",
     );
+  });
+
+  // THI-4787 finding 1: decode-after-strip preserved single-encoded markup.
+  // All three PoC encodings from the Security verdict must be neutralized.
+  it.each([
+    ["named", "&lt;img src=x onerror=alert(1)&gt;"],
+    ["decimal", "&#60;img src=x onerror=alert(1)&#62;"],
+    ["hex", "&#x3c;img src=x onerror=alert(1)&#x3e;"],
+  ])("strips %s-encoded tags instead of storing parseable markup", (_kind, input) => {
+    const out = plainText(`Nice guitar ${input} with case`);
+    expect(out).not.toContain("<");
+    expect(out).not.toContain("onerror"); // attribute text goes with the tag
+    expect(out).toBe("Nice guitar with case");
+  });
+
+  it("strips encoded script tags, keeping only the inert text content", () => {
+    const out = plainText("&#60;script&#62;alert(1)&#60;/script&#62;");
+    expect(out).not.toContain("<");
+    expect(out).not.toContain("script"); // the tag itself is gone
+    expect(out).toBe("alert(1)"); // content kept, same semantics as raw <script>…</script>
+  });
+
+  it("never emits '<' for any entity-laden input (allow-nothing invariant, THI-4787)", () => {
+    const adversarial = "a&lt;b&#60;c&#x3c;d&amp;lt;e&#38;lt;f&gt;&#62;&#x3e;g".repeat(200);
+    expect(plainText(adversarial)).not.toContain("<");
+  });
+
+  // THI-4787 finding 2: /<[^>]*>/g was O(n²) on '<'-dense input (7.8s CPU per
+  // 100KB row measured by Security); the linear stripTags must finish the same
+  // input well inside vitest's default timeout — the old regex blows through it.
+  it("handles '<'-dense 100KB input in linear time (DoS regression guard)", () => {
+    expect(plainText("<".repeat(100_000))).not.toContain("<");
+    expect(plainText(`${"<a".repeat(50_000)}tail`)).not.toContain("<");
   });
 
   it("keeps paragraph breaks: block tags and <br> become newlines, blank runs capped (THI-4765)", () => {

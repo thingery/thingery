@@ -46,6 +46,7 @@ describe("reverb adapter — §7 mapping (fixture offline)", () => {
     const l = page.listings[0]!;
     expect(l.source_id).toBe("reverb");
     expect(l.external_id).toBe("91142514"); // v3.0 serves numeric ids — stringified
+    expect(l.description).toBe("Excellent shape, played at home only. Comes with OHSC."); // THI-4759: fixture HTML stripped to plain text
     expect(l.category).toBe("instruments"); // stated path "Electric Guitars / Solid Body" → segment fallback
     expect(l.source_category).toBe("electric guitars / solid body");
     expect(l.condition).toBe("like_new"); // slug "mint"

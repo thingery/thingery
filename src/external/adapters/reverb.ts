@@ -21,6 +21,7 @@ import {
   stripContactFields,
   parsePriceToCents,
 } from "../quality-gate.js";
+import { plainText } from "../html.js";
 import { getExternalSource } from "../registry.js";
 import type { AdapterDeps, AdapterPage, ExternalAdapter, ExternalBackfillQuery, ExternalSource, NormalizedListing } from "../types.js";
 
@@ -95,7 +96,9 @@ export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
       external_id: g.externalId,
       source_url: g.sourceUrl,
       title: g.title,
-      description: typeof r.description === "string" ? r.description.slice(0, 4000) : undefined,
+      // THI-4759: source copy carries HTML (<p>/<b>/<strong> — prod-verified
+      // 2026-12-20); store the plain-text projection, original kept in `raw`.
+      description: plainText(r.description).slice(0, 4000) || undefined,
       category: g.category,
       source_category: g.sourceCategory,
       condition: g.condition,

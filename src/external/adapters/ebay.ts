@@ -54,7 +54,8 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   // OAuth2 client-credentials (shared in-memory manager, T5 posture).
   const tokens = new ClientCredentialsTokenManager({
     source: "ebay",
-    tokenUrl: `${src.api_base}/identity/v2/oauth2/token`,
+    // Production OAuth2 token endpoint is identity/v1 (v2 does not exist → 404; THI-4683 smoke 2026-12-20).
+    tokenUrl: `${src.api_base}/identity/v1/oauth2/token`,
     clientId,
     clientSecret,
     scope: `${src.api_base}/oauth/api_scope`,

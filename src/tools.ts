@@ -5,6 +5,7 @@ import { CONDITIONS, CREATE_ITEM_STATUSES, SHIPPING_TIERS, STATUSES } from "./db
 import { pool } from "./db.js";
 import { resolveShippingQuote, getSellerDefaultOrigin, listingParcel } from "./shipping-quotes.js";
 import { resolveCategory } from "./categories.js";
+import { searchExternalForChat } from "./external/chat-read.js";
 import { aliasResolutionNote, describeCategoryNote } from "./categories.js";
 import { buyerShippingCents, categoryChildren, getCategory, getItem, getPublicItem, createItem, listCategories, ItemTransitionError, ListingLimitError, listingQuota, type ListingQuota, MAX_SHIPPING_PRICE_CENTS, missingShippingDetails, myItems, searchItems, SEARCH_MAX_OFFSET, ShippingPriceError, undeclaredKeyUsage, updateItem, visibleInFeeds } from "./items.js";
 import { AttributeValidationError, attributeShapeErrors, attributeIssues, type AttributeIssue } from "./attributes.js";
@@ -1356,6 +1357,15 @@ export function registerTools(
         "has_more says whether the next offset (offset + count) would return more. Each page is a fresh search, " +
         "so listings can shift between pages: de-duplicate by id. " +
         "To accept several conditions, pass conditions (e.g. [\"new\", \"like_new\"]); condition and conditions combine as one list. " +
+        // THI-4797 (bounded external read, THI-4763 §D5 + THI-4776 F2/F3/F5):
+        // document the optional `external` array and its honesty rules. The cap
+        // is CHAT_EXTERNAL_LIMIT (3) — server-side in external/chat-read.ts;
+        // the projection is bounded (id/source/title/price/currency/observed_at,
+        // never source URLs or third-party description text).
+        "An unfiltered q/category search may also carry a small `external` array — up to 3 recent listings our crawlers " +
+        "observed on other marketplaces (e.g. eBay), each a bounded projection (id, source, title, price in the listing's own " +
+        "currency, last-seen date) with no source URLs; those offers are bought on the source site and carry no condition grade, " +
+        "so searches filtered by condition, price, attributes, or shipping_tier return first-party results only. " +
         CONTENT_PROVENANCE_NOTE,
       inputSchema: {
         q: z.string().max(400).optional().describe("Free-text query, e.g. 'running shoes size 43'"),
@@ -1408,11 +1418,39 @@ export function registerTools(
           lookahead: true,
         });
         const results = fetched.slice(0, limit);
+        // THI-4797: bounded external read — same read and semantics as the web
+        // chat (THI-4763 §D5). Only for unfiltered q/category searches:
+        // F2 (Security verdict THI-4776) — external rows carry no condition
+        // grade, no FX-normalized price, no attributes, no shipping profile,
+        // so ANY search filtered on those must stay first-party-only. This
+        // mirrors chat.ts's condition/price gate and extends it to the
+        // MCP-only filter args (conditions array, attributes, shipping_tier).
+        const externalFiltered =
+          args.condition != null ||
+          args.conditions != null ||
+          args.min_price_cents != null ||
+          args.max_price_cents != null ||
+          args.shipping_tier != null ||
+          args.attributes != null;
+        let external: Awaited<ReturnType<typeof searchExternalForChat>> | undefined;
+        if ((args.q != null || category != null) && !externalFiltered) {
+          try {
+            // Cap (CHAT_EXTERNAL_LIMIT = 3) and fixed minimal projection live
+            // inside external/chat-read.ts — reused verbatim, never widened.
+            external = await searchExternalForChat({ q: args.q, category });
+          } catch {
+            external = undefined; // F5: degraded read — first-party results only
+          }
+        }
         return ok({
           count: results.length,
           // Promises that the next offset is accepted, so it ends at the cap.
           has_more: fetched.length > limit && offset + limit <= SEARCH_MAX_OFFSET,
           results: results.map((r) => itemToPublic(r)),
+          // Key order is load-bearing (F3, as in chat.ts): `results`
+          // serializes before `external`, so any downstream result-size
+          // truncation degrades external, never internal.
+          ...(external ? { external } : {}),
           // THI-371 PR B (empty-search growth hint): zero results is the most
           // common first-session outcome on a thin marketplace — one honest
           // line turns a dead end into an invitation. Seller-conditional so it

@@ -117,8 +117,10 @@ Guarantees:
 
 - External listings are never part of first-party search ranking, carts, or
   checkout; there is no order path for an external listing.
-- Surfaces rendering external listings show per-source attribution and a
-  "verify at source" disclaimer (a day-1 requirement, not polish).
+- Surfaces rendering external listings name the source and date the data (a
+  day-1 requirement, not polish). A listing card does it with a source chip and
+  the observation date; the detail page carries the full attribution and the
+  "verify at source" disclaimer (ADR 0014 §6, amended 2026-12-21).
 - The MCP tool surface is unchanged: agents see first-party inventory exactly as
   before. Any future MCP exposure of external listings is a separate, reviewed
   change.

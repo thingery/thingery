@@ -105,9 +105,9 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
   });
 
-  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 49×205 → 10k)", () => {
+  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 44×230 → 10k)", () => {
     for (const [key, queries, cap] of [
-      ["reverb", 4, 1250], ["ebay", 49, 205], ["discogs", 4, 1250],
+      ["reverb", 4, 1250], ["ebay", 44, 230], ["discogs", 4, 1250],
       ["allegro", 2, 1000], ["marktplaats", 2, 1000],
     ] as const) {
       const s = getExternalSource(key)!;
@@ -124,10 +124,12 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     const ebay = getExternalSource("ebay")!;
     const queries = ebay.backfill.queries;
 
-    // Marketplace mix: 13 US + 8 each DE/IT/FR/ES + 4 PT-via-EBAY_ES.
+    // Marketplace mix: 8 US (unchanged; THI-4886 will retire US scope) + 8 each
+    // DE/IT/FR/ES + 4 PT-via-EBAY_ES. New categories are EU-only by the
+    // 2026-12-21 board decision (Thingery EU-only, no US scope anywhere).
     const counts: Record<string, number> = {};
     for (const q of queries) counts[q.marketplace!] = (counts[q.marketplace!] ?? 0) + 1;
-    expect(counts).toEqual({ EBAY_US: 13, EBAY_DE: 8, EBAY_IT: 8, EBAY_FR: 8, EBAY_ES: 12 });
+    expect(counts).toEqual({ EBAY_US: 8, EBAY_DE: 8, EBAY_IT: 8, EBAY_FR: 8, EBAY_ES: 12 });
     expect(queries.every((q) => q.marketplace !== undefined)).toBe(true);
 
     // PT has no own eBay marketplace (live-verified 2026-12-21: EBAY_PT is

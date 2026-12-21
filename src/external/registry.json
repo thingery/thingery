@@ -83,11 +83,6 @@
         { "q": "used headphones", "category": "112529", "marketplace": "EBAY_US" },
         { "q": "used wristwatch", "category": "14324", "marketplace": "EBAY_US" },
         { "q": "used drone", "category": "181016", "marketplace": "EBAY_US" },
-        { "q": "used macbook", "category": "111422", "marketplace": "EBAY_US" },
-        { "q": "used mac", "category": "111418", "marketplace": "EBAY_US" },
-        { "q": "used mini pc", "category": "179", "marketplace": "EBAY_US" },
-        { "q": "used desktop computer", "category": "179", "marketplace": "EBAY_US" },
-        { "q": "used server", "category": "11211", "marketplace": "EBAY_US" },
         { "q": "iphone gebraucht", "category": "9355", "marketplace": "EBAY_DE" },
         { "q": "laptop gebraucht", "category": "177", "marketplace": "EBAY_DE" },
         { "q": "konsole gebraucht", "category": "139971", "marketplace": "EBAY_DE" },
@@ -125,7 +120,7 @@
         { "q": "macbook usado", "category": "111422", "marketplace": "EBAY_ES", "filter": "itemLocationCountry:PT" },
         { "q": "mac usado", "category": "111418", "marketplace": "EBAY_ES", "filter": "itemLocationCountry:PT" }
       ],
-      "cap_per_query": 205,
+      "cap_per_query": 230,
       "max_listings": 10000
     },
     "condition_map": {

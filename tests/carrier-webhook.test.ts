@@ -391,16 +391,17 @@ describe.skipIf(!available)("Carrier webhook endpoint (HTTP)", () => {
     // the remedy; the buyer's line goes back with everything else.
     const { order } = await seedOrder("in_transit", { trackerId: "trk_q1" });
     // Quote-mode surgery: re-base the stored fee exactly as a quote-mode mint
-    // would have frozen it — round_to_cent(2% × (10000 + 733)) + €0.40 = 255 —
-    // so the charge (and this refund) total 10988.
+    // would have frozen it — round_to_cent(5% × 10000) + €0.70 = 570 (the
+    // label line is excluded from the fee base since THI-4920) —
+    // so the charge (and this refund) total 11303.
     await db.query(
-      "UPDATE orders SET label_quote = $2::jsonb, label_purchase = $3::jsonb, shipping_price_cents = 0, buyer_protection_fee_cents = 255 WHERE id = $1",
+      "UPDATE orders SET label_quote = $2::jsonb, label_purchase = $3::jsonb, shipping_price_cents = 0, buyer_protection_fee_cents = 570 WHERE id = $1",
       [order.id, JSON.stringify({ amount_cents: 733, currency: "EUR" }), JSON.stringify({ shipment_id: "shp_q1", funded_by: "buyer_quote" })],
     );
     const r = await post(app, trackerEvent("failure", "trk_q1"));
     expect(r.status).toBe(200);
     expect((await orderRow(order.id)).status).toBe("refunding");
-    expect(lastRefundAmount).toBe(10988); // 10000 + 733 + 255 fee — the buyer gets the whole charge back
+    expect(lastRefundAmount).toBe(11303); // 10000 + 733 + 570 fee — the buyer gets the whole charge back
   });
 
   it("buyer-paid shipping §6: carrier failure after own-label record_tracking refunds the remainder only", async () => {
@@ -408,13 +409,13 @@ describe.skipIf(!available)("Carrier webhook endpoint (HTTP)", () => {
     // full refund pairs with it to exactly the charge, never repeats it.
     const { order } = await seedOrder("in_transit", { trackerId: "trk_q2" });
     await db.query(
-      "UPDATE orders SET label_quote = $2::jsonb, shipping_price_cents = 0, buyer_protection_fee_cents = 255 WHERE id = $1",
+      "UPDATE orders SET label_quote = $2::jsonb, shipping_price_cents = 0, buyer_protection_fee_cents = 570 WHERE id = $1",
       [order.id, JSON.stringify({ amount_cents: 733, currency: "EUR", line_refund_id: "re_line", line_refunded_at: "2026-11-18T00:00:00Z" })],
     );
     const r = await post(app, trackerEvent("failure", "trk_q2"));
     expect(r.status).toBe(200);
     expect((await orderRow(order.id)).status).toBe("refunding");
-    expect(lastRefundAmount).toBe(10255); // 10988 total − the already-refunded 733 label line
+    expect(lastRefundAmount).toBe(10570); // 11303 total − the already-refunded 733 label line
   });
 
   it("return_to_sender returns the item to active (#14 RTS override)", async () => {

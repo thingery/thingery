@@ -3,7 +3,7 @@
 - **Status:** Approved for implementation — the fee amounts and model were
   accepted through the company's planning process (hybrid: proportional +
   fixed); this spec is the product-level implementation mapping.
-- **Amendment 2026-12-21 (owner decision, Federico, THI-4918/THI-4920):** the
+- **Amendment 2026-12-21 (owner decision):** the
   fee becomes **5% of the item price + €0.70 (VAT included), shipping
   excluded** — Vinted-parity. The proportional rate 200 → 500 bps, fixed
   40 → 70 cents, and the base drops shipping entirely (flat shipping and the
@@ -27,7 +27,7 @@ both a proportional and a fixed component funded from the buyer side. The
 accepted model (restated 2026-12-21): the buyer pays a **buyer protection** fee
 of **5% × item price + €0.70 (VAT included), shipping excluded**, rounded to
 the cent, as **one extra line inside the same Stripe charge**. Worked example
-(the THI-358 flip re-quote): a €1.00 item carries a €0.75 fee — the buyer pays
+(the live-key flip re-quote): a €1.00 item carries a €0.75 fee — the buyer pays
 €1.75. A €10 item + €5 shipping carries a €1.20 fee (the shipping is not
 priced) — the buyer pays €16.20.
 

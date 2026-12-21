@@ -1,5 +1,5 @@
-// THI-4905 (opt-in PostHog server-side product events, board decision
-// 2026-12-21): fire-and-forget emission of four product events — user_signed_up,
+// THI-4905 (opt-in PostHog server-side product events, owner-approved
+// spec 2026-12-21): fire-and-forget emission of four product events — user_signed_up,
 // listing_created, order_created, order_paid — to PostHog EU via posthog-node.
 //
 // Opt-in contract (docs/metrics.md): NOTHING leaves the process unless
@@ -19,8 +19,8 @@
 //     cannot grow memory unboundedly or add latency to any request path.
 //   - Fixed shape: every event carries ONLY the properties named in the
 //     THI-4902 property contract (the Telegram alert template consumes
-//     exactly these keys — board directive 2026-12-21: names must not
-//     change), built here by fixed name — never a passthrough of request
+//     exactly these keys — the contract pins the names; changing them is
+//     a breaking data-collection change), built here by fixed name — never a passthrough of request
 //     data. distinct_id is the seller UUID and nothing else: no email, IP,
 //     titles, query text, or any free text ever reaches PostHog.
 //
@@ -36,7 +36,7 @@
 import { PostHog } from "posthog-node";
 import { envValue } from "./config.js";
 
-/** PostHog EU cloud (board decision: EU project "Thingery", id 411002). */
+/** PostHog EU cloud — the opt-in default endpoint. */
 export const POSTHOG_DEFAULT_HOST = "https://eu.i.posthog.com";
 
 /** THI-4902 closed enums. Adding a value is a data-collection change: update
@@ -64,7 +64,7 @@ function resolveClient(): PostHog | null {
   client = apiKey
     ? new PostHog(apiKey, {
         host: envValue("POSTHOG_HOST") ?? POSTHOG_DEFAULT_HOST,
-        // Alert latency (board: Telegram alerts wait on these events): dispatch
+        // Alert latency (consumers react to these events): dispatch
         // each event immediately rather than batch-delaying it.
         flushAt: 1,
         // Bounded queue if the endpoint degrades: oldest dropped, never unbounded.

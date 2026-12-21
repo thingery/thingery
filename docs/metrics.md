@@ -377,7 +377,7 @@ One JSON object per line, stdout, ship path = Docker/Caddy log capture:
 
 ## Opt-in PostHog product events (THI-4905)
 
-THI-4902 (board decision 2026-12-21) adds an **opt-in** server-side product
+THI-4902 (owner-approved 2026-12-21) adds an **opt-in** server-side product
 telemetry channel alongside the local security log. This amends the
 "no user-level data off the VPS" posture **only for deployments that opt in**:
 unset/empty `POSTHOG_API_KEY` (the default, and the shipped `.env.example`
@@ -389,7 +389,7 @@ client is never constructed, so self-hosters are unaffected.
 | Env var | Meaning |
 | --- | --- |
 | `POSTHOG_API_KEY` | When set: events are captured to PostHog. When unset/empty (default): telemetry is fully disabled; **zero third-party network calls**. |
-| `POSTHOG_HOST` | Optional. Defaults to `https://eu.i.posthog.com` (PostHog EU cloud, project "Thingery", id 411002). Change it to point at any self-hosted PostHog. |
+| `POSTHOG_HOST` | Optional. Defaults to `https://eu.i.posthog.com` (PostHog EU cloud). Change it to point at any self-hosted PostHog. |
 
 Placeholder values only live in `.env.example`; real keys never enter the repo
 (production value in the VPS `.env` only).
@@ -403,7 +403,7 @@ swallowed).
 
 The property **names and shapes below are a contract** — the PostHog Telegram
 alert template (THI-4902) consumes exactly these keys. New properties require a
-board-approved spec and a `docs/metrics.md` update in the same PR (same rule
+reviewed spec and a `docs/metrics.md` update in the same PR (same rule
 as `src/analytics.ts` fields).
 
 | Event | Where emitted | Properties (exact) |

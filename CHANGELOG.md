@@ -51,8 +51,8 @@ may change without a major version bump.
 
 ### Added
 
-- **Opt-in PostHog server-side product events (THI-4905, spec/board decision
-  2026-12-21).** Four fire-and-forget product events — `user_signed_up`,
+- **Opt-in PostHog server-side product events (THI-4905, owner-approved
+  spec 2026-12-21).** Four fire-and-forget product events — `user_signed_up`,
   `listing_created`, `order_created`, `order_paid` — are captured to PostHog EU
   via `posthog-node` **only when `POSTHOG_API_KEY` is set**; unset (the
   default) means the client is never constructed and the server makes zero

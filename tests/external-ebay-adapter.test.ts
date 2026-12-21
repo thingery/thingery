@@ -227,16 +227,92 @@ describe("ebay adapter — THI-4858 marketplace scoping + expanded queries", () 
   });
 });
 
+/** Offline fetch for probes: a working token endpoint plus one canned
+ *  response per item endpoint (status + body). */
+function probeFetch(routes: {
+  legacy: { status: number; body?: unknown };
+  group?: { status: number; body?: unknown };
+}): { fetch: typeof fetch; calls: Call[] } {
+  const calls: Call[] = [];
+  const impl: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init: init ?? {} });
+    let route: { status: number; body?: unknown } = { status: 500 };
+    if (url.includes("/identity/v1/oauth2/token")) {
+      route = { status: 200, body: { access_token: FIXTURE.access_token_fixture, expires_in: FIXTURE.expires_in_fixture } };
+    } else if (url.includes("/item/get_item_by_legacy_id")) {
+      route = routes.legacy;
+    } else if (url.includes("/item/get_items_by_item_group") && routes.group !== undefined) {
+      route = routes.group;
+    }
+    return new Response(JSON.stringify(route.body ?? {}), { status: route.status, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+  return { fetch: impl, calls };
+}
+
+const availability = (...statuses: string[]) => ({
+  estimatedAvailabilities: statuses.map((s) => ({ estimatedAvailabilityStatus: s })),
+});
+
 describe("ebay adapter — fetchOne revalidation probe", () => {
-  it("200 → active; 404/410 → removed; 5xx → status-only error", async () => {
-    const { fetch } = fixtureFetch();
-    const a = adapter({ fetchImpl: fetch });
-    expect(await a.fetchOne("123456789012")).toEqual({ status: "active" });
+  it("probes by legacy id (external_id is the bare number, which /item/{id} rejects with 404)", async () => {
+    const { fetch, calls } = probeFetch({ legacy: { status: 200, body: availability("IN_STOCK") } });
+    expect(await adapter({ fetchImpl: fetch }).fetchOne("123456789012")).toEqual({ status: "active" });
+    const probe = calls.find((c) => c.url.includes("/buy/browse/v1/item/"))!;
+    expect(probe.url).toBe("https://api.ebay.com/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id=123456789012");
+  });
 
-    const impl404: typeof fetch = (async () => new Response("{}", { status: 410 })) as typeof fetch;
-    expect(await adapter({ fetchImpl: impl404 }).fetchOne("123456789012")).toEqual({ status: "removed" });
+  it("plain listing: OUT_OF_STOCK → removed; no availability data → active (never guess sold)", async () => {
+    const sold = probeFetch({ legacy: { status: 200, body: availability("OUT_OF_STOCK") } });
+    expect(await adapter({ fetchImpl: sold.fetch }).fetchOne("123456789012")).toEqual({ status: "removed" });
+    const unknown = probeFetch({ legacy: { status: 200, body: {} } });
+    expect(await adapter({ fetchImpl: unknown.fetch }).fetchOne("123456789012")).toEqual({ status: "active" });
+  });
 
-    const impl500: typeof fetch = (async () => new Response('{"secret":"x"}', { status: 500 })) as typeof fetch;
+  it("404/410 from the item endpoint → removed", async () => {
+    for (const status of [404, 410]) {
+      const { fetch } = probeFetch({ legacy: { status } });
+      expect(await adapter({ fetchImpl: fetch }).fetchOne("123456789012")).toEqual({ status: "removed" });
+    }
+  });
+
+  it("multi-variation listing: legacy 400 → item group; active while any variation is in stock", async () => {
+    const live = probeFetch({
+      legacy: { status: 400 },
+      group: { status: 200, body: { items: [availability("OUT_OF_STOCK"), availability("IN_STOCK")] } },
+    });
+    expect(await adapter({ fetchImpl: live.fetch }).fetchOne("287456637992")).toEqual({ status: "active" });
+    expect(live.calls.some((c) => c.url.endsWith("/item/get_items_by_item_group?item_group_id=287456637992"))).toBe(true);
+
+    const soldOut = probeFetch({
+      legacy: { status: 400 },
+      group: { status: 200, body: { items: [availability("OUT_OF_STOCK"), availability("OUT_OF_STOCK")] } },
+    });
+    expect(await adapter({ fetchImpl: soldOut.fetch }).fetchOne("287456637992")).toEqual({ status: "removed" });
+
+    const gone = probeFetch({ legacy: { status: 400 }, group: { status: 404 } });
+    expect(await adapter({ fetchImpl: gone.fetch }).fetchOne("287456637992")).toEqual({ status: "removed" });
+  });
+
+  it("an empty item group is a shape error, not a removal", async () => {
+    const { fetch } = probeFetch({ legacy: { status: 400 }, group: { status: 200, body: { items: [] } } });
+    const err = await adapter({ fetchImpl: fetch }).fetchOne("287456637992").catch((e) => e);
+    expect(err).toBeInstanceOf(AdapterHttpError);
+    expect((err as AdapterHttpError).kind).toBe("bad_shape");
+  });
+
+  it("a token-endpoint 404/410 never marks the listing removed", async () => {
+    const impl: typeof fetch = (async () => new Response("{}", { status: 410 })) as typeof fetch;
+    const err = await adapter({ fetchImpl: impl }).fetchOne("123456789012").catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toEqual({ status: "removed" });
+  });
+
+  it("5xx → status-only error (body never echoed)", async () => {
+    const impl500: typeof fetch = (async (input: RequestInfo | URL) =>
+      String(input).includes("/oauth2/token")
+        ? new Response(JSON.stringify({ access_token: "t", expires_in: 7200 }), { status: 200 })
+        : new Response('{"secret":"x"}', { status: 500 })) as typeof fetch;
     const err = await adapter({ fetchImpl: impl500 }).fetchOne("123456789012").catch((e) => e);
     expect(err).toBeInstanceOf(AdapterHttpError);
     expect((err as AdapterHttpError).status).toBe(500);

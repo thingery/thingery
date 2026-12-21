@@ -105,6 +105,13 @@ export const SESSION_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "get_api_key_info",
 ]);
 
+/** What each grade means, so every seller and agent grades the same way. Mirrors the
+ *  one-sentence definitions the web sell form and item page show. */
+const CONDITION_GRADES =
+  "new: never used, original packaging or tags. like_new: used once or twice, no visible wear, works fully. " +
+  "good: light signs of wear, works as it should. fair: clear wear such as scratches or marks, works. " +
+  "poor: heavy wear or faults, sold as is, faults described.";
+
 /** Flag-conditional tools (THI-2294 SB-8, seller-balance spec §S8/O5):
  *  registered ONLY when the deployment sets SELLER_MANUAL_PAYOUTS — flag-off
  *  deployments keep a byte-identical tool list (there is no Thingery balance
@@ -843,7 +850,7 @@ export function registerTools(
         description: z.string().max(5000).default("").describe("Honest description incl. flaws"),
         category: z.string().min(2).max(40).default("other")
           .describe("Lowercase slug; aliases (e.g. trainers) resolve to canonical. Call describe_category for the list"),
-        condition: z.enum(CONDITIONS).default("good"),
+        condition: z.enum(CONDITIONS).default("good").describe(CONDITION_GRADES),
         brand: z.string().max(80).optional(),
         price_cents: z.number().int().min(0).describe("Asking price in cents, e.g. 12500"),
         shipping_price_cents: SHIPPING_PRICE_INPUT,
@@ -1044,7 +1051,7 @@ export function registerTools(
         title: z.string().min(3).max(200).describe("Listing title, e.g. 'Nintendo Switch OLED, boxed'"),
         description: z.string().max(5000).default("").describe("Honest description incl. flaws"),
         category: z.string().min(2).max(40).default("other"),
-        condition: z.enum(CONDITIONS).default("good"),
+        condition: z.enum(CONDITIONS).default("good").describe(CONDITION_GRADES),
         brand: z.string().max(80).optional(),
         price_cents: z.number().int().min(0).describe("Asking price in cents — check the wanted's budget"),
         shipping_price_cents: SHIPPING_PRICE_INPUT,

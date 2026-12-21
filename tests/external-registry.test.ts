@@ -76,8 +76,11 @@ describe("external registry — shape + provenance gate (spec §7.7)", () => {
       }
     }
     // eBay sells across country sites: the registry lists the exact hosts,
-    // never a wildcard (THI-4575 T2).
-    expect(getExternalSource("ebay")!.redirect_domains).toEqual(["www.ebay.com", "www.ebay.co.uk", "www.ebay.de"]);
+    // never a wildcard (THI-4575 T2). THI-4858 adds the EU marketplace
+    // hosts the new queries deep-link to (it/de/fr/es; co.uk predates).
+    expect(getExternalSource("ebay")!.redirect_domains).toEqual([
+      "www.ebay.com", "www.ebay.co.uk", "www.ebay.de", "www.ebay.it", "www.ebay.fr", "www.ebay.es",
+    ]);
   });
 });
 
@@ -86,7 +89,7 @@ describe("external registry — §6 cadence/retention table pinned", () => {
   // raw_retention_d, max_listings].
   const EXPECTED: Record<string, [number, number, number, number, number]> = {
     reverb: [24, 48, 168, 30, 5000],
-    ebay: [6, 24, 48, 7, 5000],
+    ebay: [6, 24, 48, 7, 10000], // THI-4858: 10k headroom (was 5000)
     discogs: [24, 72, 168, 30, 5000],
     allegro: [24, 72, 168, 30, 2000],
     marktplaats: [12, 48, 168, 30, 2000],
@@ -102,9 +105,9 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
   });
 
-  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources)", () => {
+  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 26×385 → 10k)", () => {
     for (const [key, queries, cap] of [
-      ["reverb", 4, 1250], ["ebay", 4, 1250], ["discogs", 4, 1250],
+      ["reverb", 4, 1250], ["ebay", 26, 385], ["discogs", 4, 1250],
       ["allegro", 2, 1000], ["marktplaats", 2, 1000],
     ] as const) {
       const s = getExternalSource(key)!;
@@ -115,6 +118,39 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     // eBay filters by numeric category id; anonymous sources don't.
     expect(getExternalSource("ebay")!.backfill.queries.every((q) => q.category !== undefined)).toBe(true);
     expect(getExternalSource("reverb")!.backfill.queries.every((q) => q.category === undefined)).toBe(true);
+  });
+
+  it("THI-4858: ebay queries carry verified marketplace scoping + PT filter, and every query category is mapped", () => {
+    const ebay = getExternalSource("ebay")!;
+    const queries = ebay.backfill.queries;
+
+    // Marketplace mix: 8 US + 4 each DE/IT/FR/ES + 2 PT-via-EBAY_ES.
+    const counts: Record<string, number> = {};
+    for (const q of queries) counts[q.marketplace!] = (counts[q.marketplace!] ?? 0) + 1;
+    expect(counts).toEqual({ EBAY_US: 8, EBAY_DE: 4, EBAY_IT: 4, EBAY_FR: 4, EBAY_ES: 6 });
+    expect(queries.every((q) => q.marketplace !== undefined)).toBe(true);
+
+    // PT has no own eBay marketplace (live-verified 2026-12-21: EBAY_PT is
+    // rejected with the supported list). Its coverage rides EBAY_ES with a
+    // single-country location filter (braces form is silently ignored).
+    const pt = queries.filter((q) => q.filter !== undefined);
+    expect(pt.length).toBe(2);
+    for (const q of pt) {
+      expect(q.marketplace).toBe("EBAY_ES");
+      expect(q.filter).toMatch(/^itemLocationCountry:[A-Z]{2}$/);
+    }
+    expect(queries.filter((q) => q.marketplace === "EBAY_ES").length).toBe(4 + pt.length);
+
+    // End-to-end mapping guarantee: every query's category id has a
+    // category_map entry — otherwise the quality gate would silently drop
+    // the whole query (unmapped_category).
+    for (const q of queries) {
+      expect(ebay.category_map[q.category!]).toBeDefined();
+    }
+    // New product families map into the existing registry slugs (nearest
+    // category, no schema extension): consoles → games, watches →
+    // accessories, drones → cameras, EU phones (9355) → phones.
+    expect(ebay.category_map).toMatchObject({ "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones" });
   });
 
   it("auth modes + env NAMES match the spec (values can never enter the file)", () => {
@@ -232,6 +268,28 @@ describe("external registry — T5 fail-closed loader", () => {
     const backfill = (raw6.reverb as Record<string, unknown>).backfill as Record<string, unknown>;
     backfill.max_listings = 99999; // > cap × queries
     expect(() => parseExternalRegistry(raw6)).toThrow(/max_listings/);
+  });
+
+  it("rejects an unknown marketplace id and a non-whitelisted Browse filter (THI-4858: Browse silently falls back to EBAY_US / ignores unknown filters)", () => {
+    const raw = base();
+    const q0 = ((raw.ebay as Record<string, unknown>).backfill as { queries: Record<string, unknown>[] }).queries[0]!;
+    q0.marketplace = "EBAY_PT"; // live-verified unsupported — enum must refuse
+    expect(() => parseExternalRegistry(raw)).toThrow(/marketplace/);
+
+    const raw2 = base();
+    const q1 = ((raw2.ebay as Record<string, unknown>).backfill as { queries: Record<string, unknown>[] }).queries[0]!;
+    q1.marketplace = "EBAY_USA"; // typo would silently pollute US results
+    expect(() => parseExternalRegistry(raw2)).toThrow(/marketplace/);
+
+    const raw3 = base();
+    const q2 = ((raw3.ebay as Record<string, unknown>).backfill as { queries: Record<string, unknown>[] }).queries[0]!;
+    q2.filter = "itemLocationCountry:{PT}"; // braces are silently ignored by Browse
+    expect(() => parseExternalRegistry(raw3)).toThrow(/itemLocationCountry/);
+
+    const raw4 = base();
+    const q3 = ((raw4.ebay as Record<string, unknown>).backfill as { queries: Record<string, unknown>[] }).queries[0]!;
+    q3.filter = "hidingOptions:SOMETHING"; // not the whitelisted filter field
+    expect(() => parseExternalRegistry(raw4)).toThrow(/itemLocationCountry/);
   });
 
   it("succeeds on a clean deep clone (validation is structural, not identity)", () => {

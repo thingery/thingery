@@ -63,12 +63,16 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
     rateGate: gate,
   });
 
-  async function get(path: string, endpoint: string): Promise<Record<string, unknown>> {
+  async function get(
+    path: string,
+    endpoint: string,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<Record<string, unknown>> {
     const token = await tokens.token();
     await gate.pass();
     const { body } = await fetchJson(
       `${src.api_base}${path}`,
-      { method: "GET", headers: { Accept: "application/json", Authorization: `Bearer ${token}` } },
+      { method: "GET", headers: { Accept: "application/json", Authorization: `Bearer ${token}`, ...extraHeaders } },
       { source: "ebay", endpoint, fetchImpl: deps.fetchImpl },
     );
     const obj = asObject(body);
@@ -120,7 +124,10 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
       location: location ? [str(location.city), str(location.countryCode) ?? str(location.country)].filter(Boolean).join(", ") || undefined : undefined,
       stock_state: endsAt !== undefined ? "auction_live" : "one_off",
       images: harvestImageUrls([str(asObject(r.image)?.imageUrl)], 10),
-      attributes: {},
+      // Provenance only (never a read-path field): which eBay marketplace the
+      // query rode — THI-4858 EU expansion reporting. The internal read
+      // projection and cards never expose attributes.
+      attributes: query.marketplace !== undefined ? { marketplace: query.marketplace } : {},
       raw: stripContactFields(r),
     };
   }
@@ -135,7 +142,16 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
         offset: String((p - 1) * PER_PAGE),
       });
       if (query.category !== undefined) qs.set("categoryIds", query.category);
-      const data = await get(`/buy/browse/v1/item_summary/search?${qs.toString()}`, "item_summary/search");
+      // Registry-carried Browse filter (loader-validated itemLocationCountry
+      // form only) — how Portugal is reached through EBAY_ES (THI-4858).
+      if (query.filter !== undefined) qs.set("filter", query.filter);
+      // Per-query marketplace scoping (THI-4858): the header names the
+      // marketplace; without it every query hits the EBAY_US default. Note
+      // Browse silently falls back to EBAY_US for UNKNOWN ids — the loader's
+      // closed enum is what keeps a registry typo from quietly cross-wiring
+      // marketplaces.
+      const headers: Record<string, string> = query.marketplace !== undefined ? { "X-EBAY-C-MARKETPLACE-ID": query.marketplace } : {};
+      const data = await get(`/buy/browse/v1/item_summary/search?${qs.toString()}`, "item_summary/search", headers);
       const rows = Array.isArray(data.itemSummaries) ? data.itemSummaries : [];
       const drops = newDrops();
       const listings = rows.map((row) => normalizeRow(row, query, drops)).filter((l): l is NormalizedListing => l !== null);

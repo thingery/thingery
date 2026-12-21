@@ -65,6 +65,113 @@
       }
     ]
   },
+  "searchByCategory": {
+    "139971": {
+      "total": 224032,
+      "limit": 100,
+      "offset": 0,
+      "itemSummaries": [
+        {
+          "itemId": "v1|190000000001|0",
+          "title": "Sony PlayStation 5 Slim Disc Edition Console - Used, Tested Working",
+          "price": { "value": "349.00", "currency": "USD" },
+          "conditionId": "3000",
+          "condition": "Used",
+          "itemWebUrl": "https://www.ebay.com/itm/190000000001",
+          "image": { "imageUrl": "https://i.ebayimg.com/images/g/ps5/s-l500.jpg" },
+          "itemLocation": { "postalCode": "902**", "country": "US" },
+          "brand": "Sony"
+        },
+        {
+          "itemId": "v1|190000000002|0",
+          "title": "Nintendo Switch OLED Model White Joy-Con - Very Good Condition",
+          "price": { "value": "215.50", "currency": "USD" },
+          "conditionId": "4000",
+          "condition": "Very Good",
+          "itemWebUrl": "https://www.ebay.com/itm/190000000002",
+          "itemLocation": { "postalCode": "606**", "country": "US" }
+        }
+      ]
+    },
+    "14324": {
+      "total": 2016589,
+      "limit": 100,
+      "offset": 0,
+      "itemSummaries": [
+        {
+          "itemId": "v1|190000000003|0",
+          "title": "Seiko 5 Automatic SNK809 Men's Wristwatch - Pre-Owned, Running",
+          "price": { "value": "99.00", "currency": "USD" },
+          "conditionId": "3000",
+          "condition": "Pre-Owned",
+          "itemWebUrl": "https://www.ebay.com/itm/190000000003",
+          "itemLocation": { "postalCode": "100**", "country": "US" },
+          "brand": "Seiko"
+        }
+      ]
+    },
+    "181016": {
+      "total": 22856,
+      "limit": 100,
+      "offset": 0,
+      "itemSummaries": [
+        {
+          "itemId": "v1|190000000004|0",
+          "title": "DJI Mini 2 SE Camera Drone - Used, Flies Great, Case Included",
+          "price": { "value": "189.00", "currency": "USD" },
+          "conditionId": "3000",
+          "condition": "Used",
+          "itemWebUrl": "https://www.ebay.com/itm/190000000004",
+          "itemLocation": { "postalCode": "787**", "country": "US" },
+          "brand": "DJI"
+        }
+      ]
+    },
+    "9355": {
+      "total": 42461,
+      "limit": 100,
+      "offset": 0,
+      "itemSummaries": [
+        {
+          "itemId": "v1|290000000001|0",
+          "title": "Apple iPhone 13 128GB Blu Usato Grade A Garanzia",
+          "price": { "value": "429.00", "currency": "EUR" },
+          "conditionId": "3000",
+          "condition": "Usato",
+          "itemWebUrl": "https://www.ebay.it/itm/290000000001",
+          "image": { "imageUrl": "https://i.ebayimg.com/images/g/euit/s-l500.jpg" },
+          "itemLocation": { "postalCode": "00**", "country": "IT" },
+          "brand": "Apple"
+        },
+        {
+          "itemId": "v1|290000000002|0",
+          "title": "Apple iPhone 14 128GB segunda mano - Muito bom estado",
+          "price": { "value": "509.00", "currency": "EUR" },
+          "conditionId": "3000",
+          "condition": "Usado",
+          "itemWebUrl": "https://www.ebay.es/itm/290000000002",
+          "itemLocation": { "postalCode": "1***", "country": "PT" }
+        }
+      ]
+    },
+    "112529": {
+      "total": 98273,
+      "limit": 100,
+      "offset": 0,
+      "itemSummaries": [
+        {
+          "itemId": "v1|290000000003|0",
+          "title": "Sony WH-1000XM4 Kopfhörer gebraucht - Top Zustand OVP",
+          "price": { "value": "149.00", "currency": "EUR" },
+          "conditionId": "3000",
+          "condition": "Gebraucht",
+          "itemWebUrl": "https://www.ebay.de/itm/290000000003",
+          "itemLocation": { "postalCode": "10***", "country": "DE" },
+          "brand": "Sony"
+        }
+      ]
+    }
+  },
   "item_active": {
     "itemId": "v1|123456789012|0",
     "title": "Apple iPhone 13 128GB Midnight - Used, fully functional",

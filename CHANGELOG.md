@@ -110,7 +110,8 @@ may change without a major version bump.
 
 - **Buyer protection fee on card orders.** Stripe
   orders now charge buyers one extra "Buyer protection" line inside the same
-  Checkout charge: 2% × (item + shipping) + €0.40, rounded to the cent. It
+  Checkout charge: 5% × item price + €0.70 (VAT included), shipping
+  excluded, rounded to the cent. It
   funds the platform-borne Stripe costs (dispute fees, unreturned refund
   processing fees) so the marketplace can keep covering the seller's
   processing fees and full buyer refunds. Order payloads (`create_order`,

@@ -477,7 +477,22 @@ phishing concerns — threat-model them before building, not after.
   pattern and its ordering (a citation whose timestamp is regex-valid but unparsable is
   flagged `malformed`, not crashed on — THI-1646 F1) for approvals submitted at or after
   2026-11-27T00:00:00Z. Post-effective mechanical re-approvals (THI-836 sweep,
-  update-merge carve-out) cite the existing predating verdict (Decision 7). **Review-machine
+  update-merge carve-out) cite the existing predating verdict (Decision 7), and so do
+  **re-pinned update-merge re-reviews** (2026-12-21, THI-4864; origin: the PR #720
+  gate-verdict-citation alert #448, triaged THI-4863): when an update-merge push voids an
+  approval and the original reviewer re-approves at the new head re-affirming the prior
+  verdict (the targeted re-review cast convention), the fresh approval body must still END
+  with the literal `Verdict: THI-<n> @ <ISO-8601 UTC>` line — THI-<n> is the verdict record
+  whose authority the re-review re-affirms (the original review's verdict issue, THI-4789
+  in the #720 lineage) and the timestamp is that record's actual `createdAt` read back from
+  the tracker at submission time, never caller-supplied and never the re-review's own
+  submission time. Submitting through the review-submission helper citing the original
+  verdict issue (with the proven pure update-merge evidence, since the original record pins
+  the pre-update head) satisfies this by construction — the helper assembles the line from
+  the record; a direct `gh pr review --approve` must append the line manually. The first
+  re-review that missed the line (PR #720 review 6432628616, 2026-12-20T21:31:12Z —
+  legitimate, verdict authority THI-4789) tripped the detector and cost a manual triage;
+  a cast that omits the citation mandate is a protocol bug, not a gate gap. **Review-machine
   sweeps** (2026-12-08, THI-3372/THI-3373; consolidated to the two-routine end state
   2026-12-16, THI-4191 Ruling 2): GitHub `review_requested` events for the
   reviewer arm are consumed by nothing — approvals fire only when a Security-side review

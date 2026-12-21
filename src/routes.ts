@@ -150,6 +150,7 @@ import { runShopManually } from "./sync/scheduler.js";
 import { stepAvailability, type AvailState } from "./sync/state-machine.js";
 import { applyTransition, IllegalTransitionError, settleNothingDueRefund, type OrderRow } from "./orders.js";
 import { logSecurityEvent } from "./security-events.js";
+import { captureServerException } from "./posthog-events.js";
 import {
   emailVerifiedPage,
   emailVerificationFailedPage,
@@ -4322,6 +4323,12 @@ export function mountApiRoutes(app: Express): void {
       message = status === 413 ? "Request body too large." : "Request body could not be read.";
     }
     console.error("api error:", req.method, req.path, "->", status, message);
+    // THI-4905 (optional captureException, same env gate): server faults only
+    // — parser 4xxs are echoes of client input, not exceptions worth tracking.
+    // The error object is the only payload; no request data (path, body, IP,
+    // session) is attached (docs/metrics.md). Fire-and-forget, no-op unless
+    // POSTHOG_API_KEY is set.
+    if (status === 500) captureServerException(err);
     if (res.headersSent) {
       res.destroy();
       return;

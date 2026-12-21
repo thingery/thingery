@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool, type SellerRow } from "./db.js";
 import { orderFlowConfig } from "./config.js";
+import { trackUserSignedUp, type SignupMethod } from "./posthog-events.js";
 import { planSecurityEmailRows, fingerprintOf } from "./notify/seller-security.js";
 
 export function newApiKey(): string {
@@ -621,6 +622,10 @@ export async function createAccount(
   email: string,
   password: string,
   displayName: string,
+  // THI-4905: which road created the account. Only the password path exists
+  // today (routes.ts passes nothing, defaulting here); future oauth/chatgpt
+  // signups pass their own value — the enum is closed (docs/metrics.md).
+  method: SignupMethod = "password",
 ): Promise<SignupRow> {
   // THI-114/THI-158: the key is generated here and handed back exactly once
   // from this variable — the database stores only its hash.
@@ -643,6 +648,10 @@ export async function createAccount(
       verification.expiresAt,
     ],
   );
+  // THI-4905: opt-in PostHog user_signed_up — fire-and-forget, gated on
+  // POSTHOG_API_KEY; fixed shape { method }, distinct_id = seller UUID
+  // (docs/metrics.md). Emitted only after the INSERT succeeded.
+  trackUserSignedUp(rows[0].id, method);
   return { ...rows[0], api_key: apiKey, password_hash: null, email_verification_token: verification.token };
 }
 

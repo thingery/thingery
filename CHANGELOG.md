@@ -51,6 +51,19 @@ may change without a major version bump.
 
 ### Added
 
+- **Opt-in PostHog server-side product events (THI-4905, spec/board decision
+  2026-12-21).** Four fire-and-forget product events — `user_signed_up`,
+  `listing_created`, `order_created`, `order_paid` — are captured to PostHog EU
+  via `posthog-node` **only when `POSTHOG_API_KEY` is set**; unset (the
+  default) means the client is never constructed and the server makes zero
+  third-party network calls, so self-hosted behavior is unchanged.
+  `POSTHOG_HOST` defaults to `https://eu.i.posthog.com` and can point anywhere.
+  `distinct_id` is the seller UUID; each event carries only its fixed property
+  contract (`method`; `category`/`source`/`visible`;
+  `payment_mode`/`price_cents`) — never email, IP, titles, query text, or free
+  text (full contract in `docs/metrics.md`). The `/api` error middleware also
+  captures server exceptions (500s only) under the same gate.
+
 - **Imported listings carry city, parcel size and a what's-still-missing report**
   (spec `docs/specs/import-shipping-details.md`). `create_listing` gains an
   optional `location_source: "default_address"` input: when no explicit

@@ -19,6 +19,7 @@ import type { PoolClient } from "pg";
 import { pool } from "./db.js";
 import type { ShippingVerificationRecord } from "./address-verification.js";
 import { emitReviewPairAnomalyIfCrossing, REVIEW_ELIGIBLE_STATUSES } from "./reviews.js";
+import { trackOrderPaid } from "./posthog-events.js";
 import type { LabelQuoteSnapshot } from "./shipping-quotes.js";
 
 export type OrderStatus =
@@ -428,6 +429,19 @@ export async function applyTransition(input: ApplyTransitionInput): Promise<Orde
       }
 
       await db.query(commit);
+      // THI-4905: opt-in PostHog order_paid — fire-and-forget, gated on
+      // POSTHOG_API_KEY; fixed shape { payment_mode, price_cents },
+      // distinct_id = seller UUID (docs/metrics.md). The transition table pins
+      // #2 stripe_payment and #24 confirm_payment as the ONLY roads to `sold`,
+      // so emitting here (after COMMIT) covers both card-paid and off-platform
+      // confirmations at the single state-machine point — confirmPayment and
+      // the Stripe webhook both land here, exactly once per paid transition.
+      // For caller-owned transactions (webhooks commit later) this can fire
+      // moments pre-commit — accepted: the event is a product signal, never a
+      // state authority.
+      if (input.trigger === "stripe_payment" || input.trigger === "confirm_payment") {
+        trackOrderPaid(next.seller_id, next.payment_mode, next.price_cents);
+      }
       return next;
     } catch (err) {
       await db.query(rollback).catch(() => {});

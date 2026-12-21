@@ -19,6 +19,7 @@ import { orderFlowConfig, type OrderFlowConfig } from "./config.js";
 import { buyerProtectionBaseCents as buyerProtectionBase, buyerProtectionFeeCents as buyerProtectionFee } from "./fees.js";
 import { RateLimiter } from "./rate-limit.js";
 import { logSecurityEvent } from "./security-events.js";
+import { trackOrderCreated } from "./posthog-events.js";
 import { AddressSuggestedError, verifyOrderAddress, type ShippingVerificationRecord } from "./address-verification.js";
 import {
   getSellerDefaultOrigin,
@@ -616,6 +617,11 @@ export async function createOrder(
     }
 
     await db.query("COMMIT");
+    // THI-4905: opt-in PostHog order_created — fire-and-forget, gated on
+    // POSTHOG_API_KEY; fixed shape { payment_mode, price_cents } (the order
+    // row's item price), distinct_id = seller UUID (docs/metrics.md). Emitted
+    // only after COMMIT succeeded, so a failed order is never counted.
+    trackOrderCreated(order.seller_id, mode, order.price_cents);
     return {
       order: {
         ...order,

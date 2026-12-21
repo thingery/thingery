@@ -75,10 +75,15 @@ can never contain a second `.w\d+.{ext}` tail).
    negative caching).
 
 `.variants/` is a dot-directory: `express.static`'s default dotfiles policy never
-serves it, so variants are reachable only through the handler. Variants of a deleted
-photo 404 (base file gone); orphaned variant files on disk are best-effort residue,
-same posture as the documented delete-route residue — cleanup is a follow-up, not in
-this change.
+serves it, so variants are reachable only through the handler. Variants never
+outlive their photo: the delete route purges the photo's cached variants
+(best-effort readdir + `${stored}.w` prefix match — stored names are
+server-generated, so the prefix can only match this photo's own variants), and
+the handler additionally answers the fixed 404 on a cache hit whose base file
+is gone (defense-in-depth that covers every deletion path, present or future).
+Orphaned variant files on disk (missed purges, crashes) are best-effort residue,
+same posture as the documented delete-route residue — cleanup is a follow-up,
+not in this change.
 
 ### 3.3 Platform `ItemPhoto`
 
@@ -124,17 +129,24 @@ immutable stored files; no DB columns, no migration.
   `path.basename` belt-and-braces).
 - CPU: per-IP 60 generations/min; global FastFailSemaphore(2) load-sheds with 503;
   `sharp.concurrency(2)` bounds threads. Cache hits bypass all of it.
+- Data retention: a deleted photo's variants stop serving — delete route purges
+  the photo's cache entries (prefix match, see §3.2) and the handler refuses
+  cache hits whose base file is gone (fixed 404, no cache headers).
 - Headers: immutable 30-day cache lets Caddy/CDNs cache variants; Content-Type fixed
   per format; no reflection of request content in errors.
-- Unchanged: upload quota/validation pipeline, delete route, static original serving.
+- Unchanged: upload quota/validation pipeline, static original serving. Delete
+  route: behavior extended only by the best-effort variant purge after the
+  existing stored-file unlink.
 
 ## 7. Test plan
 
 Public repo (vitest, no DB): grammar parse/reject table; variant generation from a
 real fixture JPEG (width ≤ requested, correct magic bytes/Content-Type); cache-hit
-second request served without regeneration; immutable header; 404 unknown base;
-non-variant names fall through; traversal-shaped names rejected; limiter 429;
-semaphore 503.
+second request served without regeneration (source swapped under a warm cache);
+immutable header; 404 unknown base; 404 on a warm cache whose base was deleted
+(cache never outlives its photo); delete-route purge removes only that photo's
+variants (regression: fails on code without purge/base-check); non-variant names
+fall through; traversal-shaped names rejected; limiter 429; semaphore 503.
 Platform repo: server URL renders `<source>` pairs + jpeg `srcset`/`sizes`; external
 URL renders today's markup; failure fallback and eager/priority behavior preserved.
 

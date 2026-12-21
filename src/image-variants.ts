@@ -19,7 +19,7 @@
 // rate-limited and globally load-shed by a FastFailSemaphore, and hits come off a
 // dot-directory disk cache express.static can never serve directly.
 
-import { readFile, rename, writeFile, mkdir } from "node:fs/promises";
+import { readFile, rename, writeFile, mkdir, readdir, stat, unlink } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import type { NextFunction, Request, Response } from "express";
@@ -74,6 +74,33 @@ export function variantCachePath(v: ParsedVariant): string {
   return path.join(uploadsDir(), "items", ".variants", `${v.base}.w${v.width}.${v.format}`);
 }
 
+/**
+ * Invalidation on delete (Security review, required fix): a deleted photo's
+ * cached variants must stop being served, so the delete route purges them
+ * here. Stored names are server-generated ({itemId}-{ts36}.{ext}) and variant
+ * cache filenames are exactly `{stored}.w{W}.{fmt}`, so the `${stored}.w`
+ * prefix can only match this photo's own variants — never another photo's.
+ * Best-effort like the original unlink (a failed purge is a logged warning;
+ * the handler's base-existence check on cache hits backstops every missed
+ * purge, so a deleted photo can never be served from this cache).
+ */
+export async function purgeVariants(stored: string): Promise<void> {
+  const dir = path.join(uploadsDir(), "items", ".variants");
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return; // no cache directory yet — nothing to purge
+  }
+  for (const name of names) {
+    if (name.startsWith(`${stored}.w`)) {
+      await unlink(path.join(dir, name)).catch((err: unknown) => {
+        console.warn(`[image-variants] variant purge failed for ${name}: ${(err as Error).message}`);
+      });
+    }
+  }
+}
+
 function headersFor(res: Response, format: VariantFormat, length?: number): void {
   // Matches express.static({ maxAge: "30d", immutable: true }) on the original mount.
   res.set("Cache-Control", "public, max-age=2592000, immutable");
@@ -109,7 +136,22 @@ export async function imageVariantHandler(req: Request, res: Response, next: Nex
     return;
   }
   const cached = variantCachePath(variant);
-  const hit = await readFile(cached).catch(() => null);
+  // A cache hit answers only while the base photo still exists (invalidation
+  // defense-in-depth): if any delete path ever misses the purge above, the
+  // cache alone must never keep serving a deleted photo's bytes. One stat per
+  // hit — sendFile-parity cost. Base gone → the same fixed 404 as a
+  // generation-time ENOENT, with no cache headers.
+  const [hit, basePresent] = await Promise.all([
+    readFile(cached).catch(() => null),
+    stat(path.join(uploadsDir(), "items", variant.base)).then(
+      () => true,
+      () => false,
+    ),
+  ]);
+  if (!basePresent) {
+    res.status(404).type("text/plain").send("Not found.");
+    return;
+  }
   if (hit) {
     headersFor(res, variant.format, hit.length);
     res.status(200).end(hit);

@@ -13,6 +13,7 @@ import sharp from "sharp";
 import {
   imageVariantHandler,
   parseVariantRequest,
+  purgeVariants,
   variantCachePath,
   variantGenerationLimiter,
   variantSemaphore,
@@ -133,11 +134,24 @@ describe("GET /img/items/:name variants", () => {
   it("serves repeat requests from the disk cache, not regeneration", async () => {
     const first = await get(`${BASE}.w320.webp`);
     expect(first.status).toBe(200);
-    // base file gone → a regeneration attempt would 404; a cache hit still serves
-    await rm(stored);
+    // Swap the source under the warm cache: a regeneration would encode the
+    // new pixels into different bytes; a cache hit serves the first output.
+    await writeFixture(2000, 1200);
     const second = await get(`${BASE}.w320.webp`);
     expect(second.status).toBe(200);
     expect(second.body.equals(first.body)).toBe(true);
+  });
+
+  it("404s a variant whose base photo is gone even on a warm cache (invalidation)", async () => {
+    // Regression: the cache must never outlive its photo — fails against code
+    // that serves cache hits without checking the base.
+    const warm = await get(`${BASE}.w640.webp`);
+    expect(warm.status).toBe(200);
+    await rm(stored);
+    const after = await get(`${BASE}.w640.webp`);
+    expect(after.status).toBe(404);
+    expect(after.body.toString()).toBe("Not found.");
+    expect(Object.keys(after.headers)).not.toContain("cache-control");
   });
 
   it("404s a variant of an unknown stored file with a fixed string", async () => {
@@ -190,5 +204,44 @@ describe("GET /img/items/:name variants", () => {
       variantSemaphore.release();
       variantSemaphore.release();
     }
+  });
+});
+
+describe("purgeVariants (invalidation on delete)", () => {
+  const OTHER = "3f2a94c1-0000-4000-8000-000000000000-zz9k.png";
+
+  beforeEach(async () => {
+    uploads = await mkdtemp(path.join(tmpdir(), "thi4896-purge-"));
+    process.env.UPLOADS_DIR = uploads;
+    stored = path.join(uploads, "items", BASE);
+    variantGenerationLimiter.reset();
+    await writeFixture(1200, 800);
+  });
+
+  afterEach(async () => {
+    await rm(uploads, { recursive: true, force: true });
+  });
+
+  it("removes every cached variant of the stored file and no other photo's", async () => {
+    expect((await get(`${BASE}.w640.webp`)).status).toBe(200);
+    expect((await get(`${BASE}.w320.jpg`)).status).toBe(200);
+    // a second photo with a cache slot, to prove the ${stored}.w prefix cannot
+    // over-match onto another photo's variants
+    const otherBuf = await sharp(
+      await sharp({ create: { width: 900, height: 600, channels: 3, background: { r: 40, g: 90, b: 200 } } }).png().toBuffer(),
+    ).toBuffer();
+    await writeFile(path.join(uploads, "items", OTHER), otherBuf);
+    expect((await get(`${OTHER}.w640.webp`)).status).toBe(200);
+
+    await purgeVariants(BASE);
+
+    await expect(readFile(variantCachePath({ base: BASE, width: 640, format: "webp" }))).rejects.toThrow();
+    await expect(readFile(variantCachePath({ base: BASE, width: 320, format: "jpg" }))).rejects.toThrow();
+    expect(await readFile(variantCachePath({ base: OTHER, width: 640, format: "webp" }))).toBeTruthy();
+  });
+
+  it("is a no-op when the cache directory does not exist yet", async () => {
+    await rm(path.join(uploads, "items", ".variants"), { recursive: true, force: true });
+    await expect(purgeVariants(BASE)).resolves.toBeUndefined();
   });
 });

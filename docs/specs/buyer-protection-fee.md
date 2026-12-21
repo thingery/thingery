@@ -3,6 +3,14 @@
 - **Status:** Approved for implementation — the fee amounts and model were
   accepted through the company's planning process (hybrid: proportional +
   fixed); this spec is the product-level implementation mapping.
+- **Amendment 2026-12-21 (owner decision, Federico, THI-4918/THI-4920):** the
+  fee becomes **5% of the item price + €0.70 (VAT included), shipping
+  excluded** — Vinted-parity. The proportional rate 200 → 500 bps, fixed
+  40 → 70 cents, and the base drops shipping entirely (flat shipping and the
+  quote-mode label line are no longer in the base). This spec is restated to
+  the new model; the charge architecture (one line inside the same charge,
+  stored-and-frozen per order, R1 payout invariant) is unchanged. Orders keep
+  the fee frozen at their creation — no backfill, no historical recompute.
 - **Related:** buyer-paid-shipping spec (§3 checkout composition, §6 refunds);
   ADR 0003 amendment 2 + `docs/specs/platform-covered-stripe-fees.md` (the
   platform covers Stripe processing fees on the whole charge); the seller
@@ -16,9 +24,12 @@ on paper, but since platform-covered-stripe-fees the platform balance absorbs
 every dispute fee (€20 flat, up to €40 per contested lost dispute) and every
 unreturned refund processing fee (~1.65% + €0.25). Stressed coverage requires
 both a proportional and a fixed component funded from the buyer side. The
-accepted model: the buyer pays a **buyer protection** fee of **2% × (item +
-shipping) + €0.40**, rounded to the cent, as **one extra line inside the same
-Stripe charge**.
+accepted model (restated 2026-12-21): the buyer pays a **buyer protection** fee
+of **5% × item price + €0.70 (VAT included), shipping excluded**, rounded to
+the cent, as **one extra line inside the same Stripe charge**. Worked example
+(the THI-358 flip re-quote): a €1.00 item carries a €0.75 fee — the buyer pays
+€1.75. A €10 item + €5 shipping carries a €1.20 fee (the shipping is not
+priced) — the buyer pays €16.20.
 
 ## Invariants (each mapped below)
 
@@ -31,30 +42,32 @@ Stripe charge**.
 - **Scope — card-native Stripe orders only:** the fee is computed and persisted
   only on `payment_mode = 'stripe'` orders (v1 Checkout is card-only:
   `allowed_payment_method_types: ["card"]`). Off-platform orders carry no fee.
-- **Single source of truth:** the 2% and €0.40 constants and the fee function
-  live in exactly one module (`src/fees.ts`). No surface (tool copy, docs,
-  line-item metadata) restates the amounts; everything renders from it.
+- **Single source of truth:** the 5% (500 bps) and €0.70 constants and the
+  fee function live in exactly one module (`src/fees.ts`). No surface (tool
+  copy, docs, line-item metadata) restates the amounts; everything renders
+  from it.
 
 ## Design
 
-### Fee computation (`src/fees.ts`, new)
+### Fee computation (`src/fees.ts`)
 
 ```ts
-BUYER_PROTECTION_RATE_BPS = 200;      // 2% of the fee base, basis points
-BUYER_PROTECTION_FIXED_CENTS = 40;    // €0.40 flat
+BUYER_PROTECTION_RATE_BPS = 500;      // 5% of the fee base, basis points
+BUYER_PROTECTION_FIXED_CENTS = 70;    // €0.70 flat, VAT included
 BUYER_PROTECTION_LINE_NAME = "Buyer protection";
 
-buyerProtectionFeeCents(baseCents)    // = round(base × 200 / 10 000) + 40
-buyerProtectionBaseCents(order)       // = price + shipping + label line
+buyerProtectionFeeCents(baseCents)    // = round(base × 500 / 10 000) + 70
+buyerProtectionBaseCents(order)       // = price (item price only)
 ```
 
 Integer cents end-to-end; `Math.round` on the proportional part is round-half-up
 for the always-positive base — cent-rounding of the approved formula. The fee
-base is **what the buyer pays for item + shipping**: flat shipping when stored,
-otherwise the quote-mode label line (quote mode stores `shipping_price_cents`
-0 and presents the label as the Shipping line — buyer-paid-shipping §3). Both
-shipping forms are "shipping" in the formula; the checkout total (item +
-shipping + fee) stays the buyer's full spend in either mode.
+base is **the item price alone — shipping excluded** (owner decision
+2026-12-21): not the flat shipping snapshot, not the quote-mode label line
+(quote mode stores `shipping_price_cents` 0 and presents the label as the
+Shipping line — buyer-paid-shipping §3), and pickup orders are identical (no
+shipping at all). The checkout total (item + shipping + fee) still shows the
+buyer's full spend; the fee is priced on the item only, VAT included.
 
 ### Storage (`db/schema.sql`, additive)
 
@@ -135,8 +148,10 @@ mint carry the fee. No dual-write, no backfill, no cutover step.
 ## Test plan
 
 1. **Unit (`tests/buyer-protection-fee.test.ts`):** constants source; rounding
-   table (0 → 40; 10000 → 240; 12345 → 287; half-cent 5075 → 142); base
-   covers flat, quote, pickup shapes.
+   table (0 → 70; 100 → 75 (the €1.00 item re-quote); 10000 → 570; 12345 →
+   687; half-cent 5010 → 321); base = item price only across flat, quote, and
+   pickup shapes; the shipping-excluded pin: €10 item + €5 shipping → fee 120
+   (€1.20), never the shipping-priced 145.
 2. **R1 invariant:** `sellerNetTransfer`/`createTransferForOrder` on the same
    order with fee 0 vs fee 250 → byte-identical transfer amount (`gross`),
    against a charge whose `amount` equals the respective `chargeTotalCents`.
@@ -186,7 +201,9 @@ mint carry the fee. No dual-write, no backfill, no cutover step.
 
 ## Open questions (non-blocking, tracked company-side)
 
-- VAT treatment of the fee (platform service revenue) — legal brief.
+- VAT treatment of the fee (platform service revenue) — legal brief; the
+  fee AMOUNT is VAT-inclusive per the 2026-12-21 owner decision (5% + €0.70
+  are final, tax included).
 - Mandatory wording for the intermediary terms (amount final).
 - Live-mode fee-schedule glance before the live-key flip.
 - Operational cadence: track refund/dispute rates and stressed coverage

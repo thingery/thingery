@@ -117,6 +117,16 @@ describe("saveOfferSettings", () => {
       client.query("UPDATE sellers SET offer_auto_accept_cents = 8000 WHERE id = $1", [sellerId]),
     ).rejects.toThrow(/sellers_offer_rules_check/);
   });
+
+  it("rejects thresholds above the Postgres INTEGER ceiling as bad_settings, not a raw DB error", async () => {
+    const { sellerId } = await seedListing();
+    await expect(
+      saveOfferSettings(sellerId, { floorCents: 2_147_483_648, autoAcceptCents: null, currency: "EUR" }),
+    ).rejects.toMatchObject({ code: "bad_settings" });
+    await expect(
+      saveOfferSettings(sellerId, { floorCents: null, autoAcceptCents: 2_147_483_648, currency: "EUR" }),
+    ).rejects.toMatchObject({ code: "bad_settings" });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -172,9 +182,8 @@ describe("createOffer", () => {
   it("floor rule auto-rejects below-X offers instantly, even without any agent", async () => {
     const { itemId, sellerId, buyerId } = await seedListing();
     await saveOfferSettings(sellerId, { floorCents: 8000, autoAcceptCents: null, currency: "EUR" });
-    const { offer, autoRejected, floorCents } = await createOffer({ itemId, buyerId, amountCents: 7999 });
+    const { offer, autoRejected } = await createOffer({ itemId, buyerId, amountCents: 7999 });
     expect(autoRejected).toBe(true);
-    expect(floorCents).toBe(8000);
     const row = await offerRow(offer.id);
     expect(row.status).toBe("rejected");
     expect(row.decided_at).not.toBeNull();
@@ -185,7 +194,8 @@ describe("createOffer", () => {
     );
     expect(buyerNote.rows).toHaveLength(1);
     expect(buyerNote.rows[0].payload.reason).toBe("floor");
-    expect(buyerNote.rows[0].payload.floor_cents).toBe(8000);
+    // The seller's exact floor is private — the payload names the reason only.
+    expect(buyerNote.rows[0].payload.floor_cents).toBeUndefined();
     const sellerNote = await client.query(
       "SELECT COUNT(*)::int AS n FROM notifications WHERE recipient_id = $1 AND event_type = 'seller.offer_received'",
       [sellerId],
@@ -212,6 +222,13 @@ describe("createOffer", () => {
     for (const bad of [-100, 1.5]) {
       await expect(createOffer({ itemId, buyerId, amountCents: bad })).rejects.toMatchObject({ code: "bad_amount" });
     }
+  });
+
+  it("rejects amounts above the Postgres INTEGER ceiling as bad_amount, not a raw DB error", async () => {
+    const { itemId, buyerId } = await seedListing();
+    await expect(
+      createOffer({ itemId, buyerId, amountCents: 2_147_483_648 }),
+    ).rejects.toMatchObject({ code: "bad_amount" });
   });
 });
 
@@ -257,4 +274,31 @@ describe("anti-spam limits", () => {
   // (No delete-cycle test: offers have no delete path at all — the offer rows
   // are the cap's ground truth and the quota table only records today's spend,
   // same reasoning as buyer_intent_quota THI-380 R2.)
+
+  it("maps a lost 1-open race (23505 from the partial unique index) to offer_limit_open", async () => {
+    const { itemId, sellerId, buyerId } = await seedListing();
+    // Simulate the racing writer: an uncommitted pending insert that becomes
+    // visible only after createOffer's pre-check has run — the INSERT then
+    // blocks on item_offers_one_pending_per_pair and loses with 23505.
+    const racer = new pg.Client({ connectionString: process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery" });
+    await racer.connect();
+    try {
+      await racer.query("BEGIN");
+      await racer.query(
+        `INSERT INTO item_offers (item_id, seller_id, buyer_id, created_by, amount_cents, currency, status, expires_at)
+         VALUES ($1, $2, $3, 'buyer', 5000, 'EUR', 'pending', now() + interval '72 hours')`,
+        [itemId, sellerId, buyerId],
+      );
+      const timer = setTimeout(() => {
+        racer.query("COMMIT").catch(() => undefined).finally(() => racer.end().catch(() => undefined));
+      }, 200);
+      timer.unref?.();
+      await expect(
+        createOffer({ itemId, buyerId, amountCents: 6000 }),
+      ).rejects.toMatchObject({ code: "offer_limit_open" });
+    } finally {
+      // createOffer rolled back; the racer either committed or ended above.
+      await client.query("SELECT 1"); // sanity: pool still usable
+    }
+  });
 });

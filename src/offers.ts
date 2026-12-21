@@ -25,6 +25,9 @@ export const OFFER_PAYMENT_WINDOW_HOURS = 24; // documented; the window itself r
 export const MIN_OFFER_RATIO = 0.5;           // buyer moves ≥ 50% of the current listed price
 export const MAX_OFFERS_PER_LISTING = 5;      // per (item, buyer) chain, counters included
 export const MAX_OFFERS_PER_BUYER_PER_DAY = 10; // platform-wide, counters included
+/** Postgres INTEGER ceiling — item_offers.amount_cents and the sellers rule
+ *  columns are INTEGER, so anything above this would surface as a raw 22003. */
+export const MAX_MONEY_CENTS = 2_147_483_647;
 
 export const OFFER_STATUSES = [
   "pending", "accepted", "rejected", "countered", "cancelled", "expired", "expired_unpaid",
@@ -81,7 +84,7 @@ export async function saveOfferSettings(
     throw new OfferError("bad_settings", "offer_rules_currency must be a 3-letter currency code.");
   }
   for (const [name, v] of [["floor", floorCents], ["auto-accept", autoAcceptCents]] as const) {
-    if (v !== null && (!Number.isInteger(v) || v < 0)) {
+    if (v !== null && (!Number.isInteger(v) || v < 0 || v > MAX_MONEY_CENTS)) {
       throw new OfferError("bad_settings", `${name} price must be a non-negative integer amount of cents.`);
     }
   }
@@ -164,10 +167,10 @@ export interface CreateOfferInput {
 
 export interface CreateOfferResult {
   offer: OfferRow;
-  /** True when the seller's floor rule rejected the offer on arrival. */
+  /** True when the seller's floor rule rejected the offer on arrival. The
+   *  buyer learns why via the notification (reason: "floor") — the floor
+   *  amount itself is never disclosed to the counterpart side. */
   autoRejected: boolean;
-  /** Present when the seller's floor rule named the threshold. */
-  floorCents?: number;
 }
 
 /** Buyer makes an offer on a native listing (MCP tool lands in a later PR).
@@ -175,7 +178,7 @@ export interface CreateOfferResult {
  *  auto-rejects instantly; anti-spam limits (1 open / 5 per listing / 10 per
  *  day, counters included) bound the chain. The 72h clock starts here. */
 export async function createOffer(input: CreateOfferInput): Promise<CreateOfferResult> {
-  if (!Number.isInteger(input.amountCents) || input.amountCents < 0) {
+  if (!Number.isInteger(input.amountCents) || input.amountCents < 0 || input.amountCents > MAX_MONEY_CENTS) {
     throw new OfferError("bad_amount", "Offer amount must be a non-negative integer amount of cents.");
   }
   // Transaction first, notifications after: the tx client is released before
@@ -267,11 +270,12 @@ export async function createOffer(input: CreateOfferInput): Promise<CreateOfferR
       const rejected = await insertOffer(db, input, item_row, "rejected");
       await db.query("COMMIT");
       outcome = {
-        offer: rejected, autoRejected: true, floorCents: cfg.offer_floor_cents!,
+        offer: rejected, autoRejected: true,
         itemTitle: item_row.title,
         notify: {
           recipientId: input.buyerId, role: "buyer", eventType: "buyer.offer_rejected",
-          extra: { reason: "floor", floor_cents: cfg.offer_floor_cents },
+          // reason only: the seller's exact floor stays private.
+          extra: { reason: "floor" },
         },
       };
     } else {
@@ -284,6 +288,12 @@ export async function createOffer(input: CreateOfferInput): Promise<CreateOfferR
     }
   } catch (err) {
     await db.query("ROLLBACK").catch(() => undefined);
+    // Two concurrent creations racing past the open-offer pre-check are
+    // arbitrated by item_offers_one_pending_per_pair: translate its 23505
+    // into the same friendly error the pre-check produces.
+    if ((err as { code?: string } | null)?.code === "23505") {
+      throw new OfferError("offer_limit_open", "You already have an open offer on this listing.");
+    }
     throw err;
   } finally {
     db.release();

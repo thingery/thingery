@@ -39,6 +39,27 @@ function ebayItemId(v: unknown): string | null {
   return /^\d{5,}$/.test(s) ? s : null;
 }
 
+const ITEM_BY_LEGACY_ID = "item/get_item_by_legacy_id";
+const ITEMS_BY_GROUP = "item/get_items_by_item_group";
+
+function isItemGone(err: unknown): boolean {
+  return (
+    err instanceof AdapterHttpError &&
+    (err.endpoint === ITEM_BY_LEGACY_ID || err.endpoint === ITEMS_BY_GROUP) &&
+    (err.status === 404 || err.status === 410)
+  );
+}
+
+/** True when any item (variation) is not stated OUT_OF_STOCK. An item with
+ *  no availability data counts as in stock: never guess "sold". */
+function inStock(items: Record<string, unknown>[]): boolean {
+  return items.some((item) => {
+    const availabilities = Array.isArray(item.estimatedAvailabilities) ? item.estimatedAvailabilities : [];
+    const statuses = availabilities.map((a) => str(asObject(a)?.estimatedAvailabilityStatus));
+    return statuses.length === 0 || statuses.some((s) => s !== "OUT_OF_STOCK");
+  });
+}
+
 export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   const reg = getExternalSource("ebay");
   if (reg === null) throw new Error("ebay missing from source registry (fail-closed)");
@@ -160,15 +181,31 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
       const total = typeof data.total === "number" ? data.total : null;
       return { listings, dropped: drops, hasMore: total !== null ? p * PER_PAGE < total : rows.length === PER_PAGE };
     },
+    // Revalidation probe. external_id is the bare legacy number (ebayItemId),
+    // which `/item/{id}` never accepts (it wants "v1|N|V"): probing that path
+    // answered 404 for every live listing and the runner removed 500 live rows
+    // per run. Verified live 2026-12-21: get_item_by_legacy_id resolves plain
+    // listings, answers 400 for multi-variation ones (whose "v1|N|0" form is
+    // ALSO 404), and get_items_by_item_group resolves those with per-variation
+    // availability. A listing counts as gone only on 404/410 from an ITEM
+    // endpoint (never the token endpoint) or when every variation is
+    // OUT_OF_STOCK.
     async fetchOne(externalId: string) {
-      const path = `/buy/browse/v1/item/${encodeURIComponent(externalId)}`;
+      const legacyId = encodeURIComponent(externalId);
       try {
-        await get(path, "item/{id}");
-        return { status: "active" as const };
+        const item = await get(`/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id=${legacyId}`, ITEM_BY_LEGACY_ID);
+        return { status: inStock([item]) ? ("active" as const) : ("removed" as const) };
       } catch (err) {
-        if (err instanceof AdapterHttpError && (err.status === 404 || err.status === 410)) {
-          return { status: "removed" as const };
-        }
+        if (isItemGone(err)) return { status: "removed" as const };
+        if (!(err instanceof AdapterHttpError && err.endpoint === ITEM_BY_LEGACY_ID && err.status === 400)) throw err;
+      }
+      try {
+        const group = await get(`/buy/browse/v1/item/get_items_by_item_group?item_group_id=${legacyId}`, ITEMS_BY_GROUP);
+        const variations = Array.isArray(group.items) ? group.items.map(asObject).filter((v) => v !== null) : [];
+        if (variations.length === 0) throw new AdapterHttpError("ebay", ITEMS_BY_GROUP, 200, "bad_shape");
+        return { status: inStock(variations) ? ("active" as const) : ("removed" as const) };
+      } catch (err) {
+        if (isItemGone(err)) return { status: "removed" as const };
         throw err;
       }
     },

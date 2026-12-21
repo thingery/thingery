@@ -228,11 +228,11 @@ function runHttp(): void {
 
   // Uploaded item images (files under UPLOADS_DIR, served at /img/...)
   // THI-4896: resized srcset variants ({stored}.w{W}.{webp|avif|jpg}, spec
-  // docs/specs/responsive-item-photos.md — Security + CEO sign-off on record
-  // before merge). Registered BEFORE the static mount: non-variant names fall
-  // through and are served byte-identically to before. Direct registration (not
-  // asyncHandler) because the handler needs next() for the fallthrough; the
-  // .catch(next) keeps the same rejection-to-error-middleware contract.
+  // docs/specs/responsive-item-photos.md). Registered BEFORE the static mount:
+  // non-variant names fall through and are served byte-identically to before.
+  // Direct registration (not asyncHandler) because the handler needs next() for
+  // the fallthrough; the .catch(next) keeps the same rejection-to-error-middleware
+  // contract.
   app.get("/img/items/:name", (req, res, next) => {
     imageVariantHandler(req, res, next).catch(next);
   });

@@ -1,7 +1,8 @@
-# Spec THI-4896 — Responsive item photos: resized variants + srcset/sizes
+# Spec — Responsive item photos: resized variants + srcset/sizes
 
-Status: draft for Security review + CEO sign-off (governance gate: public route widening).
-Parent: THI-4894 (SEO follow-ups from the thingery.dev audit, 2026-12-21).
+Additive feature: the public server serves resized image variants of stored item
+photos, and the website's `ItemPhoto` component consumes them via
+`srcset`/`sizes`.
 
 ## 1. Problem
 
@@ -17,7 +18,7 @@ on an item page. Two deliverables:
 ## 2. Context and constraints
 
 - Stored files live at `UPLOADS_DIR/items/{itemId}-{ts36}.{ext}` (itemId is a UUID),
-  written only by the THI-156 re-encode pipeline: already auto-oriented, ≤ 2000×2000,
+  written only by the upload re-encode pipeline: already auto-oriented, ≤ 2000×2000,
   ≤ 5 MB, metadata-stripped, magic-byte validated. Stored names are immutable
   (timestamped; deletes unlink the file), so a URL is a stable content identity.
 - `sharp` is already a dependency; `src/images.ts` sets the process-wide libvips
@@ -60,7 +61,8 @@ can never contain a second `.w\d+.{ext}` tail).
 2. Cache hit: `UPLOADS_DIR/items/.variants/{base}.w{W}.{fmt}` exists →
    `res.sendFile` with `Cache-Control: public, max-age=2592000, immutable` and the
    format's Content-Type. Cache hits are unthrottled (cost = sendFile).
-3. Cache miss: per-IP token bucket (`RateLimiter(60, 60s)`, THI-3888 posture) →
+3. Cache miss: per-IP token bucket (`RateLimiter(60, 60s)`, same posture as the
+   other per-IP limits) →
    429 fixed string when exhausted. Then acquire a `FastFailSemaphore(2)` (same
    pattern/cap as the upload re-encode; saturated → 503 fixed string, no queue).
 4. Generate: read the stored file (ENOENT → 404 fixed string), then
@@ -112,9 +114,9 @@ immutable stored files; no DB columns, no migration.
 - None to the MCP surface (`get_item` etc. keep returning stored URLs; agents that
   want variants can construct them by the documented grammar — docs follow-up).
 - One widened public GET surface: `/img/items/:name` now accepts variant names per
-  §3.1. This is the protected-route widening that triggers the governance gate.
+  §3.1; the security posture for that surface is §6.
 
-## 6. Abuse limits and security posture (for Security review)
+## 6. Abuse limits and security posture
 
 - Input is always a server-written, already-sanitized stored image; the request only
   picks width (allowlist, 5 values) and format (3 values) — no client-controlled

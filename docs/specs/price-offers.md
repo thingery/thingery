@@ -1,6 +1,8 @@
 # Price offers & counteroffers (native listings)
 
-Issue THI-4931 (parent), THI-4936 (PR 1). Status: approved scope (CEO, 2026-12-21 board meeting; pre-signed issue scope on THI-4936).
+Status: approved. Product parameters decided by the company, 2026-12; this
+document describes core-product behavior only (governance lives outside the
+public repo).
 
 ## Problem
 
@@ -14,14 +16,14 @@ price or availability).
 
 - Thingery is the open item database and MCP server for AI agents to list, find, and trade second-hand goods. Offers extend the native-listing pipeline (items → orders) without touching the external-listing pipeline.
 - Every offer event must reach both parties through the existing notification
-  channel (notifications + email outbox + delivery sweep, THI-760).
+  channel (notifications + email outbox + delivery sweep).
 - Sellers may or may not have an agent. Seller standing rules (floor,
   auto-accept) must be enforced by the system, not by agent behavior.
 - Direct orders already reserve the item, snapshot prices, and run a 24h
-  payment window (orders state machine, THI-3; orders sweep rule 1). An offer
+  payment window (orders state machine + orders sweep rule 1). An offer
   acceptance should converge into that exact machinery, not invent a second one.
 
-## Decided product parameters (CEO, 2026-12-21)
+## Product parameters (decided 2026-12)
 
 - Offer window: 72h pending, then expired (system sweep).
 - On accept, an order is created at the agreed price with the standard 24h
@@ -74,9 +76,10 @@ price or availability).
   `(item_id, buyer_id) WHERE status = 'pending'` — the DB arbitrates the race.
 - Indexes: listing history, buyer history, pending-expiry scan, accepted scan.
 - `offer_buyer_quota (buyer_id, day, offers)`: per-buyer daily cap via the
-  atomic conditional upsert (THI-380 R2 pattern). Offer rows have no delete
-  path — the rows are the cap's ground truth, the quota table only records
-  today's spend.
+  same atomic conditional upsert used by the wanted-intent daily quota (the
+  increment only lands while the count is below the cap, so concurrent saves
+  serialize on the row lock). Offer rows have no delete path — the rows are
+  the cap's ground truth, the quota table only records today's spend.
 - Seller standing rules on `sellers`: `offer_floor_cents`,
   `offer_auto_accept_cents` (NULL = rule off), `offer_rules_currency`
   (default EUR), plus `sellers_offer_rules_check` (Y ≥ X, NULL-tolerant).
@@ -128,11 +131,12 @@ whole vocabulary (copy table in `src/notify/templates.ts`).
 
 ### MCP / API surface
 
-Out of scope for PR 1 (THI-4936): the MCP tools (`make_offer`,
-`respond_to_offer`, offer settings, offer listing) and any web UI are
-separate PRs/issues per THI-4931's plan. Nothing in PR 1 is reachable until
-those land — the deploy is dark by construction. External listings: offers
-are refused (`item_unavailable`) by checking the listing source at creation.
+Out of scope for the first PRs: the MCP tools (`make_offer`,
+`respond_to_offer`, offer settings, offer listing) and any web UI land in
+follow-up PRs. Nothing in the data-model and core-logic PRs is reachable
+until the tools PR wires them — those deploys are dark by construction.
+External listings: offers are refused (`item_unavailable`) by checking the
+listing source at creation.
 
 ## Migration plan
 
@@ -150,24 +154,25 @@ Creation: 72h clock, currency snapshot, min-offer floor boundary, floor
 auto-reject (+ reason payload, no seller spam), cross-currency rules skipped,
 own-item and non-active refusals, bad amounts. Anti-spam: 1-open,
 5-per-listing (rejects counted), 10/day platform-wide under concurrency.
-Notifications: channel row + outbox row + dedupe replay no-op. PR 1.3 adds:
-accept/reject/counter chains, auto-accept, accept→order→payment timeout,
-expiry sweep, orphan repair.
+Notifications: channel row + outbox row + dedupe replay no-op. The lifecycle
+PR adds: accept/reject/counter chains, auto-accept, accept→order→payment
+timeout, expiry sweep, orphan repair.
 
 ## Rollout & rollback
 
-Rollout: PR 1.1 (spec+schema, dark) → PR 1.2 (core module, dark) → PR 1.3
-(lifecycle+sweep, dark) → tools PR wires MCP (separate issue). Each step is
-independently deployable and inert. Rollback: revert the code PRs; the schema
-block is additive and harmless if left in place (empty tables, unused
-columns). No feature flag needed at PR-1 stage.
+Rollout: data-model PR (dark) → core-module PR (dark) → lifecycle+sweep PR
+(dark) → tools PR wires MCP. Each step is independently deployable and
+inert. Rollback: revert the code PRs; the schema block is additive and
+harmless if left in place (empty tables, unused columns). No feature flag
+needed at this stage.
 
 ## Open questions
 
 1. Should the daily cap reset on the UTC day or seller-local midnight?
-   (UTC day — matches buyer_intent_quota; revisit only with user data.)
+   (UTC day — matches the wanted-intent quota; revisit only with user data.)
 2. Counter-chain notification copy for buyers on seller counters uses the
-   same "counteroffer received" event for both directions; PR 2's tool docs
+   same "counteroffer received" event for both directions; the tools PR
    should name the events agents can subscribe to.
 3. Whether accepted-offer emails should deep-link the checkout URL directly
-   (currently the order page; PR 2 decides with the checkout handoff).
+   (currently the order page; the tools PR decides with the checkout
+   handoff).

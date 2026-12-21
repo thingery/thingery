@@ -5,7 +5,11 @@ import { CONDITIONS, CREATE_ITEM_STATUSES, SHIPPING_TIERS, STATUSES } from "./db
 import { pool } from "./db.js";
 import { resolveShippingQuote, getSellerDefaultOrigin, listingParcel } from "./shipping-quotes.js";
 import { resolveCategory } from "./categories.js";
-import { searchExternalForChat } from "./external/chat-read.js";
+import {
+  searchExternalForChat,
+  CHAT_EXTERNAL_LIMIT,
+  EXTERNAL_FOUND_VIA,
+} from "./external/chat-read.js";
 import { aliasResolutionNote, describeCategoryNote } from "./categories.js";
 import { buyerShippingCents, categoryChildren, getCategory, getItem, getPublicItem, createItem, listCategories, ItemTransitionError, ListingLimitError, listingQuota, type ListingQuota, MAX_SHIPPING_PRICE_CENTS, missingShippingDetails, myItems, searchItems, SEARCH_MAX_OFFSET, ShippingPriceError, undeclaredKeyUsage, updateItem, visibleInFeeds } from "./items.js";
 import { AttributeValidationError, attributeShapeErrors, attributeIssues, type AttributeIssue } from "./attributes.js";
@@ -1359,13 +1363,17 @@ export function registerTools(
         "To accept several conditions, pass conditions (e.g. [\"new\", \"like_new\"]); condition and conditions combine as one list. " +
         // THI-4797 (bounded external read, THI-4763 §D5 + THI-4776 F2/F3/F5):
         // document the optional `external` array and its honesty rules. The cap
-        // is CHAT_EXTERNAL_LIMIT (3) — server-side in external/chat-read.ts;
-        // the projection is bounded (id/source/title/price/currency/observed_at,
-        // never source URLs or third-party description text).
-        "An unfiltered q/category search may also carry a small `external` array — up to 3 recent listings our crawlers " +
-        "observed on other marketplaces (e.g. eBay), each a bounded projection (id, source, title, price in the listing's own " +
-        "currency, last-seen date) with no source URLs; those offers are bought on the source site and carry no condition grade, " +
-        "so searches filtered by condition, price, attributes, or shipping_tier return first-party results only. " +
+        // is CHAT_EXTERNAL_LIMIT (8 proposed; FINAL bound set by Security in
+        // THI-4877) — server-side in external/chat-read.ts, interpolated here
+        // from the constant so this text follows any bound change; the
+        // projection is bounded (id/source/title/price/currency/observed_at +
+        // go_url/found_via, never source URLs or third-party description text).
+        "An unfiltered q/category search may also carry a small `external` array — up to " +
+        `${CHAT_EXTERNAL_LIMIT} recent listings our crawlers observed on other marketplaces (e.g. eBay, Reverb), each a bounded ` +
+        "projection (id, source, title, price in the listing's own currency, last-seen date) plus provenance: found_via is always " +
+        `"${EXTERNAL_FOUND_VIA}" and go_url is the Thingery /go/{id} click-out to the offer — the offer lives on the source site, ` +
+        "Thingery re-validates the link at click time, and the source URL itself is never included; those offers carry no condition " +
+        "grade, so searches filtered by condition, price, attributes, or shipping_tier return first-party results only. " +
         CONTENT_PROVENANCE_NOTE,
       inputSchema: {
         q: z.string().max(400).optional().describe("Free-text query, e.g. 'running shoes size 43'"),
@@ -1435,7 +1443,8 @@ export function registerTools(
         let external: Awaited<ReturnType<typeof searchExternalForChat>> | undefined;
         if ((args.q != null || category != null) && !externalFiltered) {
           try {
-            // Cap (CHAT_EXTERNAL_LIMIT = 3) and fixed minimal projection live
+            // Cap (CHAT_EXTERNAL_LIMIT, THI-4876: 8 proposed — final bound is
+            // Security's, THI-4877) and fixed minimal projection live
             // inside external/chat-read.ts — reused verbatim, never widened.
             external = await searchExternalForChat({ q: args.q, category });
           } catch {

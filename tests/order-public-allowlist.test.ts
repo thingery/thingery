@@ -38,8 +38,9 @@ const orderRow = {
   price_cents: 12500,
   shipping_price_cents: 500,
   // D3 stored fee (docs/specs/buyer-protection-fee.md): quote-mode mint base
-  // 12500 + 733 → round_to_cent(2% × 13233) + €0.40 = 265 + 40 = 305.
-  buyer_protection_fee_cents: 305,
+  // 12500 item price → round_to_cent(5% × 12500) + €0.70 = 625 + 70 = 695
+  // (shipping/label excluded from the fee base since THI-4920).
+  buyer_protection_fee_cents: 695,
   currency: "EUR",
   fulfillment: "shipping",
   shipping_address: { name: "Buyer", line1: "Via Test 1", city: "Milan", postal_code: "20121", country: "IT" },
@@ -149,8 +150,8 @@ describe("order tools expose an explicit allowlist of fields", () => {
       payment_mode: "stripe",
       price_cents: 12500,
       shipping_price_cents: 500,
-      buyer_protection_fee_cents: 305,
-      total_price_cents: 14038, // price 12500 + flat 500 + label 733 + stored fee 305 (fixture carries all to prove the math)
+      buyer_protection_fee_cents: 695,
+      total_price_cents: 14428, // price 12500 + flat 500 + label 733 + stored fee 695 (fixture carries all to prove the math)
       currency: "EUR",
       fulfillment: "shipping",
       carrier: "DHL",

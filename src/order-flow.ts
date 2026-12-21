@@ -588,9 +588,10 @@ export async function createOrder(
       // D3 buyer-protection fee (spec docs/specs/buyer-protection-fee.md): computed ONCE here via the
       // single-source constants module, persisted on the row in the same
       // statement that records the checkout session, and rendered by the
-      // session as ONE extra line inside THIS charge. Quote mode: the base is
-      // item + label line (the buyer's item+shipping spend — shipping_price_
-      // cents is stored 0 there). Off_platform never reaches this branch and
+      // session as ONE extra line inside THIS charge. The base is the item
+      // price alone — shipping (flat or quote-mode label line) is excluded
+      // from the fee (owner decision 2026-12-21 THI-4918). Off_platform never
+      // reaches this branch and
       // keeps the column default 0. R1: the payout base below is untouched —
       // the fee never reaches seller net.
       const buyerProtectionFeeCents = buyerProtectionFee(buyerProtectionBase(order));

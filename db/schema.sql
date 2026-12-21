@@ -645,8 +645,8 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address_shared_at TIMESTAMP
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS label_purchase JSONB;
 -- {shipment_id, rate_id, carrier, service, cost_cents, currency, bought_at}
 -- D3 buyer-protection fee (spec docs/specs/buyer-protection-fee.md): the single extra line charged to
--- buyers on card-native Stripe orders — round_to_cent(2% × (item + shipping))
--- + €0.40, computed ONCE in src/fees.ts (the only place the constants live)
+-- buyers on card-native Stripe orders — round_to_cent(5% × item price)
+-- + €0.70 (VAT included, shipping excluded), computed ONCE in src/fees.ts (the only place the constants live)
 -- and stored at order creation. 0 = no fee line: off_platform orders, and
 -- every order minted before the fee shipped (their real charges carry no fee
 -- line, so webhook amount checks and refunds stay exact). Downstream code

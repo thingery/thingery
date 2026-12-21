@@ -105,9 +105,9 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
   });
 
-  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 26×385 → 10k)", () => {
+  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 49×205 → 10k)", () => {
     for (const [key, queries, cap] of [
-      ["reverb", 4, 1250], ["ebay", 26, 385], ["discogs", 4, 1250],
+      ["reverb", 4, 1250], ["ebay", 49, 205], ["discogs", 4, 1250],
       ["allegro", 2, 1000], ["marktplaats", 2, 1000],
     ] as const) {
       const s = getExternalSource(key)!;
@@ -124,22 +124,22 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     const ebay = getExternalSource("ebay")!;
     const queries = ebay.backfill.queries;
 
-    // Marketplace mix: 8 US + 4 each DE/IT/FR/ES + 2 PT-via-EBAY_ES.
+    // Marketplace mix: 13 US + 8 each DE/IT/FR/ES + 4 PT-via-EBAY_ES.
     const counts: Record<string, number> = {};
     for (const q of queries) counts[q.marketplace!] = (counts[q.marketplace!] ?? 0) + 1;
-    expect(counts).toEqual({ EBAY_US: 8, EBAY_DE: 4, EBAY_IT: 4, EBAY_FR: 4, EBAY_ES: 6 });
+    expect(counts).toEqual({ EBAY_US: 13, EBAY_DE: 8, EBAY_IT: 8, EBAY_FR: 8, EBAY_ES: 12 });
     expect(queries.every((q) => q.marketplace !== undefined)).toBe(true);
 
     // PT has no own eBay marketplace (live-verified 2026-12-21: EBAY_PT is
     // rejected with the supported list). Its coverage rides EBAY_ES with a
     // single-country location filter (braces form is silently ignored).
     const pt = queries.filter((q) => q.filter !== undefined);
-    expect(pt.length).toBe(2);
+    expect(pt.length).toBe(4);
     for (const q of pt) {
       expect(q.marketplace).toBe("EBAY_ES");
       expect(q.filter).toMatch(/^itemLocationCountry:[A-Z]{2}$/);
     }
-    expect(queries.filter((q) => q.marketplace === "EBAY_ES").length).toBe(4 + pt.length);
+    expect(queries.filter((q) => q.marketplace === "EBAY_ES").length).toBe(8 + pt.length);
 
     // End-to-end mapping guarantee: every query's category id has a
     // category_map entry — otherwise the quality gate would silently drop
@@ -149,8 +149,10 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
     // New product families map into the existing registry slugs (nearest
     // category, no schema extension): consoles → games, watches →
-    // accessories, drones → cameras, EU phones (9355) → phones.
-    expect(ebay.category_map).toMatchObject({ "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones" });
+    // accessories, drones → cameras, EU phones (9355) → phones, THI-4858
+    // follow-up: Apple laptops (111422) / Apple desktops (111418) / PC
+    // desktops incl. mini PCs (179) / servers (11211) → computers.
+    expect(ebay.category_map).toMatchObject({ "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones", "111422": "computers", "111418": "computers", "179": "computers", "11211": "computers" });
   });
 
   it("auth modes + env NAMES match the spec (values can never enter the file)", () => {

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { adapterSourceKeys } from "../src/external/adapters/index.js";
 import {
   externalSourceKeys,
   getExternalSource,
@@ -34,12 +35,17 @@ afterEach(() => {
 describe("external registry — shape + provenance gate (spec §7.7)", () => {
   it("loader resolves registry.json beside the module and validates it", () => {
     const loaded = loadExternalRegistry();
-    expect(loaded.map((s) => s.key)).toEqual(["allegro", "discogs", "ebay", "marktplaats", "reverb"]);
+    expect(loaded.map((s) => s.key)).toEqual(["allegro", "ebay", "marktplaats", "reverb"]);
     expect(loaded).toEqual(parseExternalRegistry(base()));
   });
 
-  it("loads exactly the 5 GREEN sources", () => {
-    expect(externalSourceKeys()).toEqual(["allegro", "discogs", "ebay", "marktplaats", "reverb"]);
+  it("loads exactly the 4 GREEN sources (discogs retired — ADR 0015, THI-4885)", () => {
+    expect(externalSourceKeys()).toEqual(["allegro", "ebay", "marktplaats", "reverb"]);
+    // THI-4885 retirement pin: the broken/ToS-non-compliant source must stay
+    // out of BOTH the registry and the adapter factory.
+    expect(adapterSourceKeys()).toEqual(["allegro", "ebay", "marktplaats", "reverb"]);
+    expect(getExternalSource("discogs")).toBeNull();
+    expect(adapterSourceKeys()).not.toContain("discogs");
   });
 
   it("RED sources are structurally un-ingestable: absent, and getExternalSource refuses unknown keys", () => {
@@ -90,7 +96,6 @@ describe("external registry — §6 cadence/retention table pinned", () => {
   const EXPECTED: Record<string, [number, number, number, number, number]> = {
     reverb: [24, 48, 168, 30, 5000],
     ebay: [6, 24, 48, 7, 10000], // THI-4858: 10k headroom (was 5000)
-    discogs: [24, 72, 168, 30, 5000],
     allegro: [24, 72, 168, 30, 2000],
     marktplaats: [12, 48, 168, 30, 2000],
   };
@@ -107,7 +112,7 @@ describe("external registry — §6 cadence/retention table pinned", () => {
 
   it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 26×385 → 10k)", () => {
     for (const [key, queries, cap] of [
-      ["reverb", 4, 1250], ["ebay", 26, 385], ["discogs", 4, 1250],
+      ["reverb", 4, 1250], ["ebay", 26, 385],
       ["allegro", 2, 1000], ["marktplaats", 2, 1000],
     ] as const) {
       const s = getExternalSource(key)!;
@@ -161,9 +166,6 @@ describe("external registry — §6 cadence/retention table pinned", () => {
       mode: "client_credentials", optional: false,
       env_names: { client_id: "EBAY_CLIENT_ID", client_secret: "EBAY_CLIENT_SECRET" },
     });
-    expect(getExternalSource("discogs")!.auth).toEqual({
-      mode: "bearer_token", optional: false, env_names: { token: "DISCOGS_TOKEN" },
-    });
     expect(getExternalSource("allegro")!.auth.mode).toBe("client_credentials");
     expect(getExternalSource("marktplaats")!.auth).toEqual({
       mode: "none", optional: true,
@@ -180,8 +182,6 @@ describe("external registry — §7 filtering data", () => {
   it("condition maps cover the research §2.2 rows; default 'good' only for absent conditions", () => {
     const reverb = getExternalSource("reverb")!;
     expect(reverb.condition_map).toMatchObject({ "brand-new": "new", mint: "like_new", "very-good": "good", fair: "fair", poor: "poor", "non-functioning": "poor" });
-    const discogs = getExternalSource("discogs")!;
-    expect(discogs.condition_map).toMatchObject({ "near mint": "like_new", "very good": "good", "good plus": "fair", poor: "poor" });
     const ebay = getExternalSource("ebay")!;
     expect(ebay.condition_map).toMatchObject({ "1000": "new", "2000": "like_new", "6000": "fair", "7000": "poor" });
     for (const key of externalSourceKeys()) {
@@ -224,7 +224,7 @@ describe("external registry — T5 fail-closed loader", () => {
     expect(() => parseExternalRegistry(raw)).toThrow(/auth.*Unrecognized key: .session./);
 
     const raw2 = base();
-    const backfill = (raw2.discogs as Record<string, unknown>).backfill as Record<string, unknown>;
+    const backfill = (raw2.reverb as Record<string, unknown>).backfill as Record<string, unknown>;
     (backfill as Record<string, unknown>).cap_per_page = 10;
     expect(() => parseExternalRegistry(raw2)).toThrow(/backfill.*cap_per_page/);
   });
@@ -253,12 +253,12 @@ describe("external registry — T5 fail-closed loader", () => {
     expect(() => parseExternalRegistry(raw2)).toThrow(/api_base/);
 
     const raw3 = base();
-    (raw3.discogs as Record<string, unknown>).redirect_domains = ["*.discogs.com"];
+    (raw3.allegro as Record<string, unknown>).redirect_domains = ["*.allegro.pl"];
     expect(() => parseExternalRegistry(raw3)).toThrow(/redirect_domains|redirect host/);
 
     const raw4 = base();
-    ((raw4.discogs as Record<string, unknown>).auth as Record<string, unknown>).env_names = { token: "super-secret-pat-value" };
-    expect(() => parseExternalRegistry(raw4)).toThrow(/ALL_CAPS_SNAKE/);
+    ((raw4.allegro as Record<string, unknown>).auth as Record<string, unknown>).env_names = { client_id: "super-secret-id-value", client_secret: "super-secret-secret-value" };
+    expect(() => parseExternalRegistry(raw4)).toThrow(/ALL_CAPS_SNAKE|must match pattern/);
 
     const raw5 = base();
     (raw5.reverb as Record<string, unknown>).revalidate_hours = 0;

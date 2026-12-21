@@ -16,8 +16,10 @@ For the decision record see [ADR 0014](adr/0014-external-feed-ingestion.md).
 - **API-only.** Ingestion uses each source's official API with anonymous or
   self-serve credentials. Nothing is scraped; pages are never fetched outside
   the source's API.
-- **GREEN sources only.** Launch sources: Reverb, eBay, Discogs, Allegro,
-  Marktplaats. Sources are classified GREEN (open/legal API feeds), YELLOW
+- **GREEN sources only.** Launch sources: Reverb, eBay, Allegro,
+  Marktplaats (Discogs retired 2026-12-21 — ADR 0015: no documented offer-search
+  endpoint, and the API Terms of Use prohibit third-party redistribution and
+  >6h-stale display of marketplace data). Sources are classified GREEN (open/legal API feeds), YELLOW
   (partner/affiliate routes — not ingested in Phase 1), RED (never ingested:
   Grailed, Vinted, Kleinanzeigen, Craigslist, FB Marketplace).
 - **Quality gates.** A listing is stored only with a non-empty title, a parseable

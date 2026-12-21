@@ -113,9 +113,16 @@ Guarantees:
   checkout; there is no order path for an external listing.
 - Surfaces rendering external listings show per-source attribution and a
   "verify at source" disclaimer (a day-1 requirement, not polish).
-- The MCP tool surface is unchanged: agents see first-party inventory exactly as
-  before. Any future MCP exposure of external listings is a separate, reviewed
-  change.
+- MCP exposure is a bounded read. An unfiltered `search_items` call (a `q` or
+  `category` search only) may carry an `external` array of at most 3 recent
+  `active`/`stale` listings (`src/external/chat-read.ts`). Each row is a fixed
+  projection: id, source, title truncated to 120 characters, price in the
+  listing's own currency, last-seen date, and location/condition when present.
+  It carries no `source_url`, external id, description, or images, and the
+  agent cannot buy through it: those offers are bought on the source site.
+  Searches filtered by condition, price, attributes, or shipping tier return
+  first-party results only, and a failed external read degrades to first-party
+  results with no `external` key. No other MCP tool reads external listings.
 
 ## Running it
 

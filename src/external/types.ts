@@ -27,10 +27,17 @@ export type ExternalAuthMode = "none" | "bearer_token" | "client_credentials";
 
 /** One curated backfill query (spec §13.2 — proposed here, tunable by
  *  registry PR without re-review). `category` is the source's own category
- *  identifier where the API filters by it (eBay: numeric category id). */
+ *  identifier where the API filters by it (eBay: numeric category id).
+ *  `marketplace` scopes the query to one source marketplace (eBay Browse:
+ *  the X-EBAY-C-MARKETPLACE-ID header; adapters that have no marketplace
+ *  concept ignore it — THI-4858). `filter` is a whitelisted Browse filter
+ *  (loader-validated: currently ONLY `itemLocationCountry:<ISO-2>`), used
+ *  to reach a country with no own marketplace — Portugal rides EBAY_ES. */
 export interface ExternalBackfillQuery {
   q: string;
   category?: string;
+  marketplace?: string;
+  filter?: string;
 }
 
 /** One validated registry source (loader output — see registry.ts). */

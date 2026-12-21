@@ -80,14 +80,36 @@ const authSchema = z
     { message: "auth mode/env_names/optional combination is invalid" },
   );
 
+/** eBay marketplace IDs (X-EBAY-C-MARKETPLACE-ID). Closed enum on purpose:
+ *  Browse silently FALLS BACK to EBAY_US for an unknown marketplace, so a
+ *  typo'd registry value would quietly pollute US results — the exact
+ *  silent-wrongness the fail-closed loader exists to prevent. This is the
+ *  live-supported set (verified 2026-12-21 THI-4858: an EBAY_PT Browse call
+ *  enumerates the supported list; PT is absent — covered via EBAY_ES plus
+ *  an itemLocationCountry filter instead). */
+const EBAY_MARKETPLACE_IDS = [
+  "EBAY_AT", "EBAY_AU", "EBAY_BE", "EBAY_CA", "EBAY_CH", "EBAY_DE",
+  "EBAY_ES", "EBAY_FR", "EBAY_GB", "EBAY_HK", "EBAY_IE", "EBAY_IT",
+  "EBAY_NL", "EBAY_PL", "EBAY_SG", "EBAY_US",
+] as const;
+
+/** The ONLY Browse filter the registry may carry: a single ISO-3166 alpha-2
+ *  country (NO curly braces — braces are silently ignored by Browse,
+ *  verified live THI-4858). Keep narrow: unknown/misspelled filter fields
+ *  are ignored by eBay rather than rejected, so anything wider than this
+ *  pattern risks the same silent-no-op failure mode. */
+const BROWSE_FILTER_RE = /^itemLocationCountry:[A-Z]{2}$/;
+
 const backfillQuerySchema = z.strictObject({
   q: z.string().trim().min(3).max(200),
   category: z.string().trim().min(1).max(64).optional(),
+  marketplace: z.enum(EBAY_MARKETPLACE_IDS).optional(),
+  filter: z.string().regex(BROWSE_FILTER_RE, "filter must be itemLocationCountry:<ISO-3166 alpha-2> (single country, no braces)").optional(),
 });
 
 const backfillSchema = z
   .strictObject({
-    queries: z.array(backfillQuerySchema).min(1).max(8),
+    queries: z.array(backfillQuerySchema).min(1).max(32),
     cap_per_query: z.number().int().min(1).max(2000),
     max_listings: z.number().int().min(1).max(16000),
   })

@@ -100,6 +100,10 @@ const EBAY_MARKETPLACE_IDS = [
  *  pattern risks the same silent-no-op failure mode. */
 const BROWSE_FILTER_RE = /^itemLocationCountry:[A-Z]{2}$/;
 
+const COUNTRY_RE = /^[A-Z]{2}$/;
+const EBAY_MARKETPLACE_COUNTRY_RE = /^EBAY_([A-Z]{2})$/;
+const LOCATION_FILTER_COUNTRY_RE = /^itemLocationCountry:([A-Z]{2})$/;
+
 const backfillQuerySchema = z.strictObject({
   q: z.string().trim().min(3).max(200),
   category: z.string().trim().min(1).max(64).optional(),
@@ -158,6 +162,15 @@ const sourceSchema = z
     condition_map: z.record(z.string().min(1).max(64), z.enum(CONDITION_SLUGS)),
     condition_default_when_absent: z.enum(CONDITION_SLUGS),
     category_map: z.record(z.string().min(1).max(64), z.enum(CATEGORY_SLUGS)),
+    coverage: z
+      .record(
+        z.string().regex(COUNTRY_RE, "coverage keys must be ISO-3166 alpha-2 countries (uppercase)"),
+        z
+          .array(z.enum(CATEGORY_SLUGS))
+          .min(1)
+          .refine((slugs) => new Set(slugs).size === slugs.length, { message: "coverage categories must be unique" }),
+      )
+      .optional(),
   })
   .refine((v) => v.remove_after_hours > v.stale_after_hours, {
     message: "remove_after_hours must be > stale_after_hours (stale first, then removed — spec §3)",
@@ -246,6 +259,41 @@ export function externalSourceKeys(): string[] {
 /** Test seam: drop the cache so a mutated registry.json is re-read. */
 export function resetExternalRegistryForTests(): void {
   cache = null;
+}
+
+/** The country a backfill query reaches. A location filter wins over the
+ *  marketplace (Portugal rides EBAY_ES filtered to PT); null when the query
+ *  carries neither. */
+export function queryCountry(query: ExternalBackfillQuery): string | null {
+  const filtered = query.filter?.match(LOCATION_FILTER_COUNTRY_RE);
+  if (filtered) return filtered[1]!;
+  const market = query.marketplace?.match(EBAY_MARKETPLACE_COUNTRY_RE);
+  return market ? market[1]! : null;
+}
+
+export interface CoverageGap {
+  country: string;
+  category: string;
+}
+
+/** Declared (country, category) pairs that no backfill query reaches. A
+ *  query reaches a pair when its country matches and its source category
+ *  maps to that Thingery slug. Empty when the source declares no coverage. */
+export function coverageGaps(src: ExternalSource): CoverageGap[] {
+  if (src.coverage === undefined) return [];
+  const reached = new Set<string>();
+  for (const query of src.backfill.queries) {
+    const country = queryCountry(query);
+    const category = query.category === undefined ? undefined : src.category_map[normalizeSourceValue(query.category)];
+    if (country !== null && category !== undefined) reached.add(`${country}:${category}`);
+  }
+  const gaps: CoverageGap[] = [];
+  for (const [country, categories] of Object.entries(src.coverage)) {
+    for (const category of categories) {
+      if (!reached.has(`${country}:${category}`)) gaps.push({ country, category });
+    }
+  }
+  return gaps;
 }
 
 /** Exposed for the schema-drift regression test only. */

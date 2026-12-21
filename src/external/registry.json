@@ -119,6 +119,13 @@
       "7000": "poor"
     },
     "condition_default_when_absent": "good",
+    "coverage": {
+      "DE": ["phones", "computers", "games", "electronics"],
+      "IT": ["phones", "computers", "games", "electronics"],
+      "FR": ["phones", "computers", "games", "electronics"],
+      "ES": ["phones", "computers", "games", "electronics"],
+      "PT": ["phones", "games"]
+    },
     "category_map": {
       "20349": "phones",
       "177": "computers",

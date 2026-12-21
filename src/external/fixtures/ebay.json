@@ -12,7 +12,7 @@
         "price": { "value": "429.99", "currency": "EUR" },
         "conditionId": "3000",
         "condition": "Used",
-        "itemWebUrl": "https://www.ebay.com/itm/123456789012",
+        "itemWebUrl": "https://www.ebay.de/itm/123456789012",
         "image": { "imageUrl": "https://i.ebayimg.com/images/g/test/s-l500.jpg" },
         "itemLocation": { "city": "Rotterdam", "countryCode": "NL" },
         "brand": "Apple",
@@ -44,7 +44,7 @@
         "title": "Mystery gadget with unmapped condition id",
         "price": { "value": "59.00", "currency": "EUR" },
         "conditionId": "9999",
-        "itemWebUrl": "https://www.ebay.com/itm/333444555666",
+        "itemWebUrl": "https://www.ebay.de/itm/333444555666",
         "itemLocation": { "city": "Berlin", "countryCode": "DE" }
       },
       {
@@ -52,7 +52,7 @@
         "title": "Unparsable item id must count malformed",
         "price": { "value": "19.00", "currency": "EUR" },
         "conditionId": "3000",
-        "itemWebUrl": "https://www.ebay.com/itm/0",
+        "itemWebUrl": "https://www.ebay.de/itm/0",
         "itemLocation": { "city": "Berlin", "countryCode": "DE" }
       },
       {
@@ -60,7 +60,7 @@
         "title": "http-only deep link must fail the quality gate",
         "price": { "value": "39.00", "currency": "EUR" },
         "conditionId": "3000",
-        "itemWebUrl": "http://www.ebay.com/itm/444555666777",
+        "itemWebUrl": "http://www.ebay.de/itm/444555666777",
         "itemLocation": { "city": "Berlin", "countryCode": "DE" }
       }
     ]
@@ -77,7 +77,7 @@
           "price": { "value": "349.00", "currency": "USD" },
           "conditionId": "3000",
           "condition": "Used",
-          "itemWebUrl": "https://www.ebay.com/itm/190000000001",
+          "itemWebUrl": "https://www.ebay.de/itm/190000000001",
           "image": { "imageUrl": "https://i.ebayimg.com/images/g/ps5/s-l500.jpg" },
           "itemLocation": { "postalCode": "902**", "country": "US" },
           "brand": "Sony"
@@ -88,7 +88,7 @@
           "price": { "value": "215.50", "currency": "USD" },
           "conditionId": "4000",
           "condition": "Very Good",
-          "itemWebUrl": "https://www.ebay.com/itm/190000000002",
+          "itemWebUrl": "https://www.ebay.de/itm/190000000002",
           "itemLocation": { "postalCode": "606**", "country": "US" }
         }
       ]
@@ -104,7 +104,7 @@
           "price": { "value": "99.00", "currency": "USD" },
           "conditionId": "3000",
           "condition": "Pre-Owned",
-          "itemWebUrl": "https://www.ebay.com/itm/190000000003",
+          "itemWebUrl": "https://www.ebay.de/itm/190000000003",
           "itemLocation": { "postalCode": "100**", "country": "US" },
           "brand": "Seiko"
         }
@@ -121,7 +121,7 @@
           "price": { "value": "189.00", "currency": "USD" },
           "conditionId": "3000",
           "condition": "Used",
-          "itemWebUrl": "https://www.ebay.com/itm/190000000004",
+          "itemWebUrl": "https://www.ebay.de/itm/190000000004",
           "itemLocation": { "postalCode": "787**", "country": "US" },
           "brand": "DJI"
         }
@@ -175,6 +175,6 @@
   "item_active": {
     "itemId": "v1|123456789012|0",
     "title": "Apple iPhone 13 128GB Midnight - Used, fully functional",
-    "itemWebUrl": "https://www.ebay.com/itm/123456789012"
+    "itemWebUrl": "https://www.ebay.de/itm/123456789012"
   }
 }

@@ -67,7 +67,7 @@
       "optional": false,
       "env_names": { "client_id": "EBAY_CLIENT_ID", "client_secret": "EBAY_CLIENT_SECRET" }
     },
-    "redirect_domains": ["www.ebay.com", "www.ebay.co.uk", "www.ebay.de"],
+    "redirect_domains": ["www.ebay.com", "www.ebay.co.uk", "www.ebay.de", "www.ebay.it", "www.ebay.fr", "www.ebay.es"],
     "revalidate_hours": 6,
     "stale_after_hours": 24,
     "remove_after_hours": 48,
@@ -75,17 +75,38 @@
     "rate_limit_rps": 1,
     "backfill": {
       "queries": [
-        { "q": "used iphone", "category": "20349" },
-        { "q": "used laptop", "category": "177" },
-        { "q": "used tablet", "category": "171485" },
-        { "q": "used camera", "category": "3252" }
+        { "q": "used iphone", "category": "20349", "marketplace": "EBAY_US" },
+        { "q": "used laptop", "category": "177", "marketplace": "EBAY_US" },
+        { "q": "used tablet", "category": "171485", "marketplace": "EBAY_US" },
+        { "q": "used camera", "category": "3252", "marketplace": "EBAY_US" },
+        { "q": "used game console", "category": "139971", "marketplace": "EBAY_US" },
+        { "q": "used headphones", "category": "112529", "marketplace": "EBAY_US" },
+        { "q": "used wristwatch", "category": "14324", "marketplace": "EBAY_US" },
+        { "q": "used drone", "category": "181016", "marketplace": "EBAY_US" },
+        { "q": "iphone gebraucht", "category": "9355", "marketplace": "EBAY_DE" },
+        { "q": "laptop gebraucht", "category": "177", "marketplace": "EBAY_DE" },
+        { "q": "konsole gebraucht", "category": "139971", "marketplace": "EBAY_DE" },
+        { "q": "kopfhörer gebraucht", "category": "112529", "marketplace": "EBAY_DE" },
+        { "q": "iphone usato", "category": "9355", "marketplace": "EBAY_IT" },
+        { "q": "pc portatile usato", "category": "177", "marketplace": "EBAY_IT" },
+        { "q": "console usata", "category": "139971", "marketplace": "EBAY_IT" },
+        { "q": "cuffie usate", "category": "112529", "marketplace": "EBAY_IT" },
+        { "q": "iphone occasion", "category": "9355", "marketplace": "EBAY_FR" },
+        { "q": "ordinateur portable occasion", "category": "177", "marketplace": "EBAY_FR" },
+        { "q": "console occasion", "category": "139971", "marketplace": "EBAY_FR" },
+        { "q": "casque occasion", "category": "112529", "marketplace": "EBAY_FR" },
+        { "q": "iphone segunda mano", "category": "9355", "marketplace": "EBAY_ES" },
+        { "q": "portátil segunda mano", "category": "177", "marketplace": "EBAY_ES" },
+        { "q": "consola segunda mano", "category": "139971", "marketplace": "EBAY_ES" },
+        { "q": "auriculares segunda mano", "category": "112529", "marketplace": "EBAY_ES" },
+        { "q": "iphone usado", "category": "9355", "marketplace": "EBAY_ES", "filter": "itemLocationCountry:PT" },
+        { "q": "consola usada", "category": "139971", "marketplace": "EBAY_ES", "filter": "itemLocationCountry:PT" }
       ],
-      "cap_per_query": 1250,
-      "max_listings": 5000
+      "cap_per_query": 385,
+      "max_listings": 10000
     },
     "condition_map": {
       "1000": "new",
-      "1500": "new",
       "1750": "good",
       "2000": "like_new",
       "2010": "like_new",
@@ -103,7 +124,11 @@
       "177": "computers",
       "171485": "computers",
       "3252": "cameras",
-      "112529": "electronics"
+      "112529": "electronics",
+      "9355": "phones",
+      "139971": "games",
+      "14324": "accessories",
+      "181016": "cameras"
     }
   },
   "discogs": {

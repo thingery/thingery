@@ -10,7 +10,12 @@
   mixes providers across label purchase and tracking. **Rev 2 amendment:** address
   verification ALSO moves onto the provider interface — one provider per deployment covers
   labels, tracking, and verification; the retired Sendcloud verification client goes dormant
-  (in-tree, unconfigured, pending its contract-PR removal).
+  (in-tree, unconfigured, pending its contract-PR removal). **Rev 4 (evidence corrections,
+  2026-12-21, doc-only):** measured test-mode facts folded into § Shippo facts — IT-domestic
+  quoting via the managed `poste_italiane` test account (label purchase broken Shippo-side),
+  DPD DE test purchase broken, webhook registration self-service while only the HMAC
+  signature secret is solutions-sourced, mock-tracker idempotency, and Deutsche Post as the
+  working DE test path. No design change.
 - **Scope guard:** this spec covers exactly what the code uses today — create shipment + rates
   (quote at order time), buy a label against a stored quote, register a tracker, and carrier
   webhook verification + normalization into the existing normalized statuses. Rev 2 adds
@@ -71,26 +76,35 @@ Today there is no seam: every provider touch point names EasyPost.
   (description names EasyPost, `easypost_not_configured`, `EASYPOST_API_KEY`),
   `record_tracking` (description names the carrier tracker registration).
 
-## Shippo facts (official docs only; verified 2026-11-23)
+## Shippo facts (official docs verified 2026-11-23; execution-evidence corrections 2026-12-21)
 
 Sources: `docs.goshippo.com` — `tracking/tracking-carriers.md` (supported tracking carriers +
 tokens), `tracking/tracking.md` (registering trackers, event definitions, carrier
 restrictions, test tracking), `tracking/webhook-security.md` (auth schemes),
 `tracking/webhooks.md` (event types + payloads), `addresses/address-validation.md` (global
 validation), `carriers.md` (carrier accounts), `guides/testing.md` (test mode).
+Test-mode execution evidence recorded 2026-12-02 and 2026-12-21 corrects the docs-only
+picture below where marked.
 
 ### Carrier capabilities IT/DE
 
-Shippo's default pre-connected carrier accounts cover **U.S. outbound only**; EU label
+Shippo's default pre-connected carrier accounts cover **U.S. outbound only**; live EU label
 purchase requires connecting the deployment's **own carrier accounts** (per-carrier
-credentials) in Shippo. Confirmed tracking coverage (carrier token):
+credentials) in Shippo. **Measured test-mode corrections (2026-12-21):** "no current carrier
+account covers IT domestic" is **false today** — the Shippo-managed `poste_italiane` test
+account **quotes IT domestic** (Poste Delivery Business Express €7.01 @ 500 g / €8.36 @ 1 kg,
+Roma→Milano) and is the only carrier doing so (every other carrier: "not approved to use this
+carrier through Shippo's shared account") — but **label purchase through it is broken
+Shippo-side** on every label format (deterministic across 2026-12-02 and 2026-12-21), so an
+IT sandbox label cannot be bought today. The **working DE test path** is Deutsche Post (see
+table). Confirmed tracking coverage (carrier token):
 
 | Carrier | Tracking via Shippo | Source / caveat |
 | --- | --- | --- |
 | Poste Italiane | **Confirmed** (`poste_italiane`) | tracking-carriers list; **restriction:** requires the deployment's own Poste Italiane account connected to Shippo to register trackers |
-| Deutsche Post | **Confirmed** (`deutsche_post`) | **restriction:** only permits tracking shipments *created through Shippo* (own-carrier labels cannot be tracked) |
+| Deutsche Post | **Confirmed** (`deutsche_post`) | **restriction:** only permits tracking shipments *created through Shippo* (own-carrier labels cannot be tracked). **Working DE test path (2026-12-21):** the Shippo-managed test account quotes and buys labels in-app — Grossbrief €1.80 for thin parcels (≤2 cm height, ≤500 g) |
 | DHL Paket (DHL Germany) | **Confirmed** (`dhl_germany`) | same restriction — Shippo-created shipments only |
-| DPD Germany | **Confirmed** (`dpd_de`) | not listed in either restriction group (no own-account requirement documented) |
+| DPD Germany | **Confirmed** (`dpd_de`) | not listed in either restriction group (no own-account requirement documented); **in practice the Shippo-managed test integration is broken** — rates quote fine (DPD Classic €5.00–5.26 Berlin→München) but every purchase returns a carrier-side login error (transaction `status: ERROR`, Shippo's own credentials — not fixable from our side), stable across 2026-12-02 and 2026-12-21 |
 | GLS (IT/DE) | **Not confirmed** | only "GLS US" (`gls_us`, own-account required) appears in the official lists; no European GLS entry |
 | BRT / Bartolini | **Not confirmed** | absent from every official carrier list (tracking carriers + service-levels index) |
 
@@ -98,6 +112,9 @@ Consequence for `record_tracking` under Shippo: own-carrier labels can be tracke
 Poste Italiane (with own account) and DPD DE; Deutsche Post and DHL Paket own-labels are
 **not trackable** through Shippo at all. Registration stays best-effort/non-fatal exactly as
 today — the seller's tracking data is stored regardless; only automation is lost.
+DE test-path note: with the DPD DE purchase breakage above, Deutsche Post is the working
+DE label-purchase path in test mode (in-app Grossbrief purchase verified 2026-12-21);
+DPD DE still quotes but cannot be bought against in test mode today.
 
 ### Address validation IT/DE
 
@@ -122,11 +139,14 @@ Three options, combinable (`tracking/webhook-security.md`):
 1. **Inbound IP allowlist** — documented Shippo egress ranges (US + EU lists in docs).
 2. **Self-generated URL token** — `?token=<secret>` appended to the configured webhook URL,
    echoed back on delivery. Weaker: secret-in-URL (leaks via logs/referrers).
-3. **HMAC** — **not self-service**: provisioned by Shippo's solutions team via account
-   manager/sales contact, "up to 10 business days". Scheme per the docs' verification
-   script: signature header surfaced as `HTTP_SHIPPO_AUTH_SIGNATURE` (exact wire header name
-   to be confirmed at provisioning), format `t=<unix-ts>,v1=<hex>`; signed payload is
-   `<timestamp>.<raw body>`; HMAC-SHA256, hex compare. This is a **Stripe-style timestamped
+3. **HMAC** — the **signature secret** is **not self-service**: provisioned by Shippo's
+   solutions team via account manager/sales contact, "up to 10 business days". Webhook
+   registration itself (`POST /webhooks`, incl. test webhooks) **is self-service via API** —
+   the deployment's test webhook was created via API on 2026-11-26. Unconfirmed with Shippo:
+   whether test-mode deliveries are signed at all (§ Open questions). Scheme per the docs'
+   verification script: signature header surfaced as `HTTP_SHIPPO_AUTH_SIGNATURE` (exact
+   wire header name to be confirmed at provisioning), format `t=<unix-ts>,v1=<hex>`;
+   signed payload is `<timestamp>.<raw body>`; HMAC-SHA256, hex compare. This is a **Stripe-style timestamped
    scheme, not EasyPost-style** (EasyPost: plain HMAC over raw bytes, `X-Hmac-Signature`,
    NFKD-normalized secret). No timestamp-freshness window is documented — treat out-of-window
    as valid-but-stale only if the transition guard accepts it; freshness checking stays off
@@ -146,15 +166,19 @@ drop `address_from/to`, `messages[]`, `tracking_history` bodies and free-text de
 keep last status's `status_date` as `occurred_at`.
 
 Tracker registration: `POST /tracks {carrier, tracking_number, metadata}` — **requires a
-webhook subscription to exist first** (account-level, created once via portal or Webhooks
-API beta; not per-shipment). The response is a TrackingStatus object; **there is no tracker
-object/id** (unlike EasyPost `trk_…`). `metadata` is the provider-native correlation field.
+webhook subscription to exist first** (account-level, created once via portal or the
+self-service `POST /webhooks` API — API creation confirmed in live test mode on
+2026-11-26; not per-shipment). The response is a TrackingStatus object; **there is no
+tracker object/id** (unlike EasyPost `trk_…`). `metadata` is the provider-native correlation field.
 Shippo auto-tracks labels bought through Shippo (registration only needed for external
 codes). Tracking external (non-Shippo-label) numbers may incur a per-number cost.
 
 Test mode: `shippo_test_` keys; all features incl. label purchase are free; mock tracking via
 carrier `shippo` with `SHIPPO_PRE_TRANSIT|SHIPPO_TRANSIT|SHIPPO_DELIVERED|SHIPPO_RETURNED|SHIPPO_FAILURE|SHIPPO_UNKNOWN`;
-webhook payloads carry `"test": true`.
+webhook payloads carry `"test": true`. Mock trackers are idempotent: `track_updated` fires
+**only at tracker creation or status change** — re-attaching an already-existing mock tracker
+(same carrier + code) emits nothing (measured 2026-12-21). E2E smokes must mint a fresh mock
+code (or force a status change) per run rather than re-attach.
 
 ### Label purchase + rates
 
@@ -502,7 +526,10 @@ schema rollback exists or is needed.
 - **Degraded byte-compat:** with provider unset, the full existing tool-output test suite
   passes unmodified.
 - **E2E smoke (activation PR, test mode):** quote → buy (`shippo_test_`) → mock tracking
-  webhook (`SHIPPO_TRANSIT`, `SHIPPO_DELIVERED`) drives #10/#12 on a test order.
+  webhook (`SHIPPO_TRANSIT`, `SHIPPO_DELIVERED`) drives #10/#12 on a test order. Fresh mock
+  code per run (mock trackers emit only at creation/status change; re-attach emits nothing);
+  DE label path via Deutsche Post Grossbrief (the working DE test path — DPD DE purchase
+  is broken Shippo-side).
 
 ## Rollout + rollback
 
@@ -560,6 +587,13 @@ schema rollback exists or is needed.
    evidence; provisioning/docs confirm them before production activation. If they differ,
    the fixture + mapping rows are corrected in one PR before enabling live mode (recorded
    here, never silently).
+6. **Test-mode webhook signing** — whether Shippo signs test-mode deliveries at all is
+   unconfirmed (registration is self-service; only the signature secret is
+   solutions-team-sourced). The dashboard "Send test notification" button is the
+   discriminator: a signed POST completes the genuine test-mode E2E; an unsigned POST is
+   rejected 400 by the verify-then-parse route by design; no POST at all means Shippo-side
+   dispatch is broken for the account. Confirm with Shippo before treating a genuine
+   test-mode E2E as achievable.
 
 ## Implementation steps (each PR-sized, one purpose, <~300 lines)
 

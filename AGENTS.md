@@ -63,6 +63,17 @@ these rules.
    logs, or PR descriptions. Use `.env.example` placeholders only.
 4. **Small, verifiable tasks.** One PR = one purpose. If a task needs > ~300 changed lines,
    split it and say so in the issue.
+5. **Pin before you recreate (THI-4985).** Never run a bare compose `up -d` that can
+   recreate the prod app on the VPS: compose resolves
+   `image: ${APP_IMAGE_TAG:-sha-local}`, and with the pin unset it builds and serves an
+   on-box `sha-local` image (healthz `commit: unknown`) from whatever the working tree
+   holds — an unreviewed build, not what the pipeline deployed. Export the running pin
+   first (`export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')`)
+   or go through the deploy wrapper (digest-pinned, THI-3442). This binds runbooks, not
+   just hands on keys: the 2026-12-21T19:11Z incident was a documented runbook step, not
+   CI. Prod-touching CI/workflows are main-push-only and cannot fire on PR branches
+   (deploy.yml triggers + production-environment branch policy) — re-verify before
+   relying on that.
 
 ## Engineering standards
 

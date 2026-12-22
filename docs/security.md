@@ -1309,9 +1309,10 @@ if it is unset or malformed the feature fails closed (PUT 503, resolution silent
 falls back to the company key).
 
 **Enable BYO (per VPS):** generate `openssl rand -hex 32` → `LLM_CREDENTIALS_MASTER_KEY`
-in the VPS `.env` → `docker compose up -d app`. No schema step is needed at enable time
-(`llm_credentials` already migrated). Optionally `LLM_BYO_ALLOWED_MODELS` narrows the
-tool-calling model gate.
+in the VPS `.env` → `docker compose up -d app` (aborts with the THI-5019 error unless
+`APP_IMAGE_TAG` is set in `.env` or the environment — see deploy-vps.md §5). No schema step
+is needed at enable time (`llm_credentials` already migrated). Optionally `LLM_BYO_ALLOWED_MODELS`
+narrows the tool-calling model gate.
 
 **Rotate the master key (suspected compromise of `.env` or backups):**
 1. Generate the new key and keep both values hand-side.

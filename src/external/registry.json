@@ -123,52 +123,6 @@
       "181016": "cameras"
     }
   },
-  "discogs": {
-    "key": "discogs",
-    "display_name": "Discogs",
-    "attribution": "Listing data from Discogs",
-    "legal_note": "Offers shown via the Discogs API. The seller on Discogs sells and ships this item; verify availability on discogs.com.",
-    "api_base": "https://api.discogs.com",
-    "auth": {
-      "mode": "bearer_token",
-      "optional": false,
-      "env_names": { "token": "DISCOGS_TOKEN" }
-    },
-    "redirect_domains": ["www.discogs.com"],
-    "revalidate_hours": 24,
-    "stale_after_hours": 72,
-    "remove_after_hours": 168,
-    "raw_retention_days": 30,
-    "rate_limit_rps": 1,
-    "backfill": {
-      "queries": [
-        { "q": "techno vinyl", "category": "vinyl" },
-        { "q": "jazz vinyl", "category": "vinyl" },
-        { "q": "indie rock vinyl", "category": "vinyl" },
-        { "q": "ambient cassette", "category": "cassette" }
-      ],
-      "cap_per_query": 1250,
-      "max_listings": 5000
-    },
-    "condition_map": {
-      "mint": "like_new",
-      "near mint": "like_new",
-      "very good plus": "good",
-      "very good": "good",
-      "good plus": "fair",
-      "good": "fair",
-      "fair": "poor",
-      "poor": "poor"
-    },
-    "condition_default_when_absent": "good",
-    "category_map": {
-      "vinyl": "music",
-      "cd": "music",
-      "cassette": "music",
-      "shellac": "music",
-      "dvd": "music"
-    }
-  },
   "allegro": {
     "key": "allegro",
     "display_name": "Allegro",

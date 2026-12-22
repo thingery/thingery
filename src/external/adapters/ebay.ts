@@ -30,6 +30,21 @@ import type { AdapterDeps, AdapterPage, ExternalAdapter, ExternalBackfillQuery, 
 
 const PER_PAGE = 100; // Browse item_summary limit max
 
+/** Image candidates from one item summary: the primary `image.imageUrl`
+ *  first, then every `additionalImages[].imageUrl`. EU marketplaces
+ *  (THI-4994, prod evidence 2026-12-21: 194 imageless rows, 97% EBAY_FR/
+ *  EBAY_ES/EBAY_DE) frequently omit the primary `image` object entirely
+ *  while carrying valid i.ebayimg.com URLs in `additionalImages` — reading
+ *  only the primary field stored `images='{}'` for those rows. Missing
+ *  entries are skipped downstream (harvestImageUrls keeps https-only). */
+function imageCandidates(r: Record<string, unknown>): string[] {
+  const candidates = [str(asObject(r.image)?.imageUrl)];
+  if (Array.isArray(r.additionalImages)) {
+    for (const entry of r.additionalImages) candidates.push(str(asObject(entry)?.imageUrl));
+  }
+  return candidates.filter((u): u is string => typeof u === "string");
+}
+
 /** "v1|123456789|0" → the stable numeric item id; plain digits pass through. */
 function ebayItemId(v: unknown): string | null {
   const s = str(v);
@@ -144,7 +159,7 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
       ends_at: endsAt,
       location: location ? [str(location.city), str(location.countryCode) ?? str(location.country)].filter(Boolean).join(", ") || undefined : undefined,
       stock_state: endsAt !== undefined ? "auction_live" : "one_off",
-      images: harvestImageUrls([str(asObject(r.image)?.imageUrl)], 10),
+      images: harvestImageUrls(imageCandidates(r), 10),
       // Provenance only (never a read-path field): which eBay marketplace the
       // query rode — THI-4858 EU expansion reporting. The internal read
       // projection and cards never expose attributes.

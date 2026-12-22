@@ -1,11 +1,11 @@
 # ADR 0013 — External seller identity & reputation import
 
-- **Status:** Accepted — S1 rev 2 decision (2026-11-16), amended by the S3 delta: eBay OAuth verified score (2026-12-14).
-- **Gate record:** S1 — Security THI-861 REQUEST-CHANGES (R1–R6 incorporated) → re-review + CEO sign-off (THI-863). S3 amendment — Security THI-4069 REQUEST-CHANGES (RC1–RC7 incorporated, amendment log: spec Part II §12) → **Security re-review THI-4089: APPROVE** + **CEO sign-off THI-4090** (2026-12-14).
+- **Status:** Accepted — S1 rev 2 decision (2026-11-16), amended by the S3 delta: eBay OAuth verified score (2026-12-14), and by the T1-containment amendment: ops revoke + identity suppression (2026-12-22).
+- **Gate record:** S1 — Security THI-861 REQUEST-CHANGES (R1–R6 incorporated) → re-review + CEO sign-off (THI-863). S3 amendment — Security THI-4069 REQUEST-CHANGES (RC1–RC7 incorporated, amendment log: spec Part II §12) → **Security re-review THI-4089: APPROVE** + **CEO sign-off THI-4090** (2026-12-14). T1 amendment — Security review of the amendment PR: verdict recorded at merge (S1 precedent); the S2 protected-path PRs implementing it state this amendment + Security verdict + CEO sign-off per THI-36.
 - **Numbering note:** drafted as **ADR 0011** with S1 (THI-857); 0011 (availability side table) and 0012 (category taxonomy) were taken in the interim, so this lands as **0013** (spec rev 3, Δ9).
-- **Spec:** [`docs/specs/external-seller-reputation.md`](../specs/external-seller-reputation.md) (rev 3) — the normative design; this ADR is the decision record.
+- **Spec:** [`docs/specs/external-seller-reputation.md`](../specs/external-seller-reputation.md) (rev 4 — carries this amendment as Part III) — the normative design; this ADR is the decision record.
 - **Landing note (de-identification):** the repo content policy forbids internal program ids in `docs/specs/**` (spec-landing policy in AGENTS.md, enforced by `check-company-markers.sh`), so the landed spec file is the approved text with tracker ids and governance choreography replaced by neutral descriptors ("review R1/RC1", "the S2 ticket", "the board-accepted import plan"); technical content is unchanged. This ADR carries the review trail with ids — the sanctioned place to cite it.
-- **Sources:** THI-855 board-accepted plan · THI-857 (S1) · THI-859 (implementation; `s3-deletion-delta` binding input) · THI-4064 (S3 delta) · extends THI-827 (trust & reputation fields in the MCP payload).
+- **Sources:** THI-855 board-accepted plan · THI-857 (S1) · THI-859 (implementation; `s3-deletion-delta` binding input) · THI-4064 (S3 delta) · THI-5179 (T1-containment amendment) · THI-5176 (fraud-adjudication verdicts — confirmed-impersonation definition v1 + owner proof-of-control standard) · THI-5180 (security-docs fold: adjudication + pause runbook) · extends THI-827 (trust & reputation fields in the MCP payload).
 
 ## Context
 
@@ -68,3 +68,24 @@ A seller who imports 40 listings today still looks like a day-zero stranger: the
 - **New identity states for grant pause/expiry** — rejected: standing-consent death decays honestly through the existing freshness machinery (D4/T6); the state machine stays exactly S1 §4.3 (spec Part II §4.3).
 
 **Consequences.** Blast radius: registry-listed self-hosters get dormant tables + a default-off flag until they opt in; npm consumers get an additive schema file; live sessions see new routes only; thingery.dev capture is dark until S2. The purge path never rolls back while the eBay deletion subscription exists; the OAuth token store is encrypted and excluded from backups (loss ⇒ re-connect; erasure is total by construction); restore-from-backup recovery is the reconciliation sweep's re-resolve-all re-drive, runbook-normative. Rollout and rollback levers: spec Part II §7; PR chain and Security gates: Part II §8.
+
+## Amendment (T1 containment, 2026-12-22) — ops revoke + confirmed-fraud identity suppression
+
+**Problem** (THI-5179, Security courier from the THI-5176 fraud-adjudication round): the §4.3 state machine cannot contain an *adjudicated* impersonation. Two halves:
+
+1. **No ops revoke path.** `revoked` is reachable only via C3 — another seller's successful confirm read — so an adjudicated fraudulent claim has no first-class exit.
+2. **Re-claim loop.** The About-code is deterministic HMAC, minted statelessly via C1 by any seller account, valid forever, and persisting in the external profile's About. After revocation a fresh C2 re-inserts (terminal rows are never resurrected, but nothing refuses a fresh claim); even with the legitimate owner live, C3 semantics transfer the claim back to the attacker's next successful confirm read. A confirmed impersonator holds a durable re-take capability. The pause flag (§4.10) is a display lever, not a per-identity claim control.
+
+**Decision** (Economy of Mechanism; courier option (a)):
+
+1. **O7** — `verified → revoked`, actor ops, typed security event, ids-only. No new columns: the event + ops case carry the reason.
+2. **Suppression** — ops-held `(platform, external_user_id, reason_ref, suppress_until NULLable)` table checked at C1/C2/C3; suppressed ⇒ uniform `identity_unavailable` refusal; fail-closed (lookup failure ⇒ refuse, externally indistinguishable from a hit — no suppression oracle); set/clear ops-only, no seller-facing path; clearing requires owner proof-of-control evidence at the THI-5176 §1 standard; set is paired with O7 on any live claim (revoke, then suppress).
+
+**Rejected alternatives** (recorded per ADR discipline):
+
+- **(b) Revocation epoch in the HMAC derivation** — ineffective, not merely heavier: codes are statelessly mintable through C1 by any seller, so epoch-invalidated codes are replaced by fresh current-epoch codes on the attacker's next C1. Any code-invalidation scheme loses to a claimant who can always mint valid codes; per-identity claim refusal is the only durable control. It would also touch derivation + secret versioning for every legitimate identity (bigger blast radius, zero containment gain).
+- **(c) Fraud flag on terminal rows + N-day suppression window** — time-boxed containment loses to attacker patience (the code outlives any window), adds sweep-interacting flag state, and re-arms the loop at expiry.
+
+**Consequences.** One additive table folding into the S2 schema PR (protected path: that PR states this amendment, the Security verdict, and CEO sign-off per THI-36); one new public gate PR (gate + O7 + events + vitest); the platform verifier integrates the pre-checks. Suppression blocks the legitimate owner too while active — accepted during incident windows, cleared only on proof-of-control. Display containment stays with the pause lever; claim containment moves here; the two levers are distinct by design. Must land with the S2 PR set before display-on (S1 §8 step 3; S2 ticket THI-858).
+
+**Gate record.** Security review of the amendment PR: pending — verdict recorded here at merge (S1 precedent).

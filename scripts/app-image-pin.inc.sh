@@ -5,9 +5,9 @@
 #
 # Resolution order: shell env -> wrapper-written pin file -> running
 # container. Aborts loudly (exit 2) when nothing resolves. Prints nothing
-# else. Verbatim twin of platform deploy/app-image-pin.inc.sh — keep the two
-# byte-identical; this public copy references only the documented
-# /opt/thingery runtime paths (docs/deploy-vps.md).
+# else. Byte-identical twin kept in both repos (public scripts/, platform
+# deploy/); references only the documented /opt/thingery runtime paths
+# (public docs/deploy-vps.md, platform docs/deploy-web.md).
 
 # shellcheck shell=bash
 # Resolve the app image pin (THI-5019): shell env -> wrapper-written pin file ->

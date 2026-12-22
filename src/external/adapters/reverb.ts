@@ -148,6 +148,19 @@ export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
         throw err;
       }
     },
+    // Image-only re-fetch (THI-4994 backfill): the per-listing read carries
+    // `photos`; same named-size preference and https-only cap-10 harvest as
+    // ingest. 404/410 → null (gone — caller skips, normal sweep retires).
+    async fetchImages(externalId: string): Promise<string[] | null> {
+      const path = `/listings/${encodeURIComponent(externalId)}`;
+      try {
+        const data = await get(path, "listings/{id}");
+        return harvestImageUrls(photoHrefs(data.photos), 10);
+      } catch (err) {
+        if (err instanceof AdapterHttpError && (err.status === 404 || err.status === 410)) return null;
+        throw err;
+      }
+    },
   };
 }
 

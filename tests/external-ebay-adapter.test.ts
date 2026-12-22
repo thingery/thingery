@@ -380,3 +380,82 @@ describe("ebay adapter — fetchOne revalidation probe", () => {
     expect((err as AdapterHttpError).message).not.toContain("secret");
   });
 });
+
+describe("ebay adapter — fetchImages (THI-4994 image backfill)", () => {
+  /** Offline fetch with per-endpoint responses routed by URL substring. */
+  function imagesFetch(
+    routes: Record<string, { status: number; body: unknown }>,
+  ): { fetch: typeof fetch; calls: Call[] } {
+    const calls: Call[] = [];
+    const impl: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init: init ?? {} });
+      if (url.includes("/identity/v1/oauth2/token")) {
+        return new Response(JSON.stringify({ access_token: FIXTURE.access_token_fixture, expires_in: FIXTURE.expires_in_fixture }), {
+          status: 200,
+        });
+      }
+      const hit = Object.entries(routes).find(([needle]) => url.includes(needle));
+      if (hit === undefined) return new Response("{}", { status: 404 });
+      return new Response(JSON.stringify(hit[1].body), { status: hit[1].status });
+    }) as typeof fetch;
+    return { fetch: impl, calls };
+  }
+
+  it("harvests primary + additionalImages from the full item (https-only, cap 10)", async () => {
+    const { fetch, calls } = imagesFetch({
+      "get_item_by_legacy_id": {
+        status: 200,
+        body: {
+          itemId: "v1|123456789011|0",
+          image: { imageUrl: "https://i.ebayimg.com/images/g/primary/s-l1600.jpg" },
+          additionalImages: [
+            { imageUrl: "https://i.ebayimg.com/images/g/add1/s-l1600.jpg" },
+            { imageUrl: "http://i.ebayimg.com/images/g/insecure/s-l1600.jpg" }, // dropped: not https
+          ],
+        },
+      },
+    });
+    const a = adapter({ fetchImpl: fetch });
+    expect(await a.fetchImages!("123456789011")).toEqual([
+      "https://i.ebayimg.com/images/g/primary/s-l1600.jpg",
+      "https://i.ebayimg.com/images/g/add1/s-l1600.jpg",
+    ]);
+    expect(calls.find((c) => c.url.includes("get_item_by_legacy_id"))?.url).toContain("legacy_item_id=123456789011");
+  });
+
+  it("EU gap shape: primary image absent, only additionalImages present → still returns them", async () => {
+    const { fetch } = imagesFetch({
+      "get_item_by_legacy_id": {
+        status: 200,
+        body: { itemId: "v1|123456789012|0", additionalImages: [{ imageUrl: "https://i.ebayimg.com/images/g/only/s-l1600.jpg" }] },
+      },
+    });
+    expect(await adapter({ fetchImpl: fetch }).fetchImages!("123456789012")).toEqual([
+      "https://i.ebayimg.com/images/g/only/s-l1600.jpg",
+    ]);
+  });
+
+  it("404/410 → null (gone — caller skips; normal probe/TTL sweep retires)", async () => {
+    const gone = imagesFetch({ "get_item_by_legacy_id": { status: 404, body: { error: "gone" } } });
+    expect(await adapter({ fetchImpl: gone.fetch }).fetchImages!("123456789013")).toBeNull();
+    const ended = imagesFetch({ "get_item_by_legacy_id": { status: 410, body: { error: "ended" } } });
+    expect(await adapter({ fetchImpl: ended.fetch }).fetchImages!("123456789013")).toBeNull();
+  });
+
+  it("item exists but carries no image fields → [] (honest no-source-images)", async () => {
+    const { fetch } = imagesFetch({ "get_item_by_legacy_id": { status: 200, body: { itemId: "v1|123456789014|0", title: "no photos" } } });
+    expect(await adapter({ fetchImpl: fetch }).fetchImages!("123456789014")).toEqual([]);
+  });
+
+  it("multi-variation 400 falls back to the item group and merges variations (capped at 10)", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ imageUrl: `https://i.ebayimg.com/images/g/v${i}/s-l1600.jpg` }));
+    const { fetch } = imagesFetch({
+      "get_item_by_legacy_id": { status: 400, body: { error: "multi-variation" } },
+      "get_items_by_item_group": { status: 200, body: { items: [{ image: { imageUrl: "https://i.ebayimg.com/images/g/var0/s-l1600.jpg" }, additionalImages: many }] } },
+    });
+    const urls = await adapter({ fetchImpl: fetch }).fetchImages!("123456789015");
+    expect(urls).toHaveLength(10);
+    expect(urls![0]).toBe("https://i.ebayimg.com/images/g/var0/s-l1600.jpg");
+  });
+});

@@ -30,6 +30,21 @@ import type { AdapterDeps, AdapterPage, ExternalAdapter, ExternalBackfillQuery, 
 
 const PER_PAGE = 100; // Browse item_summary limit max
 
+/** Image candidates from one item summary: the primary `image.imageUrl`
+ *  first, then every `additionalImages[].imageUrl`. EU marketplaces
+ *  (THI-4994, prod evidence 2026-12-21: 194 imageless rows, 97% EBAY_FR/
+ *  EBAY_ES/EBAY_DE) frequently omit the primary `image` object entirely
+ *  while carrying valid i.ebayimg.com URLs in `additionalImages` — reading
+ *  only the primary field stored `images='{}'` for those rows. Missing
+ *  entries are skipped downstream (harvestImageUrls keeps https-only). */
+function imageCandidates(r: Record<string, unknown>): string[] {
+  const candidates = [str(asObject(r.image)?.imageUrl)];
+  if (Array.isArray(r.additionalImages)) {
+    for (const entry of r.additionalImages) candidates.push(str(asObject(entry)?.imageUrl));
+  }
+  return candidates.filter((u): u is string => typeof u === "string");
+}
+
 /** "v1|123456789|0" → the stable numeric item id; plain digits pass through. */
 function ebayItemId(v: unknown): string | null {
   const s = str(v);
@@ -144,7 +159,7 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
       ends_at: endsAt,
       location: location ? [str(location.city), str(location.countryCode) ?? str(location.country)].filter(Boolean).join(", ") || undefined : undefined,
       stock_state: endsAt !== undefined ? "auction_live" : "one_off",
-      images: harvestImageUrls([str(asObject(r.image)?.imageUrl)], 10),
+      images: harvestImageUrls(imageCandidates(r), 10),
       // Provenance only (never a read-path field): which eBay marketplace the
       // query rode — THI-4858 EU expansion reporting. The internal read
       // projection and cards never expose attributes.
@@ -206,6 +221,35 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
         return { status: inStock(variations) ? ("active" as const) : ("removed" as const) };
       } catch (err) {
         if (isItemGone(err)) return { status: "removed" as const };
+        throw err;
+      }
+    },
+    // Image-only re-fetch (THI-4994 backfill): the full item carries `image`
+    // + `additionalImages`; multi-variation items (the documented 400 from
+    // get_item_by_legacy_id, same trigger as fetchOne) fall back to the item
+    // group with candidates merged across variations in group order. Same
+    // https-only cap-10 harvest as ingest; dedupe stays the caller's job.
+    async fetchImages(externalId: string): Promise<string[] | null> {
+      const legacyId = encodeURIComponent(externalId);
+      try {
+        const item = await get(`/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id=${legacyId}`, ITEM_BY_LEGACY_ID);
+        return harvestImageUrls(imageCandidates(item), 10);
+      } catch (err) {
+        if (isItemGone(err)) return null;
+        if (!(err instanceof AdapterHttpError && err.endpoint === ITEM_BY_LEGACY_ID && err.status === 400)) throw err;
+      }
+      try {
+        const group = await get(`/buy/browse/v1/item/get_items_by_item_group?item_group_id=${legacyId}`, ITEMS_BY_GROUP);
+        const variations = Array.isArray(group.items) ? group.items.map(asObject).filter((v) => v !== null) : [];
+        if (variations.length === 0) throw new AdapterHttpError("ebay", ITEMS_BY_GROUP, 200, "bad_shape");
+        const merged: string[] = [];
+        for (const v of variations) {
+          merged.push(...harvestImageUrls(imageCandidates(v), 10));
+          if (merged.length >= 10) break;
+        }
+        return merged.slice(0, 10);
+      } catch (err) {
+        if (isItemGone(err)) return null;
         throw err;
       }
     },

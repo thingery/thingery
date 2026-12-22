@@ -17,7 +17,9 @@ import {
   captureServerException,
   POSTHOG_DEFAULT_HOST,
   posthogEnabled,
+  posthogPersonProfilesForTests,
   resetPosthogClientForTests,
+  shutdownPosthog,
   trackListingCreated,
   trackOrderCreated,
   trackOrderPaid,
@@ -276,6 +278,53 @@ describe("host configuration", () => {
     await flushed();
     const [url] = fetchMock.mock.calls[0] as [string, CapturedInit];
     expect(url.startsWith("https://ph.example.internal")).toBe(true);
+  });
+});
+
+describe("person processing (THI-5101)", () => {
+  it("client is built with personProfiles 'never' — no junk persons for $exception anon ids", () => {
+    enableGate();
+    // Regression guard: the SDK default (identified_only) creates a person
+    // profile per distinct_id, including the anonymous ids on $exception.
+    expect(posthogPersonProfilesForTests()).toBe("never");
+  });
+
+  it("gate off: no client, no person-profile mode to assert", () => {
+    expect(posthogPersonProfilesForTests()).toBeUndefined();
+  });
+
+  it("personProfiles 'never' leaves the event wire shape unchanged (contract still holds)", async () => {
+    enableGate();
+    trackUserSignedUp(SELLER_ID, "password");
+    const events = await flushed();
+    expect(events).toHaveLength(1);
+    const event = events[0] as { event: string; distinct_id: string; properties: Record<string, unknown> };
+    expect(event.event).toBe("user_signed_up");
+    expect(event.distinct_id).toBe(SELLER_ID);
+    expect(contractKeysOf(event.properties)).toEqual(["method"]);
+  });
+});
+
+describe("shutdownPosthog drain (THI-5101 graceful shutdown)", () => {
+  it("flushes queued events on shutdown — an in-flight POST at signal time is not lost", async () => {
+    enableGate();
+    // Slow endpoint: the event is queued/in flight when shutdown is called.
+    fetchMock = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return okResponse();
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    trackUserSignedUp(SELLER_ID, "password");
+    await shutdownPosthog();
+    const bodies = fetchMock.mock.calls
+      .map((call) => (call[1] as CapturedInit | undefined)?.body)
+      .filter((b): b is string => typeof b === "string");
+    expect(bodies.some((b) => b.includes("user_signed_up"))).toBe(true);
+  });
+
+  it("is a silent no-op when the gate is off", async () => {
+    await expect(shutdownPosthog()).resolves.toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

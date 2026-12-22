@@ -427,8 +427,31 @@ The `/api` terminal error middleware additionally calls `captureException`
 (src/routes.ts) under the same env gate, for 500-class server faults only
 (parser 4xxs are excluded). The payload is the error object alone (message +
 stack, PostHog-serialized); no request data — path, body, IP, session — is
-ever attached. Error text is operator diagnostics: it may contain technical
-detail, never intentionally user-identifying fields.
+ever attached.
+
+**Hard norm (THI-5101): error messages and stacks shipped here must never
+embed user-controlled values** — no request-derived input (body, query, path,
+headers) and no user-generated content (titles, descriptions, emails, display
+names). Internal identifiers (UUIDs, payment-intent ids, registry keys, enum
+values) are fine. Errors reaching this path are built from fixed template
+text plus internal ids only. This replaces the earlier softer wording ("never
+intentionally user-identifying"): an error template that interpolates
+user-controlled values is a bug to fix at the throw site, not a tradeoff.
+Enforced by `tests/error-text-guard.test.ts` (CI greps error-message
+templates for request-derived/user-content interpolation); the full policy
+statement lives in docs/security.md §6.
+
+### Person processing and shutdown
+
+- `personProfiles: "never"` is pinned on the client (THI-5101): PostHog
+  creates **no person profiles** for this integration — not for the seller
+  UUIDs on product events, and not for the anonymous ids on `$exception`.
+  Dashboards are event-based; nothing else changes. (Without this, the SDK
+  default `identified_only` created a junk person per anonymous
+  `$exception` id.)
+- On SIGTERM/SIGINT the process drains in-flight telemetry via
+  `shutdownPosthog()` (wired in src/process-safety.ts, THI-5101), capped at
+  5 s so a degraded PostHog endpoint can never stall a container stop.
 
 ### Why a third-party processor is acceptable here
 

@@ -47,7 +47,7 @@ import { uploadsDir } from "./images.js";
 import { agentsJsonHandler } from "./agents-json.js";
 import { llmsTxtHandler } from "./llms-txt.js";
 import { securityHeaders } from "./security-headers.js";
-import { installProcessSafetyNet } from "./process-safety.js";
+import { installProcessSafetyNet, installGracefulShutdown } from "./process-safety.js";
 import { VERSION, COMMIT, BUILD_TIME } from "./version.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,6 +61,11 @@ const PORT = Number(process.env.PORT ?? 3000);
 // request handling. Log loudly, keep serving: Node >= 15 would otherwise
 // terminate the process on the first stray rejection.
 installProcessSafetyNet();
+
+// THI-5101: SIGTERM/SIGINT drain bounded in-flight telemetry (shutdownPosthog)
+// before exit — no handler meant in-flight PostHog POSTs were lost at signal
+// time. Capped at 5 s so a degraded endpoint never stalls a container stop.
+installGracefulShutdown();
 
 /**
  * Two ways to run Thingery:

@@ -626,8 +626,10 @@ fail-closed default is a separate tracked decision, not bundled here.
 runbook's own recreate step was a bare unpinned `up -d`; run ~80s after the THI-358
 live-key flip completed, it resolved the `sha-local` default, built on-box from the
 `/opt/thingery` working tree with `GIT_COMMIT` empty (healthz `commit: unknown`), and
-recreated the prod app mid-flip. Every `up -d` in this file now exports the running pin
-first — keep it that way: if you add a compose step, copy the export line above.
+recreated the prod app mid-flip. Every app-recreating `up -d` in this file now exports
+the running pin first — the deploy-wrapper arms pin inside the wrapper, and the explicit
+`--build` steps are provenance-stamped (`GIT_COMMIT`/`BUILD_TIME`), so they intentionally
+build on-box — keep it that way: if you add a compose step, copy the export line above.
 
 One-time upgrade note (THI-1706): since the compose network went IPv6-enabled
 (see the `networks:` block in `docker-compose.prod.yml`), the first
@@ -692,10 +694,14 @@ app then cannot resolve the database and `/healthz` goes red.
 - **Do not** just `docker compose restart` the affected services — aliases
   are not re-registered on restart and the failure persists.
 - **Recover:** recreate all services once (idempotent, ~1 min, volumes
-  untouched, same blast radius as a normal deploy), then re-check `DNSNames`
-  and `/healthz` over both IPv4 and IPv6:
+  untouched, same blast radius as a normal deploy). **Export the running image pin
+  first (THI-4985/THI-5061):** this recreate touches `app` too, and an unpinned
+  `up -d` resolves compose's `${APP_IMAGE_TAG:-sha-local}` default — whatever the
+  last on-box build produced, not what the pipeline last deployed. Then re-check
+  `DNSNames` and `/healthz` over both IPv4 and IPv6:
 
   ```bash
+  export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')
   docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml \
     up -d --force-recreate
   curl -4fsS https://thingery.dev/healthz && curl -6fsS https://thingery.dev/healthz

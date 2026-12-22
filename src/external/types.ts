@@ -19,8 +19,8 @@ export type ExternalPriceBasis = "fixed" | "auction" | "cash" | "credit" | "exch
 /** external_listings.stock_state. */
 export type ExternalStockState = "in_stock" | "one_off" | "auction_live" | "unknown";
 
-/** How a source authenticates (spec §3): anonymous, a bearer token (Discogs
- *  PAT, optional Reverb token), or OAuth2 client-credentials (eBay, Allegro,
+/** How a source authenticates (spec §3): anonymous, a bearer token (optional
+ *  Reverb token), or OAuth2 client-credentials (eBay, Allegro,
  *  Marktplaats at signup). The registry carries env NAMES only — values live
  *  in VPS env (THI-4575 T5: never in the repo, never logged). */
 export type ExternalAuthMode = "none" | "bearer_token" | "client_credentials";

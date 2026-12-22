@@ -124,9 +124,70 @@ describe("ebay adapter — §7 mapping (fixture offline)", () => {
     expect(auction!.currency).toBe("USD"); // verbatim — no FX anywhere
     expect(auction!.condition).toBe("good"); // 4000 Very Good
     expect(auction!.source_url).toBe("https://www.ebay.co.uk/itm/987654321098");
+    // THI-4994: primary image first, additionalImages appended.
+    expect(auction!.images).toEqual([
+      "https://i.ebayimg.com/images/g/test2/s-l500.jpg",
+      "https://i.ebayimg.com/images/g/nikon2/s-l1600.jpg",
+    ]);
 
     expect(refurb!.condition).toBe("like_new"); // 2000 Certified Refurbished
     expect(refurb!.source_url).toBe("https://www.ebay.de/itm/555000111222");
+    // THI-4994: EU marketplace shape — summary carries additionalImages but
+    // NO primary `image`; harvest must not store `{}` (prod evidence:
+    // 194 imageless ebay rows, 97% EBAY_FR/EBAY_ES/EBAY_DE, 2026-12-21).
+    expect(refurb!.images).toEqual([
+      "https://i.ebayimg.com/images/g/thinkpad1/s-l1600.jpg",
+      "https://i.ebayimg.com/images/g/thinkpad2/s-l1600.jpg",
+    ]);
+  });
+
+  it("harvests images https-only from image + additionalImages, capped at 10 (THI-4994)", async () => {
+    const impl: typeof fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/identity/v1/oauth2/token")) {
+        return new Response(JSON.stringify({ access_token: FIXTURE.access_token_fixture, expires_in: FIXTURE.expires_in_fixture }), { status: 200 });
+      }
+      if (url.includes("/item_summary/search")) {
+        const rows = [
+          {
+            itemId: "v1|900000000001|0",
+            title: "Mixed image sources row",
+            price: { value: "10.00", currency: "EUR" },
+            conditionId: "3000",
+            itemWebUrl: "https://www.ebay.com/itm/900000000001",
+            image: { "imageUrl": "https://i.ebayimg.com/images/g/primary/s-l500.jpg" },
+            additionalImages: [
+              { "imageUrl": "http://i.ebayimg.com/images/g/insecure/s-l1600.jpg" }, // non-https → skipped
+              { "imageUrl": "https://i.ebayimg.com/images/g/addl1/s-l1600.jpg" },
+              { "imageUrl": "not a url" }, // unparseable → skipped
+              { "imageUrl": "https://i.ebayimg.com/images/g/addl2/s-l1600.jpg" },
+            ],
+          },
+          {
+            itemId: "v1|900000000002|0",
+            title: "Additional images cap at 10",
+            price: { value: "20.00", currency: "EUR" },
+            conditionId: "3000",
+            itemWebUrl: "https://www.ebay.com/itm/900000000002",
+            additionalImages: Array.from({ length: 14 }, (_, i) => ({
+              "imageUrl": `https://i.ebayimg.com/images/g/cap${i}/s-l1600.jpg`,
+            })),
+          },
+        ];
+        return new Response(JSON.stringify({ total: 2, itemSummaries: rows }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    const page = await adapter({ fetchImpl: impl }).search(Q, 1);
+    expect(page.listings.length).toBe(2);
+    const [mixed, capped] = page.listings;
+    expect(mixed!.images).toEqual([
+      "https://i.ebayimg.com/images/g/primary/s-l500.jpg",
+      "https://i.ebayimg.com/images/g/addl1/s-l1600.jpg",
+      "https://i.ebayimg.com/images/g/addl2/s-l1600.jpg",
+    ]);
+    expect(capped!.images.length).toBe(10); // cap_per_query harvest bound
+    expect(capped!.images[0]).toBe("https://i.ebayimg.com/images/g/cap0/s-l1600.jpg");
   });
 
   it("counts §7 drops: unmapped condition, malformed id, non-https URL", async () => {

@@ -668,6 +668,142 @@ export function renderBuyerPaymentDeadlineReminder(p: OrderFacts & { paymentDead
   });
 }
 
+// --- Price offers (THI-4931, PR 1a THI-4936) ---------------------------------
+// One generic renderer for the whole offer.* vocabulary: copy table keyed by
+// event type + the shared orderEmail layout. Adding an offer event means one
+// table row (src/offers.ts OFFER_SUBJECTS carries the matching subject) — the
+// switch in renderOrderEmail is closed over the emitted vocabulary, so new
+// events must be registered in both tables (typecheck catches neither; the
+// delivery dead-letter path catches a miss at send time).
+const OFFER_EMAIL_COPY: Record<string, {
+  tag: string; tone: TagTone; heading: string; intro: string; paragraph: string;
+  /** Extra closing line (payment window copy on accept events). */
+  outro?: string;
+}> = {
+  "seller.offer_received": {
+    tag: "New offer", tone: "normal",
+    heading: "A buyer made an offer on your listing.",
+    intro: "You received an offer on your listing. Decide within 72 hours:",
+    paragraph: "You can accept the offer, decline it, or send a counteroffer from the listing page.",
+  },
+  "seller.offer_countered": {
+    tag: "New offer", tone: "normal",
+    heading: "The buyer sent a new counteroffer.",
+    intro: "The buyer responded to your counteroffer. Decide within 72 hours:",
+    paragraph: "You can accept the counteroffer, decline it, or counter again from the listing page.",
+  },
+  "seller.offer_accepted": {
+    tag: "Offer accepted", tone: "normal",
+    heading: "The buyer accepted your counteroffer.",
+    intro: "Your counteroffer was accepted. An order was created at the agreed price:",
+    paragraph: "The order awaits the buyer's payment. You will hear from us when it lands.",
+  },
+  "seller.offer_rejected": {
+    tag: "Offer declined", tone: "info",
+    heading: "The buyer declined your counteroffer.",
+    intro: "The buyer declined your counteroffer:",
+    paragraph: "The listing stays up — other buyers can still make offers or order it directly.",
+  },
+  "seller.offer_expired": {
+    tag: "Offer expired", tone: "info",
+    heading: "The offer expired unanswered.",
+    intro: "No answer came in time, so the offer expired:",
+    paragraph: "The listing stays up — other buyers can still make offers or order it directly.",
+  },
+  "seller.offer_auto_accepted": {
+    tag: "Auto-accepted", tone: "normal",
+    heading: "An offer met your auto-accept price.",
+    intro: "A buyer offered at or above your auto-accept threshold, so the system accepted it:",
+    paragraph: "An order was created and awaits the buyer's payment.",
+  },
+  "seller.offer_cancelled": {
+    tag: "Offer withdrawn", tone: "info",
+    heading: "The buyer withdrew their offer.",
+    intro: "The buyer withdrew their offer:",
+    paragraph: "The listing stays up — other buyers can still make offers or order it directly.",
+  },
+  "seller.offer_payment_timeout": {
+    tag: "Payment window closed", tone: "info",
+    heading: "The accepted offer went unpaid.",
+    intro: "The buyer did not pay within 24 hours, so the order was cancelled:",
+    paragraph: "The listing is back up — other buyers can still make offers or order it directly.",
+  },
+  "buyer.offer_countered": {
+    tag: "Counteroffer", tone: "normal",
+    heading: "The seller sent you a counteroffer.",
+    intro: "The seller responded to your offer. Decide within 72 hours:",
+    paragraph: "You can pay the counteroffer price now, decline it, or counter again from the listing page.",
+  },
+  "buyer.offer_accepted": {
+    tag: "Offer accepted", tone: "normal",
+    heading: "Your offer was accepted.",
+    intro: "The seller accepted your offer. An order was created at the agreed price:",
+    paragraph: "Pay within 24 hours to lock it in — after that the order expires and the item goes back up for sale.",
+    outro: "Pay within 24 hours: the window closes after that and the order is cancelled.",
+  },
+  "buyer.offer_auto_accepted": {
+    tag: "Auto-accepted", tone: "normal",
+    heading: "Your offer met the seller's auto-accept price.",
+    intro: "Your offer was accepted automatically. An order was created at the agreed price:",
+    paragraph: "Pay within 24 hours to lock it in — after that the order expires and the item goes back up for sale.",
+    outro: "Pay within 24 hours: the window closes after that and the order is cancelled.",
+  },
+  "buyer.offer_rejected": {
+    tag: "Offer declined", tone: "info",
+    heading: "Your offer was declined.",
+    intro: "The seller declined your offer:",
+    paragraph: "You can send a new offer, or order the item at the listed price. Sellers can set a minimum price below which offers are declined automatically.",
+  },
+  "buyer.offer_expired": {
+    tag: "Offer expired", tone: "info",
+    heading: "Your offer expired unanswered.",
+    intro: "The seller did not respond within 72 hours, so your offer expired:",
+    paragraph: "You can send a new offer, or order the item at the listed price.",
+  },
+  "buyer.offer_cancelled": {
+    tag: "Offer withdrawn", tone: "info",
+    heading: "Your offer was withdrawn.",
+    intro: "This is a confirmation that the offer was withdrawn:",
+    paragraph: "You can send a new offer, or order the item at the listed price.",
+  },
+  "buyer.offer_payment_timeout": {
+    tag: "Payment window closed", tone: "info",
+    heading: "The offer payment window closed.",
+    intro: "The accepted offer was not paid within 24 hours, so the order was cancelled:",
+    paragraph: "The item went back up for sale. You can order it at the listed price or send a new offer.",
+  },
+};
+
+function renderOfferEmail(
+  eventType: string,
+  str: (k: string) => string | undefined,
+  facts: OrderFacts,
+): RenderedEmail {
+  const copy = OFFER_EMAIL_COPY[eventType];
+  if (!copy) throw new Error(`renderOfferEmail: no copy registered for ${eventType}`);
+  const details: Array<[string, string]> = [];
+  const reason = str("reason");
+  if (reason === "floor") {
+    // Floor auto-reject: tell the buyer why, without shaming the seller.
+    details.push(["Reason", "Below the seller's minimum offer price."]);
+  } else if (reason) {
+    details.push(["Reason", reason]);
+  }
+  return orderEmail({
+    subject: `${facts.itemTitle} — offer update — Thingery`,
+    intro: copy.intro,
+    layout: {
+      tag: copy.tag,
+      tone: copy.tone,
+      heading: copy.heading,
+      paragraph: copy.paragraph,
+    },
+    facts,
+    details,
+    outro: copy.outro,
+  });
+}
+
 export function renderBuyerOrderCancelled(p: OrderFacts & { reason: string }): RenderedEmail {
   // Refund follow-up decided on the RAW reason code (the fan-out contract),
   // never on the translated display text. (THI-1585)
@@ -1601,6 +1737,25 @@ export function renderOrderEmail(
     case "ops.seller_notice":
     case "ops.seller_notice.v1":
       return renderSellerNotice(payload);
+    // Price offers (THI-4931, PR 1a THI-4936): one generic case group for the
+    // whole offer vocabulary — copy table keyed by event type in
+    // renderOfferEmail. Adding a new offer event never touches this switch.
+    case "seller.offer_received":
+    case "seller.offer_countered":
+    case "seller.offer_accepted":
+    case "seller.offer_rejected":
+    case "seller.offer_expired":
+    case "seller.offer_auto_accepted":
+    case "seller.offer_cancelled":
+    case "seller.offer_payment_timeout":
+    case "buyer.offer_countered":
+    case "buyer.offer_accepted":
+    case "buyer.offer_auto_accepted":
+    case "buyer.offer_rejected":
+    case "buyer.offer_expired":
+    case "buyer.offer_cancelled":
+    case "buyer.offer_payment_timeout":
+      return renderOfferEmail(eventType, str, facts);
     default:
       throw new Error(`renderOrderEmail: unknown event type ${eventType}`);
   }

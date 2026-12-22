@@ -77,6 +77,12 @@ export interface CreateOrderInput {
   /** Buyer's choice after a correction was offered (PR3 wires it into
    *  create_order's input). Only "keep_original" exists today. */
   verificationChoice?: "keep_original";
+  /** Offer handoff (price-offers spec §Order handoff): the agreed offer
+   *  price snapshotted into orders.price_cents instead of the listed price.
+   *  Shipping resolution, fees and every other order-machine read consume
+   *  the stored orders.price_cents and are unchanged. Direct orders never
+   *  pass it — absent ⇒ byte-identical legacy behavior. */
+  priceOverrideCents?: number;
 }
 
 /** payments configured deployment-wide AND seller payout-ready (§11.2). */
@@ -298,6 +304,10 @@ export async function createOrder(
     if (row.seller_id === input.buyerId) {
       throw new OrderFlowError("self_order", "Sellers cannot order their own item.");
     }
+    // Offer handoff: the agreed price replaces the listed price for this
+    // order only — the listing itself is untouched (a rejected/failed offer
+    // order frees the item at its original listed price).
+    const salePriceCents = input.priceOverrideCents ?? row.price_cents;
 
     // F8 — abuse caps before reserving anything.
     const pending = await db.query<{ n: number }>(
@@ -349,7 +359,7 @@ export async function createOrder(
     // the refusals here — preview and execute can never disagree.
     const cardOnly = cfg.cardOnlyMode
       ? cardOnlyOrderability(cfg, {
-          priceCents: row.price_cents,
+          priceCents: salePriceCents,
           payoutReady: payout.ready,
           country: payout.country,
           paypalEligible: paypalEligibleFor(cfg, paypalSettings, row.currency),
@@ -366,7 +376,7 @@ export async function createOrder(
       : cfg.stripePaymentsEnabled && payout.ready;
     const mode = input.paymentMode ?? (derivedStripe ? "stripe" : "off_platform");
     if (cardOnly) {
-      if (row.price_cents === 0) {
+      if (salePriceCents === 0) {
         throw new OrderFlowError(
           "free_item_not_orderable",
           "Free items cannot be ordered with card payment on this deployment.",
@@ -462,7 +472,7 @@ export async function createOrder(
            shipping_verification)
          VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7, $8, $9::jsonb, $10, $11::jsonb) RETURNING *`,
         [
-          input.itemId, row.seller_id, input.buyerId, mode, row.price_cents,
+          input.itemId, row.seller_id, input.buyerId, mode, salePriceCents,
           fulfillment === "pickup" ? 0 : row.shipping_price_cents, row.currency,
           fulfillment, JSON.stringify(input.shippingAddress ?? {}), deadline,
           shippingVerification === null ? null : JSON.stringify(shippingVerification),

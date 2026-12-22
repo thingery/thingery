@@ -52,6 +52,7 @@
     "backfill:reencode": "tsx scripts/reencode-existing-uploads.ts",
     "backfill:embeddings": "tsx scripts/backfill-embeddings.ts",
     "backfill:address-default": "tsx scripts/backfill-first-default-address.ts",
+    "backfill:external-images": "tsx scripts/backfill-external-images.ts",
     "docs:tools": "tsx scripts/gen-tool-docs.ts",
     "openapi:lint": "tsx scripts/gen-openapi-doc.ts && redocly lint --extends recommended .openapi-bridge.json",
     "gen:mcpb-manifest": "tsx scripts/gen-mcpb-manifest.ts",

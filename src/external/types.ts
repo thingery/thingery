@@ -131,6 +131,14 @@ export interface ExternalAdapter {
   readonly sourceKey: string;
   search(query: ExternalBackfillQuery, page: number): Promise<AdapterPage>;
   fetchOne(externalId: string): Promise<FetchOneResult>;
+  /** Image-only re-fetch of one id (THI-4994 backfill): the https-harvested
+   *  image URLs (same ingest harvest: https-only, cap 10) the source serves
+   *  for this listing TODAY. `[]` = listing exists, no images at source;
+   *  `null` = listing gone (404/410 — skipped by the caller, it retires via
+   *  the normal probe/TTL sweep, never deleted here). Optional: sources
+   *  without a per-id read simply don't implement it. Transport/auth errors
+   *  throw (status codes only — never bodies, T5). */
+  fetchImages?(externalId: string): Promise<string[] | null>;
 }
 
 /** Injectable seams so tests run fully offline against recorded fixtures

@@ -163,3 +163,27 @@ describe("reverb adapter — fetchOne revalidation probe", () => {
     await expect(adapter({ fetchImpl: fetch }).fetchOne("91142514")).rejects.toMatchObject({ status: 500 });
   });
 });
+
+describe("reverb adapter — fetchImages (THI-4994 image backfill)", () => {
+  it("harvests named-size photo links, full preferred, https-only", async () => {
+    const { fetch, calls } = fixtureFetch({
+      id: 91142514,
+      photos: [
+        { _links: { full: { href: "https://rvb-img.reverb.com/image/full.jpg" }, thumbnail: { href: "https://rvb-img.reverb.com/image/t.jpg" } } },
+        { _links: { large_crop: { href: "http://rvb-img.reverb.com/image/insecure.jpg" } } }, // dropped: not https
+      ],
+    });
+    const a = adapter({ fetchImpl: fetch });
+    expect(await a.fetchImages!("91142514")).toEqual(["https://rvb-img.reverb.com/image/full.jpg"]);
+    expect(calls[0]!.url).toContain("/listings/91142514");
+  });
+
+  it("404/410 → null (gone — caller skips); no photos → [] (honest no-source-images)", async () => {
+    const notFound = fixtureFetch({ error: "gone" }, 404);
+    expect(await adapter({ fetchImpl: notFound.fetch }).fetchImages!("91142514")).toBeNull();
+    const gone = fixtureFetch({ error: "gone" }, 410);
+    expect(await adapter({ fetchImpl: gone.fetch }).fetchImages!("91142514")).toBeNull();
+    const bare = fixtureFetch({ id: 91142514, photos: [] });
+    expect(await adapter({ fetchImpl: bare.fetch }).fetchImages!("91142514")).toEqual([]);
+  });
+});

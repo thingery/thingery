@@ -74,6 +74,12 @@ DRAIN_DIRNAME="drains"
 ROLLUP_DIRNAME="rollups"
 DRAIN_TTL_MIN=$((48 * 60)) # prune drain files older than 48 h
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# THI-5019: the compose file hard-fails on an unpinned APP_IMAGE_TAG (:? guard),
+# so resolve the pin (env -> pin file -> running container) before any compose
+# call; aborts loudly when nothing resolves.
+source "$SCRIPT_DIR/app-image-pin.inc.sh"
+
 usage() {
   sed -n '/^# Usage/,/^# Env:/p' "$0" | sed 's/^# \{0,1\}//'
 }

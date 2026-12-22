@@ -503,7 +503,25 @@ repo variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_ENABLED=true`, and the
 `DEPLOY_ENABLED` is the arm switch: while it is unset the job skips on every push, and
 deploys fall back to the manual equivalent below. The workflow itself only opens the
 SSH session — the deploy steps execute server-side via the forced-command wrapper
-`/usr/local/bin/thingery-deploy.sh` (§5.0). It applies `db/schema.sql`
+`/usr/local/bin/thingery-deploy.sh` (§5.0).
+
+**`.env` must stay readable by the deploy user (THI-5152).** The wrapper and every
+compose call in it run as the `deploy` user, and compose loads `/opt/thingery/.env`
+from the project dir for interpolation while the wrapper `sed`s its pins
+(`APP_IMAGE_TAG` / `WEB_IMAGE_TAG` / `DEPLOY_STRICT_DIGEST`) out of it. If a root-side
+edit replaces the file — e.g. `sudo sed -i`, which renames a root-owned temp over it —
+and leaves it `root:root 0600`, every push deploy dies at the first compose call with
+`open /opt/thingery/.env: permission denied` right after the git fast-forward. The
+running release keeps serving, but nothing on main can land. Repair is one line, then
+re-run the failed deploy:
+
+```bash
+sudo chown root:deploy /opt/thingery/.env && sudo chmod 0640 /opt/thingery/.env
+```
+
+This exact failure hit deploys #744/#746 on 2026-12-22 after a routine root `.env`
+edit; `chown root:deploy` + rerun restored green with no other change. Re-apply the
+ownership after every root edit of the file. It applies `db/schema.sql`
 (idempotent) **before** rebuilding — expand-phase
 migrations are additive, so the running containers ignore them while the new code may
 require the new columns; applying first avoids a window where authenticated traffic hits
@@ -747,6 +765,15 @@ Setup:
    sudo adduser --disabled-password --gecos '' deploy   # no sudo, no other keys
    sudo usermod -aG docker deploy                       # just enough to run compose
    sudo chown -R deploy:deploy /opt/thingery            # app tree owner
+   ```
+
+   Once `.env` holds real secrets, tighten it to `root:deploy 0640` (root-owned so the
+   deploy user cannot tamper, deploy-group-readable because the deploy wrapper and
+   compose must interpolate it — see the THI-5152 note in §5 for the failure mode when
+   this regresses):
+
+   ```bash
+   sudo chown root:deploy /opt/thingery/.env && sudo chmod 0640 /opt/thingery/.env
    ```
 
 2. **VPS: the deploy wrapper** (canonical deploy steps, root-owned so only the

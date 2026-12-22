@@ -73,6 +73,13 @@ MCP surface change, attribution mandatory from day 1.**
    per source (eBay: 6 h revalidation / 24 h stale / 48 h remove / 7-day raw
    purge; registry-tunable).
 
+   *Amendment, 2026-12-21.* "Every external listing surface" no longer means the
+   listing card. A card shows the source chip over the photo and the observation
+   date on its meta line ("Good · Seen Dec 21, 2026"), so the source is still named
+   and the data is still dated. The full attribution, the "verify availability at
+   source" disclaimer and the per-source note render on the listing's detail page,
+   one tap away. Chat and MCP surfaces keep naming the source on each result.
+
 ## Alternatives considered (from THI-4573 §4) and rejected for Phase 1
 
 - **B. Affiliate-wrapped redirector** — same redirector, outbound hop wrapped in

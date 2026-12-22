@@ -40,6 +40,10 @@ import { orderFlowConfig } from "./config.js";
 // source of truth — preview can never disagree with create_order's offer).
 import { paypalDirectOrderability } from "./paypal-direct.js";
 import { cancelOrder, cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder, getOrderView, listOrdersForAccount, MAX_ORDER_LIST_LIMIT, ORDER_ROLES, OrderFlowError, paypalEligibleFor, sellerPayPalDirectSettings, sellerPayoutGate, shareShippingAddress, shippingAddressConsent, shippingAddressForSeller, labelBasisForSeller, shippingVerificationFor, type CardOnlyOrderabilityReason, type OrderRole } from "./order-flow.js";
+// Price offers (spec docs/specs/price-offers.md, THI-4936 core / THI-4938 tools):
+// the MCP surface wraps the PR-1 core — no offer state machine lives here.
+import { createOffer, MAX_MONEY_CENTS, OfferError, type OfferRow } from "./offers.js";
+import { acceptOffer, cancelOffer, counterOffer, rejectOffer } from "./offers-lifecycle.js";
 import { ORDER_STATUSES, type OrderStatus } from "./orders.js";
 import { getSellerSummary, SellerNotFoundError, SELLER_LISTINGS_MAX_LIMIT, SELLER_LISTINGS_MAX_OFFSET } from "./sellers.js";
 import { listSellerReviews, ReviewError } from "./reviews.js";
@@ -150,6 +154,11 @@ export const PROTECTED_TOOLS: ReadonlySet<string> = new Set([
   "get_order",
   "share_shipping_address",
   "my_orders",
+  // Price offers (spec docs/specs/price-offers.md, THI-4938): per-account,
+  // party-scoped data — the same 401-challenge treatment as the order tools.
+  "make_offer",
+  "respond_to_offer",
+  "my_offers",
   "cancel_order",
   "record_tracking",
   "buy_shipping_label",
@@ -607,6 +616,173 @@ function orderToPublic(order: Parameters<typeof getOrderView>[0] extends never ?
       (order.buyer_protection_fee_cents ?? 0),
   };
 }
+/** Price-offer payload for tool responses (price-offers spec §MCP, THI-4938).
+ *  The counter chain is navigable via parent_offer_id; seller rule amounts
+ *  (floor, auto-accept) are never disclosed — arrival outcomes only. Derived
+ *  countdowns (expires_in_seconds, payment_window_seconds) are added by the
+ *  listing tool; undefined fields drop via JSON.stringify as everywhere else. */
+function offerToPublic(o: OfferRow & { item_title?: string | null }) {
+  return {
+    id: o.id,
+    item_id: o.item_id,
+    item_title: o.item_title ?? undefined,
+    amount_cents: o.amount_cents,
+    currency: o.currency,
+    status: o.status,
+    parent_offer_id: o.parent_offer_id,
+    order_id: o.order_id,
+    created_by: o.created_by,
+    expires_at: o.expires_at,
+    decided_at: o.decided_at,
+    created_at: o.created_at,
+  };
+}
+
+/** Offer-tool shipping-address resolution (price-offers spec §accept, built
+ *  on PR-1's "address collected by the accept path"): shippable items need
+ *  the BUYER's address when an offer is accepted or auto-accepts — the buyer
+ *  types it or points at a saved address, falling back to their saved
+ *  default; when the seller acts, the buyer's saved default address is the
+ *  only automatic source, and seller-supplied addresses are refused (an
+ *  order must never ship to an address the buyer never gave on-platform).
+ *  Pickup (local tier) ignores addresses. No resolved address defers to the
+ *  lifecycle's shipping_address_required error. */
+async function offerShippingAddress(
+  offer: OfferRow,
+  callerSide: "buyer" | "seller",
+  addressId?: string,
+  typed?: { name: string; line1: string; line2?: string; city: string; postal_code: string; country: string },
+): Promise<{ error: CallToolResult } | { address: Parameters<typeof createOrder>[0]["shippingAddress"] }> {
+  const snapshot = (a: AccountAddressRow) => ({
+    name: a.name,
+    line1: a.line1,
+    ...(a.line2 ? { line2: a.line2 } : {}),
+    city: a.city,
+    postal_code: a.postal_code,
+    country: a.country,
+  });
+  if (!addressId && !typed) {
+    const item = await pool.query<{ shipping_tier: string }>("SELECT shipping_tier FROM items WHERE id = $1", [offer.item_id]);
+    if (item.rows[0]?.shipping_tier === "local") return { address: undefined };
+    // Buyer's saved default is the single automatic source (buyer acting:
+    // their own; seller acting: the buyer's). Missing default ⇒ undefined —
+    // acceptOffer then refuses with shipping_address_required and its
+    // machinery compensates the offer back to pending.
+    const def = await defaultAddress(offer.buyer_id);
+    return def ? { address: snapshot(def) } : { address: undefined };
+  }
+  if (callerSide === "seller") {
+    return { error: err("Only the buyer can supply a shipping address (shipping_address or address_id); the buyer's saved default address is used automatically.", "invalid_request") };
+  }
+  if (addressId) {
+    let saved: AccountAddressRow;
+    try {
+      saved = await getOwnedAddress(offer.buyer_id, addressId);
+    } catch (e) {
+      if (e instanceof AddressNotFoundError) return { error: err("Address not found", "not_found") };
+      throw e;
+    }
+    return { address: snapshot(saved) };
+  }
+  try {
+    return { address: { ...typed!, country: normalizeCountryCode(typed!.country) } };
+  } catch (e) {
+    if (e instanceof CountryCodeError) return { error: err(e.message, "invalid_address") };
+    throw e;
+  }
+}
+
+/** Price-offer handoff for create_order (price-offers spec §MCP, THI-4938).
+ *  offer_id names a price offer; only its ACCEPTED state can produce an
+ *  order, always at the agreed price:
+ *  - accepted + linked order (the normal accept path) → the order is
+ *    returned as-is while it is still payable — an idempotent unlock; the
+ *    24 h window IS the order's payment_deadline, enforced by the orders
+ *    sweep, so this branch never re-creates or re-prices;
+ *  - accepted + no order (crash orphan between the CAS and the order
+ *    create) → the order is created now at the agreed price and linked
+ *    back, mirroring completeAcceptance's link statement;
+ *  - every other status refuses with a per-state code — an offer is never
+ *    silently re-priced and a pending offer never auto-accepts.
+ *  The caller must be the offer's buyer; an item_id passed alongside must
+ *  match. Address handling is the plain path's (typed/saved/default). */
+async function createOrderFromOffer(
+  buyerId: string,
+  offerId: string,
+  itemId: string | undefined,
+  shippingAddress: Parameters<typeof createOrder>[0]["shippingAddress"],
+  opts: { addressId?: string; paymentMode?: "stripe" | "off_platform"; verificationChoice?: "keep_original" },
+): Promise<CallToolResult> {
+  const found = await pool.query<OfferRow>("SELECT * FROM item_offers WHERE id = $1", [offerId]);
+  const offer = found.rows[0];
+  if (!offer) return err("Offer not found.", "not_found");
+  if (offer.buyer_id !== buyerId) return err("Only the buyer of an offer can order with it.", "not_participant");
+  if (itemId && itemId !== offer.item_id) return err("item_id does not match this offer's item.", "invalid_request");
+  switch (offer.status) {
+    case "accepted": {
+      if (offer.order_id) {
+        const existing = await getOrderView(offer.order_id, buyerId);
+        if (existing && existing.status === "pending") {
+          return ok({
+            order: orderToPublic(existing),
+            payment_url: existing.payment_url,
+            offer: offerToPublic(offer),
+            next_steps: [
+              "This order was created when the offer was accepted — pay via payment_url within the 24 h window (order.payment_deadline)",
+              "Track with get_order",
+            ],
+          });
+        }
+        return err(
+          "The order created when this offer was accepted is no longer payable — it was cancelled after the 24 h payment window. Place a new offer.",
+          "offer_payment_window_closed",
+        );
+      }
+      // Crash orphan: create the order now at the agreed price and link it
+      // with completeAcceptance's exact conditional statement. AddressSuggestedError
+      // is rethrown — the create_order handler's catch maps it with its
+      // verification payload.
+      try {
+        const { order, paymentUrl } = await createOrder({
+          buyerId,
+          itemId: offer.item_id,
+          shippingAddress,
+          paymentMode: opts.paymentMode,
+          verificationChoice: opts.verificationChoice,
+          priceOverrideCents: offer.amount_cents,
+        });
+        await pool.query(
+          "UPDATE item_offers SET order_id = $2 WHERE id = $1 AND status = 'accepted' AND order_id IS NULL",
+          [offer.id, order.id],
+        );
+        if (opts.addressId) await markAddressUsed(buyerId, opts.addressId);
+        return ok({
+          order: orderToPublic(order),
+          payment_url: paymentUrl,
+          offer: offerToPublic(offer),
+          next_steps: [
+            paymentUrl ? "Open payment_url to pay with card — the order expires unpaid in 24h" : "Agree payment directly with the seller (off-platform)",
+            "Track with get_order",
+          ],
+        });
+      } catch (e) {
+        if (e instanceof OrderFlowError) return err(e.message, e.code);
+        throw e;
+      }
+    }
+    case "pending":
+      return err("This offer is still pending — only the seller can accept it. Ordering needs an accepted offer.", "offer_not_accepted");
+    case "countered":
+      return err("The open offer in this chain is a counter — respond to it with respond_to_offer or make a new move; ordering needs an accepted offer.", "offer_countered");
+    case "expired":
+      return err("This offer expired unanswered.", "offer_expired");
+    case "expired_unpaid":
+      return err("This offer was accepted but its 24 h payment window closed without payment — the order was cancelled. Place a new offer.", "offer_expired_unpaid");
+    default:
+      return err(`Offer is ${offer.status}; it can no longer produce an order.`, "offer_terminal");
+  }
+}
+
 /** THI-360 PR 2 (spec rev 2): buyer-intent payload for tool output — id,
  *  q, filters, muted (+ unread_matches on list reads), created_at. Never
  *  the embedding vector or buyer_id; unset filters are omitted so agents
@@ -2227,9 +2403,15 @@ export function registerTools(
         "buyer_protection_fee_cents — one extra 'Buyer protection' line in the same " +
         "Checkout charge (0 on off_platform); tell the buyer the total before they pay. On off_platform " +
         "orders the seller cannot see the address until you agree with share_shipping_address " +
-        "after they confirm payment. Requires authentication (buyer account)." + paypalDirectOrderSuffix,
+        "after they confirm payment. Price offers: pass offer_id of an ACCEPTED offer (see make_offer/respond_to_offer) " +
+        "instead of item_id to order at the offer's agreed price — the 24 h payment window started when the offer was " +
+        "accepted, replaying with the same offer_id returns the existing order until the window closes, and every other " +
+        "offer state refuses (a pending offer never auto-accepts). Requires authentication (buyer account)." + paypalDirectOrderSuffix,
       inputSchema: {
-        item_id: z.string().uuid().describe("Item to order"),
+        item_id: z.string().uuid().optional().describe("Item to order — required unless offer_id names an accepted offer"),
+        offer_id: z.string().uuid().optional().describe(
+          "Order via an accepted price offer (make_offer/respond_to_offer): orders at the offer's agreed price; when given, item_id is optional and must match the offer's item",
+        ),
         address_id: z.string().uuid().optional().describe(
           "Ship to a saved address (from list_addresses) instead of typing shipping_address; mutually exclusive with it",
         ),
@@ -2293,6 +2475,16 @@ export function registerTools(
         }
       }
       try {
+        // Price-offer handoff (spec docs/specs/price-offers.md §MCP): the
+        // plain item_id path below is unchanged — same inputs, same result.
+        if (args.offer_id) {
+          return await createOrderFromOffer(seller.id, args.offer_id, args.item_id, shippingAddress, {
+            addressId,
+            paymentMode: args.payment_mode as "stripe" | "off_platform" | undefined,
+            verificationChoice: args.verification_choice as "keep_original" | undefined,
+          });
+        }
+        if (!args.item_id) return err("Provide item_id, or offer_id of an accepted offer.", "invalid_request");
         const { order, paymentUrl } = await createOrder({
           buyerId: seller.id,
           itemId: args.item_id,
@@ -2603,6 +2795,308 @@ export function registerTools(
       }
     },
   );
+
+  // Price offers (spec docs/specs/price-offers.md §MCP, THI-4938): thin MCP
+  // wrappers over the PR-1 core (src/offers.ts, src/offers-lifecycle.ts) —
+  // every status transition stays inside those modules' CAS discipline.
+  server.registerTool(
+    "make_offer",
+    {
+      title: "Make offer",
+      annotations: {
+        title: "Make offer",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      description:
+        "Offer a lower price on a first-party listing (referral listings from external shops refuse with code " +
+        "'external_not_supported'). Standing rules, enforced system-side: one pending offer per listing per buyer, " +
+        "max 5 offers per listing, 10 per buyer per day, 72 h answer window (expires_at). The outcome field tells you " +
+        "what happened: 'pending' (seller has the 72 h to respond), 'auto_accepted' (at or above the seller's " +
+        "auto-accept threshold — the item is ordered at YOUR price immediately; shippable items then need " +
+        "shipping_address or address_id, same rules as create_order), or 'rejected_by_floor' (below the seller's " +
+        "floor — the offer is terminal and the seller is never told about it). Seller rule amounts are never " +
+        "disclosed. Track with my_offers; respond via respond_to_offer; events ride list_notifications. " +
+        "Requires authentication (buyer account).",
+      inputSchema: {
+        item_id: z.string().uuid().describe("First-party listing to offer on"),
+        amount_cents: z.number().int().min(1).max(MAX_MONEY_CENTS).describe("Offered price in the listing's minor currency units (e.g. 8500 = 85.00 EUR)"),
+        address_id: z.string().uuid().optional().describe(
+          "Used only on auto-accept: ship to a saved address (from list_addresses) instead of typing shipping_address; mutually exclusive with it",
+        ),
+        shipping_address: z.object({
+          name: z.string().min(1).max(120),
+          line1: z.string().min(1).max(200),
+          line2: z.string().max(200).optional(),
+          city: z.string().min(1).max(80),
+          postal_code: z.string().min(1).max(20),
+          country: z.string().trim().toUpperCase().length(2)
+            .refine(isIsoCountryCode, "must be an ISO 3166-1 alpha-2 country code")
+            .describe("ISO 3166-1 alpha-2, e.g. 'IT' (case/whitespace-insensitive; stored normalized)"),
+        }).strict().optional().describe(
+          "Used only when the offer auto-accepts into an order on a shippable item; otherwise keep it for respond_to_offer",
+        ),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      if (args.address_id && args.shipping_address) {
+        return err("Provide either address_id or shipping_address, not both.", "invalid_request");
+      }
+      let shippingAddress: Parameters<typeof createOrder>[0]["shippingAddress"];
+      if (args.address_id) {
+        try {
+          const saved = await getOwnedAddress(seller.id, args.address_id);
+          shippingAddress = {
+            name: saved.name,
+            line1: saved.line1,
+            ...(saved.line2 ? { line2: saved.line2 } : {}),
+            city: saved.city,
+            postal_code: saved.postal_code,
+            country: saved.country,
+          };
+        } catch (e) {
+          if (e instanceof AddressNotFoundError) return err("Address not found", "not_found");
+          throw e;
+        }
+      } else if (args.shipping_address) {
+        try {
+          shippingAddress = { ...args.shipping_address, country: normalizeCountryCode(args.shipping_address.country) };
+        } catch (e) {
+          if (e instanceof CountryCodeError) return err(e.message, "invalid_address");
+          throw e;
+        }
+      }
+      try {
+        // Referral listings are not orderable, so offers would dead-end:
+        // refuse with a distinct code instead of a bare not_found (the ids
+        // never collide — external_listings is a separate table).
+        const ext = await pool.query("SELECT 1 FROM external_listings WHERE id = $1", [args.item_id]);
+        if (ext.rows.length > 0) {
+          return err("This is a referral listing from an external shop — offers are only supported on first-party Thingery listings.", "external_not_supported");
+        }
+        const res = await createOffer({ itemId: args.item_id, buyerId: seller.id, amountCents: args.amount_cents, shippingAddress });
+        const offer = offerToPublic(res.offer);
+        if (res.autoAccepted && res.orderId) {
+          const view = await getOrderView(res.orderId, seller.id);
+          return ok({
+            outcome: "auto_accepted",
+            offer,
+            order: view ? orderToPublic(view) : undefined,
+            payment_url: view?.payment_url ?? null,
+            next_steps: [
+              "The offer met the seller's auto-accept rule — the item is ordered at your price; pay via payment_url within 24 h (order.payment_deadline)",
+              "Track with get_order",
+            ],
+          });
+        }
+        if (res.autoRejected) {
+          return ok({
+            outcome: "rejected_by_floor",
+            offer,
+            note: "The offer is terminal and the seller will not see it (below their floor). You can offer again — up to the per-listing and daily limits.",
+          });
+        }
+        return ok({
+          outcome: "pending",
+          offer,
+          next_steps: [
+            "The seller has 72 h to accept, reject, or counter (see offer.expires_at); events ride list_notifications",
+            "Track with my_offers",
+          ],
+        });
+      } catch (e) {
+        if (e instanceof OfferError) return err(e.message, e.code);
+        return err(`make_offer failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "respond_to_offer",
+    {
+      title: "Respond to offer",
+      annotations: {
+        title: "Respond to offer",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      description:
+        "Act on a price offer you are party to (make_offer created it). action 'accept' — recipient only — buys the item " +
+        "at the offer price: the order is created immediately and the buyer has a 24 h payment window. Shippable items " +
+        "need the buyer's address: the buyer passes shipping_address or address_id, otherwise their saved default " +
+        "address is used; a seller accepting without any address on file gets code 'shipping_address_required' — ask " +
+        "the buyer (only the buyer can supply an address; a seller-typed one is refused). action 'reject' — recipient " +
+        "only — refuses. action 'counter' — recipient only, needs amount_cents — proposes a new price as a new offer in " +
+        "the chain (parent_offer_id links it); a buyer counter re-runs the system rules, so it can auto-accept or be " +
+        "floor-rejected on arrival. action 'withdraw' — the offer's author cancels their own pending offer (frees the " +
+        "one-pending-offer slot). Expired offers refuse with code 'offer_expired'. Track with my_offers; events ride " +
+        "list_notifications. Requires authentication.",
+      inputSchema: {
+        offer_id: z.string().uuid().describe("The offer to act on"),
+        action: z.enum(["accept", "reject", "counter", "withdraw"]),
+        amount_cents: z.number().int().min(1).max(MAX_MONEY_CENTS).optional()
+          .describe("Required for action 'counter': the new proposed price in minor currency units"),
+        address_id: z.string().uuid().optional().describe(
+          "Buyer only, used by accept/counter on shippable items: ship to a saved address instead of typing shipping_address; mutually exclusive with it",
+        ),
+        shipping_address: z.object({
+          name: z.string().min(1).max(120),
+          line1: z.string().min(1).max(200),
+          line2: z.string().max(200).optional(),
+          city: z.string().min(1).max(80),
+          postal_code: z.string().min(1).max(20),
+          country: z.string().trim().toUpperCase().length(2)
+            .refine(isIsoCountryCode, "must be an ISO 3166-1 alpha-2 country code")
+            .describe("ISO 3166-1 alpha-2, e.g. 'IT' (case/whitespace-insensitive; stored normalized)"),
+        }).strict().optional().describe(
+          "Buyer only, used by accept/counter on shippable items; without either field the buyer's saved default address is used",
+        ),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      if (args.action === "counter" && args.amount_cents === undefined) {
+        return err("counter requires amount_cents.", "invalid_request");
+      }
+      if (args.address_id && args.shipping_address) {
+        return err("Provide either address_id or shipping_address, not both.", "invalid_request");
+      }
+      try {
+        const found = await pool.query<OfferRow>("SELECT * FROM item_offers WHERE id = $1", [args.offer_id]);
+        const offer = found.rows[0];
+        if (!offer) return err("Offer not found.", "not_found");
+        const side: "buyer" | "seller" | null =
+          offer.buyer_id === seller.id ? "buyer" : offer.seller_id === seller.id ? "seller" : null;
+        if (!side) return err("Only the buyer or the seller of this offer can respond to it.", "not_participant");
+        const resolved = await offerShippingAddress(offer, side, args.address_id, args.shipping_address);
+        if ("error" in resolved) return resolved.error;
+        const shippingAddress = resolved.address;
+        switch (args.action) {
+          case "accept": {
+            const res = await acceptOffer(args.offer_id, seller.id, shippingAddress ? { shippingAddress } : {});
+            const view = await getOrderView(res.orderId, seller.id);
+            return ok({
+              outcome: "accepted",
+              offer: offerToPublic(res.offer),
+              order: view ? orderToPublic(view) : undefined,
+              payment_url: view?.payment_url ?? null,
+              next_steps: [
+                "The item is reserved at the agreed price — the buyer pays within 24 h (order.payment_deadline)",
+                "Track with get_order",
+              ],
+            });
+          }
+          case "reject": {
+            const rejected = await rejectOffer(args.offer_id, seller.id);
+            return ok({ outcome: "rejected", offer: offerToPublic(rejected) });
+          }
+          case "counter": {
+            const res = await counterOffer(args.offer_id, seller.id, args.amount_cents!, shippingAddress ? { shippingAddress } : {});
+            if (res.autoAccepted && res.orderId) {
+              const view = await getOrderView(res.orderId, seller.id);
+              return ok({
+                outcome: "auto_accepted",
+                offer: offerToPublic(res.counter),
+                order: view ? orderToPublic(view) : undefined,
+                payment_url: view?.payment_url ?? null,
+                next_steps: [
+                  "The counter met the auto-accept rule — the item is ordered at this price and the buyer pays within 24 h (order.payment_deadline)",
+                  "Track with get_order",
+                ],
+              });
+            }
+            return ok({
+              outcome: res.autoRejected ? "rejected_by_floor" : "countered",
+              offer: offerToPublic(res.counter),
+              ...(res.autoRejected ? { note: "The counter is terminal and the buyer will not see it (below their floor)." } : {}),
+            });
+          }
+          case "withdraw": {
+            const cancelled = await cancelOffer(args.offer_id, seller.id);
+            return ok({ outcome: "withdrawn", offer: offerToPublic(cancelled) });
+          }
+        }
+      } catch (e) {
+        if (e instanceof OfferError) return err(e.message, e.code);
+        if (e instanceof OrderFlowError) return err(e.message, e.code);
+        return err(`respond_to_offer failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "my_offers",
+    {
+      title: "My offers",
+      annotations: {
+        title: "My offers",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      description:
+        "List the authenticated account's price offers, newest first, as buyer and/or seller, optionally for one item. " +
+        "Rows carry status, the counter chain (parent_offer_id), and live countdowns: expires_in_seconds on pending " +
+        "offers (the 72 h answer window) and payment_window_seconds on accepted offers with an order (the 24 h pay " +
+        "window). Create with make_offer; act with respond_to_offer; events ride list_notifications. Requires authentication.",
+      inputSchema: {
+        role: z.enum(["buyer", "seller", "all"]).default("all"),
+        item_id: z.string().uuid().optional().describe("Only offers on this listing"),
+        limit: z.number().int().min(1).max(100).default(20),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      try {
+        const rolePredicate =
+          args.role === "buyer" ? "o.buyer_id = $1" : args.role === "seller" ? "o.seller_id = $1" : "(o.buyer_id = $1 OR o.seller_id = $1)";
+        const params: unknown[] = [seller.id];
+        if (args.item_id) params.push(args.item_id);
+        const rows = await pool.query<OfferRow & { item_title: string; order_payment_deadline: Date | null }>(
+          `SELECT o.*, i.title AS item_title, ord.payment_deadline AS order_payment_deadline
+           FROM item_offers o
+           JOIN items i ON i.id = o.item_id
+           LEFT JOIN orders ord ON ord.id = o.order_id
+           WHERE ${rolePredicate}${args.item_id ? " AND o.item_id = $2" : ""}
+           ORDER BY o.created_at DESC
+           LIMIT ${args.limit}`,
+          params,
+        );
+        const now = Date.now();
+        return ok({
+          count: rows.rows.length,
+          offers: rows.rows.map((o) => {
+            const pub: ReturnType<typeof offerToPublic> & {
+              role: "buyer" | "seller";
+              expires_in_seconds?: number;
+              payment_window_seconds?: number;
+            } = {
+              ...offerToPublic(o),
+              role: o.buyer_id === seller.id ? "buyer" : "seller",
+            };
+            if (o.status === "pending") {
+              pub.expires_in_seconds = Math.max(0, Math.round((o.expires_at.getTime() - now) / 1000));
+            } else if (o.status === "accepted" && o.order_payment_deadline) {
+              pub.payment_window_seconds = Math.max(0, Math.round((o.order_payment_deadline.getTime() - now) / 1000));
+            }
+            return pub;
+          }),
+        });
+      } catch (e) {
+        return err(`my_offers failed: ${describeError(e)}`);
+      }
+    },
+  );
+
   server.registerTool(
     "cancel_order",
     {

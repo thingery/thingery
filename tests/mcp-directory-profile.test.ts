@@ -214,10 +214,10 @@ describe("directory profile pin (registration-time gating)", () => {
     }
   });
 
-  it("default registration (no profile arg) is unchanged: all 40 base tools incl. every excluded one", () => {
+  it("default registration (no profile arg) is unchanged: all 43 base tools incl. every excluded one", () => {
     const { server, registered } = captureServer();
     registerTools(server, { seller: null });
-    expect(registered.size).toBe(43);    // The base surface carries every non-session excluded tool; the 3
+    expect(registered.size).toBe(46);    // The base surface carries every non-session excluded tool; the 3
     // session-only ones join only under a web session (next test).
     const baseExcluded = EXCLUDED_PIN.filter(
       (n) => !SESSION_ONLY_TOOLS.has(n) && !FLAG_CONDITIONAL_TOOLS.has(n),
@@ -246,13 +246,13 @@ describe("directory profile pin (registration-time gating)", () => {
   });
 
   it("session-only account tools (#249/#250) register on full but NEVER on directory", () => {
-    // The web session adds 3 account-settings tools to the full profile (43
-    // → 46); on the directory profile the same session still gets exactly
+    // The web session adds 3 account-settings tools to the full profile (46
+    // → 49); on the directory profile the same session still gets exactly
     // the 18 — account management cannot leak into the directory listing.
     const fakeSeller = { id: "11111111-1111-1111-1111-111111111111" } as import("../src/db.js").SellerRow;
     const full = captureServer();
     registerTools(full.server, { seller: fakeSeller, credential: "session" });
-    expect(full.registered.size).toBe(46);
+    expect(full.registered.size).toBe(49);
     for (const name of SESSION_ONLY_TOOLS) {
       expect(full.registered.has(name)).toBe(true);
     }
@@ -272,13 +272,13 @@ describe("directory profile pin (registration-time gating)", () => {
     try {
       const full = captureServer();
       registerTools(full.server, { seller: fakeSeller, credential: "session" });
-      expect(full.registered.size).toBe(47);
+      expect(full.registered.size).toBe(50);
       expect(full.registered.has("get_seller_balance")).toBe(true);
       // Anonymous full surface also gains it (handler 401s without a seller,
       // same parity as get_payout_setup).
       const anon = captureServer();
       registerTools(anon.server, { seller: null });
-      expect(anon.registered.size).toBe(44);
+      expect(anon.registered.size).toBe(47);
       expect(anon.registered.has("get_seller_balance")).toBe(true);
       // The directory profile NEVER lists it — account-scoped payout data,
  // with or without a session, with or without the flag.
@@ -370,9 +370,9 @@ describe("/mcp?profile=directory (HTTP, DB-free)", () => {
     }
   });
 
-  it("default /mcp (no param) still serves the full surface (43 tools for a non-session caller)", async () => {
+  it("default /mcp (no param) still serves the full surface (46 tools for a non-session caller)", async () => {
     const names = await toolNames("/mcp");
-    expect(names.length).toBe(43);
+    expect(names.length).toBe(46);
     for (const name of EXCLUDED_PIN.filter(
       (n) => !SESSION_ONLY_TOOLS.has(n) && !FLAG_CONDITIONAL_TOOLS.has(n),
     )) {
@@ -382,12 +382,12 @@ describe("/mcp?profile=directory (HTTP, DB-free)", () => {
 
   it("?profile=full is the same canonical full surface", async () => {
     const names = await toolNames("/mcp?profile=full");
-    expect(names.length).toBe(43);
+    expect(names.length).toBe(46);
   });
 
   it("empty ?profile= value falls back to the full surface", async () => {
     const names = await toolNames("/mcp?profile=");
-    expect(names.length).toBe(43);
+    expect(names.length).toBe(46);
   });
 
   it("initialize works anonymously on the profile URL (public reads stay free)", async () => {

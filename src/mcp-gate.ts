@@ -111,6 +111,11 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   "get_order",
   "share_shipping_address",
   "my_orders",
+  // Price offers (spec docs/specs/price-offers.md, THI-4938): the offer
+  // funnel (make → respond → order) joins the tool-call events.
+  "make_offer",
+  "respond_to_offer",
+  "my_offers",
   "cancel_order",
   "record_tracking",
   "buy_shipping_label",

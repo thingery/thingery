@@ -75,10 +75,6 @@ ROLLUP_DIRNAME="rollups"
 DRAIN_TTL_MIN=$((48 * 60)) # prune drain files older than 48 h
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# THI-5019: the compose file hard-fails on an unpinned APP_IMAGE_TAG (:? guard),
-# so resolve the pin (env -> pin file -> running container) before any compose
-# call; aborts loudly when nothing resolves.
-source "$SCRIPT_DIR/app-image-pin.inc.sh"
 
 usage() {
   sed -n '/^# Usage/,/^# Env:/p' "$0" | sed 's/^# \{0,1\}//'
@@ -172,6 +168,12 @@ if [ -n "$FROM_FILE" ]; then
   fi
 else
   # --- Logs window: the running app container (json-file or journald-backed ---
+  # THI-5019: the compose file hard-fails on an unpinned APP_IMAGE_TAG (:?
+  # guard), so resolve the pin (env -> pin file -> running container) before
+  # any compose call; aborts loudly when nothing resolves. Replay/test mode
+  # (--from-file) makes no compose call and skips the resolution entirely, so
+  # CI fixtures never need a pin.
+  source "$SCRIPT_DIR/app-image-pin.inc.sh"
   # `docker compose logs` — the same bytes the transient copy holds, from the
   # container's start to now. StartedAt bounds what it can prove.
   started_at=""

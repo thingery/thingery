@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-21T19:57:24.933Z",
+  "updatedAt": "2026-12-22T02:24:49.342Z",
   "vars": {
     "DEPLOY_ENABLED": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b",
     "DEPLOY_HOST": "5334e068a54032362f2caff0357e1d3586374019011c95c5727cd6de4e5c0ebd",
     "DEPLOY_USER": "b7bd55c11b781b0ccc43aa6e57f9dadf0660e9d1d4e27e0979ee43a407d454ae",
     "MERGE_FREEZE_ENFORCE": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b"
   },
-  "deployedSha": "8b8abae495315419bf16c4bb4d924ff809b946c8"
+  "deployedSha": "0ea8f1a2d6b12e8ad3ad93f54d6c15cd007c562f"
 }

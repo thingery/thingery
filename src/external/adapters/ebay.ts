@@ -224,5 +224,34 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
         throw err;
       }
     },
+    // Image-only re-fetch (THI-4994 backfill): the full item carries `image`
+    // + `additionalImages`; multi-variation items (the documented 400 from
+    // get_item_by_legacy_id, same trigger as fetchOne) fall back to the item
+    // group with candidates merged across variations in group order. Same
+    // https-only cap-10 harvest as ingest; dedupe stays the caller's job.
+    async fetchImages(externalId: string): Promise<string[] | null> {
+      const legacyId = encodeURIComponent(externalId);
+      try {
+        const item = await get(`/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id=${legacyId}`, ITEM_BY_LEGACY_ID);
+        return harvestImageUrls(imageCandidates(item), 10);
+      } catch (err) {
+        if (isItemGone(err)) return null;
+        if (!(err instanceof AdapterHttpError && err.endpoint === ITEM_BY_LEGACY_ID && err.status === 400)) throw err;
+      }
+      try {
+        const group = await get(`/buy/browse/v1/item/get_items_by_item_group?item_group_id=${legacyId}`, ITEMS_BY_GROUP);
+        const variations = Array.isArray(group.items) ? group.items.map(asObject).filter((v) => v !== null) : [];
+        if (variations.length === 0) throw new AdapterHttpError("ebay", ITEMS_BY_GROUP, 200, "bad_shape");
+        const merged: string[] = [];
+        for (const v of variations) {
+          merged.push(...harvestImageUrls(imageCandidates(v), 10));
+          if (merged.length >= 10) break;
+        }
+        return merged.slice(0, 10);
+      } catch (err) {
+        if (isItemGone(err)) return null;
+        throw err;
+      }
+    },
   };
 }

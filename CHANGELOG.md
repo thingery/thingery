@@ -10,6 +10,21 @@ may change without a major version bump.
 
 ## [Unreleased]
 
+### Removed
+
+- **The Discogs external source is retired (ADR 0015, THI-4885).** The adapter
+  called `GET /marketplace/search`, which does not exist on the Discogs API —
+  every scheduled run 404'd and ingested zero rows. EU-only offers were only
+  reachable through a hand-curated list of per-seller inventory endpoints with
+  free-text `ships_from` filtering, and the Discogs API Terms of Use prohibit
+  third-party redistribution, commercial use, and displaying content more than
+  six hours stale — incompatible with this project's ingest-and-republish
+  model. `discogs` is removed from the source registry, the adapter/fixture
+  and its tests are deleted, and the retirement is pinned by test so the
+  source cannot silently return. Self-hosters who set `DISCOGS_TOKEN` can
+  remove it; runs with `--source discogs` now fail closed at the provenance
+  gate. Nothing user-facing changes: no Discogs row was ever ingestable.
+
 ### Security
 
 - **CIMD clients advertising the "none" auth capability can now connect.** The Client ID

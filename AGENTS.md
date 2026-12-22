@@ -63,6 +63,13 @@ these rules.
    logs, or PR descriptions. Use `.env.example` placeholders only.
 4. **Small, verifiable tasks.** One PR = one purpose. If a task needs > ~300 changed lines,
    split it and say so in the issue.
+5. **Rehearsals never run against the production database (THI-4945).** Test rehearsals
+   (E2E flows, payment dry-runs, fixture data) run against the test database / a staging
+   stack. If a production rehearsal is ever truly unavoidable, it must (a) clean up every
+   fixture it created — sellers, items, orders — before finishing, and (b) generate no
+   owner-facing alerts: operator alerts are suppressed for sellers on test email domains
+   (`src/notify/test-domains.ts` — new fixture domains go there, one list). Fixtures must
+   self-clean; the owner's inbox is not a rehearsal log.
 
 ## Engineering standards
 

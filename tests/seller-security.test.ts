@@ -26,6 +26,7 @@ import { pool } from "../src/db.js";
 import { processStripeEvent, processStripeV2Notification } from "../src/webhooks-stripe.js";
 import { authenticatePassword, changeAccountEmail, sellerFromApiKey, newApiKey, hashPassword } from "../src/auth.js";
 import { diffExternalAccounts, fingerprintOf, requirementsAlertKey } from "../src/notify/seller-security.js";
+import { isTestDomainEmail, isTestEmailDomain } from "../src/notify/test-domains.js";
 import { emailAllowedByPrefs, parseNotificationPrefs } from "../src/notify/prefs.js";
 import type { OrderFlowConfig } from "../src/config.js";
 
@@ -613,5 +614,101 @@ describe.skipIf(!available)("seller security (THI-2294 SB-2)", () => {
     expect(row.rows[0].t).toBeNull(); // failed repair → no flip
     const alerts = await db.query<{ c: string }>("SELECT count(*)::text AS c FROM email_outbox WHERE dedupe_key LIKE 'opalert:schedule_not_manual:%'");
     expect(alerts.rows[0].c).toBe("1");
+  });
+
+  // --- webhook: test-domain operator-alert suppression (THI-4945) ------------
+
+  it("THI-4945: requirements chase for a test-domain seller pages nobody — no opalert row, seller notice still planned", async () => {
+    n += 1;
+    await seedSeller({ email: `fixture${n}@example.test`, stripeAccountId: `acct_reqt_${n}` });
+    await processStripeEvent(
+      event("account.updated", {
+        id: `acct_reqt_${n}`,
+        capabilities: { transfers: "pending" },
+        requirements: { currently_due: ["individual.id_number"], current_deadline: 1900000000 },
+      }),
+      db,
+      flaggedCfg(),
+    );
+    const alerts = await db.query<{ c: string }>(
+      "SELECT count(*)::text AS c FROM email_outbox WHERE dedupe_key LIKE 'opalert:%'",
+    );
+    expect(alerts.rows[0].c).toBe("0"); // owner inbox untouched
+    const notices = await db.query<{ dedupe_key: string }>(
+      "SELECT dedupe_key FROM email_outbox WHERE template = 'seller.payout_requirements.v1'",
+    );
+    expect(notices.rows).toHaveLength(1); // seller-facing path unchanged
+    const inapp = await db.query<{ c: string }>(
+      "SELECT count(*)::text AS c FROM notifications WHERE event_type = 'seller.payout_requirements'",
+    );
+    expect(inapp.rows[0].c).toBe("1");
+  });
+
+  it("THI-4945: bank change for a test-domain seller — hold + security notice unchanged, owner opalert suppressed", async () => {
+    n += 1;
+    const s = await seedSeller({ email: `fixture${n}@euploading.com`, stripeAccountId: `acct_bankt_${n}` });
+    await processStripeEvent(
+      event(
+        "account.updated",
+        { id: `acct_bankt_${n}`, external_accounts: bankList(["ba_new_t"]) },
+        { previous: { external_accounts: bankList(["ba_old_t"]) } },
+      ),
+      db,
+      flaggedCfg(),
+    );
+    const row = await db.query<{ t: Date | null }>("SELECT payout_hold_until AS t FROM sellers WHERE id = $1", [s.id]);
+    expect(row.rows[0].t).not.toBeNull(); // suppression is routing-only: hold unchanged
+    const mails = await db.query<{ to_email: string }>(
+      "SELECT to_email FROM email_outbox WHERE template = 'security.bank_change.v1'",
+    );
+    expect(mails.rows.map((r) => r.to_email)).toEqual([s.email]);
+    const alerts = await db.query<{ c: string }>(
+      "SELECT count(*)::text AS c FROM email_outbox WHERE dedupe_key LIKE 'opalert:bank_change:%'",
+    );
+    expect(alerts.rows[0].c).toBe("0");
+  });
+
+  it("THI-4945: a real-domain seller still pages the owner (suppression is test-domain-only)", async () => {
+    n += 1;
+    await seedSeller({ email: `real${n}@gmail.com`, stripeAccountId: `acct_reqc_${n}` });
+    await processStripeEvent(
+      event("account.updated", {
+        id: `acct_reqc_${n}`,
+        capabilities: { transfers: "pending" },
+        requirements: { currently_due: ["individual.id_number"], current_deadline: 1900000000 },
+      }),
+      db,
+      flaggedCfg(),
+    );
+    const alerts = await db.query<{ dedupe_key: string }>(
+      "SELECT dedupe_key FROM email_outbox WHERE dedupe_key LIKE 'opalert:requirements:%'",
+    );
+    expect(alerts.rows.map((r) => r.dedupe_key)).toEqual([`opalert:requirements:acct_reqc_${n}:1900000000`]);
+  });
+});
+
+describe("test-domain registry (THI-4945 — pure)", () => {
+  it("matches the fixture domains: example.*, *.test, thingery.test, euploading.com (case-insensitive)", () => {
+    expect(isTestDomainEmail("someone@example.com")).toBe(true);
+    expect(isTestDomainEmail("someone@example.org")).toBe(true);
+    expect(isTestDomainEmail("someone@EXAMPLE.net")).toBe(true);
+    expect(isTestDomainEmail("someone@thingery.test")).toBe(true);
+    expect(isTestDomainEmail("ops@fixture.things.test")).toBe(true); // *.test wildcard
+    expect(isTestDomainEmail("ops@euploading.com")).toBe(true);
+    expect(isTestDomainEmail("ops@mail.euploading.com")).toBe(true); // subdomain of a listed domain
+    expect(isTestDomainEmail("  someone@Example.COM  ")).toBe(true); // trim + case
+    expect(isTestEmailDomain("Example.Com")).toBe(true);
+  });
+
+  it("does not match real or lookalike domains (conservative; fail open toward owner visibility)", () => {
+    expect(isTestDomainEmail("real@gmail.com")).toBe(false);
+    expect(isTestDomainEmail("real@thingery.dev")).toBe(false);
+    expect(isTestDomainEmail("real@tester.com")).toBe(false); // not *.test
+    expect(isTestDomainEmail("real@foo.example.arpa")).toBe(false); // label.* matches the bare label only
+    expect(isTestDomainEmail("real@notexample.com")).toBe(false);
+    expect(isTestDomainEmail(null)).toBe(false);
+    expect(isTestDomainEmail("no-at-sign.test")).toBe(false); // not an email
+    expect(isTestDomainEmail("x@")).toBe(false); // empty host
+    expect(isTestEmailDomain("")).toBe(false);
   });
 });

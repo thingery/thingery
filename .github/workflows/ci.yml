@@ -170,6 +170,24 @@ jobs:
             fi
           done
 
+  # Prod-compose guards (THI-5019): the app image line is a hard interpolation
+  # guard (no silent on-box build / stale sha-local reuse), the POSTGRES_PASSWORD
+  # guard still fires, and the resolved config never carries INTERNAL_API_TOKEN
+  # (self-hoster contract — the token lives only in the VPS-only platform web
+  # overlay). Also exercises scripts/app-image-pin.inc.sh (env -> pin file ->
+  # running container -> abort) with a stubbed docker, and syntax-checks the
+  # scripts that source it. Needs only the docker CLI + compose plugin that
+  # ships on ubuntu runners; no daemon containers started (config is offline).
+  compose-guard:
+    name: Prod compose guards (THI-5019)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker-compose.prod.yml guard matrix + app-image-pin helper
+        run: bash tests/compose-prod.test.sh
+
   # Workflow script-injection guard (THI-2220): GitHub Actions substitutes
   # expressions into run:/script: strings before the shell sees them, so any
   # non-repo-controlled context value becomes shell code (CWE-78 — the class

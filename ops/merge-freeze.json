@@ -1,9 +1,9 @@
 {
-  "active": true,
-  "until": "2026-12-22T23:35:00Z",
-  "reason": "landing PR #743 offers-stack head PR (THI-4936); one-shot window per THI-2643 precedent, requested THI-5064 Ask 1c",
-  "gatedPr": 743,
-  "openedBy": "security",
-  "openedAt": "2026-12-22T17:35:00Z",
+  "active": false,
+  "until": null,
+  "reason": null,
+  "gatedPr": null,
+  "openedBy": null,
+  "openedAt": null,
   "note": "Authorized merge-freeze window state (THI-2651; docs/merge-freeze.md). To OPEN an authorized window: set active=true with until (ISO 8601 UTC), reason, gatedPr (the PR allowed to land), openedBy, openedAt, then push directly to this protected state branch (branch protection THI-2660: direct pushes restricted to the DevOps/Security push identity). To CLOSE: set active=false. The check reads this file read-only; an unparsable file fails checks fail-closed."
 }

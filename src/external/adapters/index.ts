@@ -5,7 +5,6 @@
 // runner reports a run error; they are never silently skipped).
 
 import { createAllegroAdapter } from "./allegro.js";
-import { createDiscogsAdapter } from "./discogs.js";
 import { createEbayAdapter } from "./ebay.js";
 import { createMarktplaatsAdapter } from "./marktplaats.js";
 import { createReverbAdapter } from "./reverb.js";
@@ -14,7 +13,6 @@ import type { AdapterDeps, ExternalAdapter } from "../types.js";
 const FACTORIES: Record<string, (deps: AdapterDeps) => ExternalAdapter> = {
   reverb: createReverbAdapter,
   ebay: createEbayAdapter,
-  discogs: createDiscogsAdapter,
   allegro: createAllegroAdapter,
   marktplaats: createMarktplaatsAdapter,
 };

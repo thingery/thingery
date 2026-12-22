@@ -79,7 +79,7 @@ A seller who imports 40 listings today still looks like a day-zero stranger: the
 **Decision** (Economy of Mechanism; courier option (a)):
 
 1. **O7** — `verified → revoked`, actor ops, typed security event, ids-only. No new columns: the event + ops case carry the reason.
-2. **Suppression** — ops-held `(platform, external_user_id, reason_ref, suppress_until NULLable)` table checked at C1/C2/C3; suppressed ⇒ uniform `identity_unavailable` refusal; fail-closed (lookup failure ⇒ refuse, externally indistinguishable from a hit — no suppression oracle); set/clear ops-only, no seller-facing path; clearing requires owner proof-of-control evidence at the THI-5176 §1 standard; set is paired with O7 on any live claim (revoke, then suppress).
+2. **Suppression** — ops-held `(platform, external_user_id, reason_ref, suppress_until NULLable)` table checked at C1/C2/C3; suppressed ⇒ uniform `identity_unavailable` refusal; fail-closed (lookup failure ⇒ refuse, externally indistinguishable from a hit — no suppression oracle); set/clear ops-only, no seller-facing path; clearing requires owner proof-of-control evidence at the THI-5176 §1 standard; **set is one atomic transaction** — suppression insert + identity-wide `verified → revoked` sweep of that identity's live claims (per-row `external_identity_ops_revoked` event) — with a runbook **post-set re-check** typed-re-revoking any commit-straddling straggler (the guarded insert closes read-to-insert; the in-txn sweep + re-check close insert-to-commit).
 
 **Rejected alternatives** (recorded per ADR discipline):
 
@@ -88,4 +88,4 @@ A seller who imports 40 listings today still looks like a day-zero stranger: the
 
 **Consequences.** One additive table folding into the S2 schema PR (protected path: that PR states this amendment, the Security verdict, and CEO sign-off per THI-36); one new public gate PR (gate + O7 + events + vitest); the platform verifier integrates the pre-checks. Suppression blocks the legitimate owner too while active — accepted during incident windows, cleared only on proof-of-control. Display containment stays with the pause lever; claim containment moves here; the two levers are distinct by design. Must land with the S2 PR set before display-on (S1 §8 step 3; S2 ticket THI-858).
 
-**Gate record.** Security review of the amendment PR: pending — verdict recorded here at merge (S1 precedent).
+**Gate record.** Security review of the amendment PR (THI-5182): **REQUEST-CHANGES** round 1 (2026-12-22) — design approved in substance; RC1 (set-txn straddle), RC2 (T1-row/§9 doc pointers), RC3 (DDL hardening) incorporated same-day; re-review requested at the folded head — final verdict recorded here at merge (S1 precedent). The S2 protected-path PRs implementing this amendment state it, the Security verdict, and CEO sign-off per THI-36.

@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { searchExternalForChat } from "../src/external/chat-read.js";
+import { searchExternalForChat, CHAT_EXTERNAL_LIMIT, EXTERNAL_FOUND_VIA, externalGoUrl } from "../src/external/chat-read.js";
 import { externalTurnItemsFromToolResult, wrapToolResult } from "../src/chat.js";
 
 const connectionString =
@@ -71,12 +71,20 @@ describe.skipIf(!available)("searchExternalForChat (DB)", () => {
     const rows = await searchExternalForChat({ q: "fuzz" });
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
-      expect(Object.keys(row)).toEqual(["id", "source_id", "title", "price_cents", "currency", "observed_at", "condition"]);
+      // THI-4876: go_url + found_via join the projection right after
+      // observed_at (additive — existing keys, order and meaning unchanged).
+      expect(Object.keys(row)).toEqual(["id", "source_id", "title", "price_cents", "currency", "observed_at", "go_url", "found_via", "condition"]);
       expect(row).not.toHaveProperty("source_url");
       expect(row).not.toHaveProperty("external_id");
       expect(row).not.toHaveProperty("description");
       expect(row).not.toHaveProperty("images");
       expect(typeof row.price_cents).toBe("number");
+      // THI-4876 click-out + provenance: our own /go/{id} URL and the fixed
+      // literal — never the source URL, never crawl internals.
+      expect(row.go_url).toBe(externalGoUrl(row.id));
+      expect(row.go_url).toMatch(/\/go\/[0-9a-f-]{36}$/);
+      expect(row.found_via).toBe(EXTERNAL_FOUND_VIA);
+      expect(row.found_via).toBe("Thingery");
     }
   });
 

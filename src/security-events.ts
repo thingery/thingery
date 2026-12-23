@@ -80,7 +80,13 @@ export type SecurityEventRoute =
   // read mirrors the get_seller_balance tool's limiter).
   | "/api/payouts/account-session"
   | "/api/payouts/whole-balance"
-  | "/api/payouts/balance";
+  | "/api/payouts/balance"
+  // THI-4939 routes spec (price-offers web routes): per-account limiter 429s
+  // on the boards-approved UI's surfaces — inbox reads, offer moves
+  // (create/respond, one bucket), and the settings read/write pair.
+  | "/api/offers"
+  | "/api/offers/:id/respond"
+  | "/api/me/offer-settings";
 /** Fixed rejection reasons for image_upload events (THI-133; extended with
  *  the THI-110 upload-abuse reasons that landed via PR #69 — each is a
  *  reviewed one-line addition, which is the point of this union).

@@ -80,7 +80,7 @@ const FUZZ_IDS = [
 
 /** Cap-proof fixture ids: CHAT_EXTERNAL_LIMIT + 2 deterministic uuids, so the
  *  fixture ALWAYS has strictly more active matching rows than the cap — for
- *  any value Security sets in THI-4877 (one-line constant change, tests and
+ *  any value Security sets in THI-5423 (one-line constant change, tests and
  *  fixture follow automatically). */
 const CAP_IDS = Array.from({ length: CHAT_EXTERNAL_LIMIT + 2 }, (_, i) =>
   `77777777-7777-4777-8777-${String(77777700 + i).padStart(12, "0")}`,

@@ -1374,8 +1374,8 @@ export function registerTools(
         "To accept several conditions, pass conditions (e.g. [\"new\", \"like_new\"]); condition and conditions combine as one list. " +
         // THI-4797 (bounded external read, THI-4763 §D5 + THI-4776 F2/F3/F5):
         // document the optional `external` array and its honesty rules. The cap
-        // is CHAT_EXTERNAL_LIMIT (8 proposed; FINAL bound set by Security in
-        // THI-4877) — server-side in external/chat-read.ts, interpolated here
+        // is CHAT_EXTERNAL_LIMIT (8; final bound confirmed by Security in
+        // THI-5423) — server-side in external/chat-read.ts, interpolated here
         // from the constant so this text follows any bound change; the
         // projection is bounded (id/source/title/price/currency/observed_at +
         // go_url/found_via, never source URLs or third-party description text).
@@ -1454,8 +1454,8 @@ export function registerTools(
         let external: Awaited<ReturnType<typeof searchExternalForChat>> | undefined;
         if ((args.q != null || category != null) && !externalFiltered) {
           try {
-            // Cap (CHAT_EXTERNAL_LIMIT, THI-4876: 8 proposed — final bound is
-            // Security's, THI-4877) and fixed minimal projection live
+            // Cap (CHAT_EXTERNAL_LIMIT, THI-4876: 8 — final bound confirmed by
+            // Security in THI-5423) and fixed minimal projection live
             // inside external/chat-read.ts — reused verbatim, never widened.
             external = await searchExternalForChat({ q: args.q, category });
           } catch {

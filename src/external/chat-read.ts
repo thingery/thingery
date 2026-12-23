@@ -14,8 +14,8 @@
 //   validation to response time and carries no source data. And `found_via` —
 //   a fixed provenance literal (EXTERNAL_FOUND_VIA) so an agent can say the
 //   item was found via Thingery without exposing internals.
-// - THI-4876 cap: raised 3 → 8 (proposed; the FINAL bound is set by Security
-//   in THI-4877 — adjust the one named constant below, nothing else).
+// - THI-4876 cap: raised 3 → 8 (final bound confirmed by Security
+//   in THI-5423 — adjust the one named constant below, nothing else).
 // - F2 filter honesty: the caller skips this read entirely when the chat
 //   search carries a condition or price filter — external rows have no
 //   condition grade and no FX-normalized price, so a filtered search is

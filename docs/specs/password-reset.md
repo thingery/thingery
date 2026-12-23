@@ -24,7 +24,7 @@ Accounts authenticate by email + password (HMAC stateless session cookies), and 
 Body `{"email": string}`. Behavior:
 
 - **Uniform response**: `200 {"ok":true}` for every syntactically valid request, whether or not the account exists — identical status, body, and content-type. No enumeration oracle.
-- **Comparable timing**: both branches await exactly one indexed SELECT (`email`); the token UPDATE and the email send happen only for existing accounts and are **fire-and-forget from the response's perspective** (send awaited in background, errors logged). A mail-provider round-trip can therefore never widen the timing gap — the test asserts the response returns while a deliberately slow mailer is still in flight.
+- **Comparable timing**: both branches await exactly one indexed SELECT (`email`) before the handler proceeds. Only the issued branch then awaits the single-row token UPDATE on the response path (inside `requestPasswordReset`, before the response is written); the no_account branch returns right after the SELECT — accepted residual (N1, Security verdict): one extra indexed UPDATE, no provider round-trip, comparable timing maintained. The email send is the only work that happens **fire-and-forget off the response path** (send awaited in background, errors logged), so a mail-provider round-trip can never widen the timing gap — the test asserts the response returns while a deliberately slow mailer is still in flight.
 - **Rate limits** (existing `RateLimiter` class): per-IP 10/hour (`passwordResetReqIpLimiter`, same class as the auth-attempt limiter) and per-email 3/hour (`passwordResetReqEmailLimiter`). Both log `rate_limit` security events on breach, 429 JSON.
 - Invalid body → 400 with a generic message (no hint about account existence).
 

@@ -83,6 +83,16 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/auth/email/start"
       | "/api/auth/email/verify"
       | "/api/payouts/reconfirm"
+      // THI-5295 passkey sign-in + management: two anonymous limiter slugs
+      // (options/verify), the list route, three authenticated management
+      // slugs, and the password-removal write.
+      | "/api/auth/passkey/options"
+      | "/api/auth/passkey/verify"
+      | "/api/me/passkeys"
+      | "/api/me/passkeys/options"
+      | "/api/me/passkeys/verify"
+      | "/api/me/passkeys/:id"
+      | "/api/me/password"
   >();
     const routes: SecurityEventRoute[] = [
       "/api/signup",
@@ -119,6 +129,13 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/auth/email/start",
       "/api/auth/email/verify",
       "/api/payouts/reconfirm",
+      "/api/auth/passkey/options",
+      "/api/auth/passkey/verify",
+      "/api/me/passkeys",
+      "/api/me/passkeys/options",
+      "/api/me/passkeys/verify",
+      "/api/me/passkeys/:id",
+      "/api/me/password",
     ];
     expectTypeOf(routes).toEqualTypeOf<SecurityEventRoute[]>();
   });

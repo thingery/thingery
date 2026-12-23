@@ -10,6 +10,18 @@ may change without a major version bump.
 
 ## [Unreleased]
 
+### Added
+
+- **eBay ingest now covers computers, Macs, servers and mini-PCs (THI-5422).**
+  Six verified queries join the backfill registry: US `used desktop computer`
+  (category 179 — also captures mini-PCs), `used macbook` (111422),
+  `used mac desktop` (111418 — iMac/Mac mini/Mac Studio) and `used server`
+  (11211); DE `desktop gebraucht` (179) and IT `macbook usato` (111422).
+  Category ids were verified live against the eBay Browse API per marketplace
+  (no guessed ids). The query set stays inside the loader's 32-query limit and
+  the 10,000-listings-per-run headroom (32 × 385 = 12,320 ≥ 10,000); the
+  fail-closed loader semantics are unchanged.
+
 ### Removed
 
 - **The Discogs external source is retired (ADR 0015, THI-4885).** The adapter

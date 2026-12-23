@@ -110,9 +110,9 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
   });
 
-  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 26×385 → 10k)", () => {
+  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 32×385 → 10k)", () => {
     for (const [key, queries, cap] of [
-      ["reverb", 4, 1250], ["ebay", 26, 385],
+      ["reverb", 4, 1250], ["ebay", 32, 385],
       ["allegro", 2, 1000], ["marktplaats", 2, 1000],
     ] as const) {
       const s = getExternalSource(key)!;
@@ -125,14 +125,18 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     expect(getExternalSource("reverb")!.backfill.queries.every((q) => q.category === undefined)).toBe(true);
   });
 
-  it("THI-4858: ebay queries carry verified marketplace scoping + PT filter, and every query category is mapped", () => {
+  it("THI-4858/THI-5422: ebay queries carry verified marketplace scoping + PT filter, and every query category is mapped", () => {
     const ebay = getExternalSource("ebay")!;
     const queries = ebay.backfill.queries;
 
-    // Marketplace mix: 8 US + 4 each DE/IT/FR/ES + 2 PT-via-EBAY_ES.
+    // Marketplace mix: THI-4858 base was 8 US + 4 each DE/IT/FR/ES + 2
+    // PT-via-EBAY_ES; THI-5422 adds computer/Mac/server/mini-PC queries:
+    // +4 US, +1 DE, +1 IT (live-verified category ids; FR equivalents
+    // measured thin: "ordinateur de bureau occasion" total 350, "serveur
+    // occasion" 122 — see THI-5422 evidence). 32 ≤ loader max(32).
     const counts: Record<string, number> = {};
     for (const q of queries) counts[q.marketplace!] = (counts[q.marketplace!] ?? 0) + 1;
-    expect(counts).toEqual({ EBAY_US: 8, EBAY_DE: 4, EBAY_IT: 4, EBAY_FR: 4, EBAY_ES: 6 });
+    expect(counts).toEqual({ EBAY_US: 12, EBAY_DE: 5, EBAY_IT: 5, EBAY_FR: 4, EBAY_ES: 6 });
     expect(queries.every((q) => q.marketplace !== undefined)).toBe(true);
 
     // PT has no own eBay marketplace (live-verified 2026-12-21: EBAY_PT is
@@ -155,7 +159,27 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     // New product families map into the existing registry slugs (nearest
     // category, no schema extension): consoles → games, watches →
     // accessories, drones → cameras, EU phones (9355) → phones.
-    expect(ebay.category_map).toMatchObject({ "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones" });
+    // THI-5422 computer families → computers: 179 desktops/mini-PCs,
+    // 111418 Apple desktops (iMac/Mac mini), 111422 Apple laptops
+    // (MacBook), 11211 computer servers — ids verified live 2026-12-23
+    // via Browse item_summary/search per marketplace (see issue evidence).
+    expect(ebay.category_map).toMatchObject({
+      "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones",
+      "179": "computers", "111418": "computers", "111422": "computers", "11211": "computers",
+    });
+
+    // THI-5422: the computer-family queries ride the ids verified live;
+    // pin them so a typo cannot sneak past the category_map gate.
+    const computerQueries = queries.filter((q) =>
+      ["179", "111418", "111422", "11211"].includes(q.category!));
+    expect(computerQueries.map((q) => [q.marketplace, q.category, q.q])).toEqual([
+      ["EBAY_US", "179", "used desktop computer"],
+      ["EBAY_US", "111422", "used macbook"],
+      ["EBAY_US", "111418", "used mac desktop"],
+      ["EBAY_US", "11211", "used server"],
+      ["EBAY_DE", "179", "desktop gebraucht"],
+      ["EBAY_IT", "111422", "macbook usato"],
+    ]);
   });
 
   it("auth modes + env NAMES match the spec (values can never enter the file)", () => {

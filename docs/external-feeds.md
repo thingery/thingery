@@ -27,11 +27,15 @@ For the decision record see [ADR 0014](adr/0014-external-feed-ingestion.md).
   that maps to the Thingery category registry. Unmappable categories and
   stated-but-unmapped conditions are dropped and counted, never guessed.
 - **Launch caps.** Per-source listing caps (registry-tunable) bound the initial
-  backfill. eBay: 26 curated queries across 5 marketplaces — US (EBAY_US, 8
-  product queries), DE/IT/FR/ES (4 local-language queries each via the
-  `X-EBAY-C-MARKETPLACE-ID` header) and Portugal (no own eBay marketplace:
+  backfill. eBay: 32 curated queries across 5 marketplaces — US (EBAY_US, 12
+  product queries incl. the THI-5422 computer families: desktops/mini-PCs,
+  MacBook, iMac/Mac mini, servers), DE/IT/FR/ES (4 local-language queries each
+  via the `X-EBAY-C-MARKETPLACE-ID` header, plus a THI-5422 desktop query on
+  DE and a MacBook query on IT — FR/ES equivalents measured thin live and were
+  skipped) and Portugal (no own eBay marketplace:
   2 queries riding EBAY_ES with an `itemLocationCountry:PT` Browse filter) —
-  capped at 385 listings/query within a 10,000-listings-per-run headroom.
+  capped at 385 listings/query within a 10,000-listings-per-run headroom
+  (32 × 385 = 12,320).
 
 ## Source registry
 

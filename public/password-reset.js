@@ -85,6 +85,10 @@ if (resetForm) {
         body: JSON.stringify({ token, password }),
       });
       if (res.ok) {
+        // N3 (THI-5281 follow-up): the token is now consumed — scrub it from
+        // the address bar (and history entry) so it can't linger in the URL
+        // bar, screen shares, or be re-bookmarked post-use.
+        history.replaceState(null, "", location.pathname);
         resetForm.hidden = true;
         $("reset-ok").hidden = false;
       } else if (res.status === 400) {

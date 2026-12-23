@@ -1,0 +1,356 @@
+// Label-void service (spec docs/specs/label-void-refund.md rev 10, D0–D3;
+// THI-4122 PR3). The single enforcement point for voiding a provider-bought
+// label: MCP `void_label`, web chat `void_label`, admin route (D5, PR5), the
+// carrier-webhook hook (D4, PR4) and sweep rule 13 (PR4) compose on these
+// primitives — never on private copies. Shippo-only in v1 (D1); EasyPost and
+// manual-tracking labels refuse `provider_unsupported` (R8) / stay untouched.
+//
+// Guards run in spec order; every refusal is an OrderFlowError with a stable
+// code: invalid_transition, label_scanned, refund_already_requested,
+// provider_unsupported, void_rate_limited, not_found. The state machine is
+// the sole scan oracle (R4): a live tracker poll only shrinks the webhook
+// latency window — order_events are never consulted.
+
+import { pool } from "./db.js";
+import { envInt, orderFlowConfig } from "./config.js";
+import { applyTransition, type OrderRow } from "./orders.js";
+import { OrderFlowError } from "./order-flow.js";
+import { getShippingProvider } from "./shipping/registry.js";
+import { resolveLabelProvider } from "./fulfillment.js";
+import { shippoTrackHasScanEvidence } from "./shippo.js";
+import { planAccountNotification } from "./notify/items.js";
+import type { LabelRefund } from "./shipping/provider.js";
+
+/** D3b/R3: a claimable refund slot is retried at most MAX_REFUND_ATTEMPTS
+ *  times; the final failure strands it as an operator alert (rule 13, PR4). */
+export const MAX_REFUND_ATTEMPTS = 3;
+
+/** D3d: per-account void attempts per UTC day, in-process (§8 accepted:
+ *  resets on restart; the state machine, not the limiter, is the authority).
+ *  THI-4095 rationale: the buyer-side void on own-purchase orders is the
+ *  harassment vector — bound it. The bound is read per call so tests can
+ *  lower it via LABEL_VOID_DAILY_LIMIT. */
+export const VOID_DAILY_LIMIT_DEFAULT = 10;
+const voidAttempts = new Map<string, { day: string; count: number }>();
+
+function voidRateLimited(accountId: string): boolean {
+  const limit = envInt("LABEL_VOID_DAILY_LIMIT", VOID_DAILY_LIMIT_DEFAULT);
+  const day = new Date().toISOString().slice(0, 10); // UTC day key
+  const cur = voidAttempts.get(accountId);
+  if (!cur || cur.day !== day) {
+    voidAttempts.set(accountId, { day, count: 1 });
+    return false;
+  }
+  cur.count += 1;
+  return cur.count > limit;
+}
+
+/** Test isolation: clears the in-process void limiter (§8 scope). */
+export function __resetVoidLimiterForTests(): void {
+  voidAttempts.clear();
+}
+
+export type LabelVoidActorType = "buyer" | "seller" | "admin"; // admin → D5 (PR5)
+
+interface LabelRefundEntry {
+  status: string;
+  source: string;
+  claimed_at: string;
+  attempts: number;
+  refund_id?: string | null;
+  updated_at?: string;
+}
+
+interface LabelHistory {
+  refunds?: Record<string, LabelRefundEntry>;
+  voided?: Record<string, unknown>[];
+}
+
+export interface LabelVoidResult {
+  order: OrderRow;
+  /** The refund POST outcome — or the still-open `claiming` entry on a
+   *  degraded/failed POST. Visible, never silently dropped; rule 13
+   *  reconciles open claims. */
+  refund: { refund_id?: string | null; status: string };
+}
+
+export interface ClaimedRefundSlot {
+  entry: LabelRefundEntry;
+  /** The full post-claim label_history — the transition sets must archive
+   *  from THIS snapshot, not from an earlier read (the claim is the freshest
+   *  committed registry state). */
+  history: LabelHistory;
+}
+
+/** R3+R7 normative CAS: claim the refunds[tid] slot for this order BEFORE the
+ *  POST — one conditional UPDATE, winner-take-all, attempts computed from the
+ *  row pre-image, no DB lock held across the provider call. 0 rows updated =
+ *  lost race or non-claimable entry → null (caller refuses
+ *  refund_already_requested). */
+export async function claimRefundSlot(
+  orderId: string,
+  transactionId: string,
+  source: string,
+): Promise<ClaimedRefundSlot | null> {
+  const { rows } = await pool.query<{ label_history: LabelHistory }>(
+    // NOTE: PG16 jsonb_set does NOT descend into a missing parent, so the
+    // 'refunds' map is materialized first (two-step nest), then the child is
+    // written — attempts come from the row pre-image (spec D3b SQL).
+    `UPDATE orders SET label_history = jsonb_set(
+         COALESCE(label_history, '{}'::jsonb), '{refunds}',
+         jsonb_set(COALESCE(label_history->'refunds', '{}'::jsonb), ARRAY[$2::text],
+           jsonb_build_object(
+             'status', 'claiming', 'source', $3::text,
+             'claimed_at', to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'attempts', COALESCE((label_history->'refunds'->$2->>'attempts')::int, 0) + 1),
+           true),
+       true)
+       WHERE id = $1
+         AND (label_history->'refunds'->$2 IS NULL
+              OR (label_history->'refunds'->$2->>'status' IN ('rejected', 'unknown')
+                  AND (label_history->'refunds'->$2->>'attempts')::int < $4))
+       RETURNING label_history`,
+    [orderId, transactionId, source, MAX_REFUND_ATTEMPTS],
+  );
+  // The WHERE clause IS the claim predicate (absent, or rejected/unknown
+  // with attempts left); a winning row returns its fresh `claiming` entry.
+  if (rows.length === 0) return null;
+  const history = rows[0].label_history ?? {};
+  const entry = history.refunds?.[transactionId];
+  if (!entry) return null;
+  return { entry, history };
+}
+
+/** R3 settle: merge the POST outcome into the claimed entry (atomic concat,
+ *  preserves source/claimed_at/attempts; refund_id only written when the
+ *  provider returned one). Wire error / degraded null → status stays
+ *  `claiming` with updated_at refreshed — crash-recoverable by rule 13. */
+export async function settleRefundEntry(
+  orderId: string,
+  transactionId: string,
+  refund: LabelRefund | null,
+): Promise<void> {
+  const patch: Record<string, unknown> = {
+    status: refund?.status ?? "claiming",
+    updated_at: new Date().toISOString(),
+  };
+  if (refund) patch.refund_id = refund.refundId;
+  // Two-step nest for the same PG16 jsonb_set parent-creation quirk as the
+  // claim above: materialize the refunds map, then merge the patch in.
+  await pool.query(
+    `UPDATE orders SET label_history = jsonb_set(
+         jsonb_set(COALESCE(label_history, '{}'::jsonb), '{refunds}',
+                   COALESCE(label_history->'refunds', '{}'::jsonb), true),
+         ARRAY['refunds', $2::text],
+         COALESCE(label_history->'refunds'->$2, '{}'::jsonb) || $3::jsonb, true)
+       WHERE id = $1`,
+    [orderId, transactionId, JSON.stringify(patch)],
+  );
+}
+
+/** §5 derived refund status for get_order — seller-only, keyed on the CURRENT
+ *  label's registry entry (R7). Post-void the snapshot is NULL (R1) → "none"
+ *  (the entry belongs to a superseded label; audit reads label_history).
+ *  `claiming` is internal — surfaced as pending (an attempt is in flight). */
+export function deriveRefundStatus(order: OrderRow, viewerId: string): "none" | string {
+  if (viewerId !== order.seller_id) return "none";
+  const tid = (order.label_purchase as { transaction_id?: string } | null)?.transaction_id;
+  if (!tid) return "none";
+  const entry = (order.label_history as LabelHistory | null)?.refunds?.[tid];
+  if (!entry) return "none";
+  return entry.status === "claiming" ? "pending" : entry.status;
+}
+
+/** Void one provider-bought label (guards 1–4 in spec order) and move the
+ *  order label_issued → sold (#5c, trigger label_voided): carrier/tracking/
+ *  tracker/label_url cleared, label_purchase NULLed (R1), the full superseded
+ *  snapshot + its registry record archived into label_history.voided[] inside
+ *  the transition sets (atomic with the status change). The refund is claimed
+ *  (CAS) before the POST and settled after it; a wire error leaves the claim
+ *  open for rule 13. The buyer/seller role is derived from the row (the
+ *  caller is just an account); `asAdmin` is the D5 admin bypass (PR5). */
+export async function voidLabel(
+  orderId: string,
+  accountId: string,
+  opts: { asAdmin?: boolean } = {},
+): Promise<LabelVoidResult> {
+
+  // D3d rate limit — per-account, per UTC day, counts attempts.
+  const limit = envInt("LABEL_VOID_DAILY_LIMIT", VOID_DAILY_LIMIT_DEFAULT);
+  if (voidRateLimited(accountId)) {
+    throw new OrderFlowError(
+      "void_rate_limited",
+      `void_label: daily limit reached (${limit} per account). Try again later.`,
+    );
+  }
+
+  // Guard 1 — party scope, derived from the row. Unknown or foreign order
+  // → not_found (no leak). Admin callers (D5) skip ownership but share every
+  // other guard through this same function body.
+  const current = (await pool.query<OrderRow>("SELECT * FROM orders WHERE id = $1", [orderId])).rows[0];
+  if (!current) throw new OrderFlowError("not_found", "Order not found.");
+  let actorType: LabelVoidActorType;
+  if (opts.asAdmin) {
+    actorType = "admin";
+  } else if (current.seller_id === accountId) {
+    actorType = "seller";
+  } else if (current.buyer_id === accountId) {
+    actorType = "buyer";
+  } else {
+    throw new OrderFlowError("not_found", "Order not found.");
+  }
+
+  // #5c only applies from label_issued — anything else is refused by the
+  // state machine (invalid_transition), including orders already voided.
+  if (current.status !== "label_issued") {
+    throw new OrderFlowError(
+      "invalid_transition",
+      `void_label: order is ${current.status}, not label_issued — there is no live platform-bought label to void.`,
+    );
+  }
+
+  // Guard 2 — provider classification, R8 null gate FIRST (zero provider
+  // calls on manual-tracking or post-void rows), then lazy classification.
+  if (current.label_purchase === null) {
+    throw new OrderFlowError(
+      "provider_unsupported",
+      "void_label: this label was not bought through the platform — it cannot be voided here.",
+    );
+  }
+  if ((await resolveLabelProvider(current)) !== "shippo") {
+    throw new OrderFlowError(
+      "provider_unsupported",
+      "void_label: label voids are Shippo-only in this deployment — this label's provider does not support refunds.",
+    );
+  }
+  // Re-read: lazy resolution may have just written transaction_id + provider.
+  const order = (await pool.query<OrderRow>("SELECT * FROM orders WHERE id = $1", [orderId])).rows[0];
+  const snapshot = order.label_purchase as { transaction_id?: string } | null;
+  if (!snapshot?.transaction_id) {
+    throw new OrderFlowError(
+      "provider_unsupported",
+      "void_label: the label's provider transaction could not be identified — it cannot be refunded.",
+    );
+  }
+
+  // Guard 3 — scan guard (R4): the state machine already proves the order is
+  // still label_issued. Best-effort live tracker poll on the CURRENT tracking
+  // code only shrinks the webhook-latency window; any poll error proceeds
+  // (the webhook / #10 remains the oracle; rule 13 catches late rejects).
+  if (order.carrier && order.tracking_code) {
+    let scanned: boolean | null = null;
+    try {
+      scanned = await shippoTrackHasScanEvidence(order.carrier, order.tracking_code);
+    } catch {
+      scanned = null; // degraded poll — proceed, webhook is the oracle
+    }
+    if (scanned) {
+      throw new OrderFlowError(
+        "label_scanned",
+        "void_label: the carrier already scanned this label — postage was used and cannot be refunded.",
+      );
+    }
+  }
+
+  // Guard 4 — claim-before-POST (R3+R7). Loser → refund_already_requested;
+  // no lock is held across the provider call below.
+  const claim = await claimRefundSlot(order.id, snapshot.transaction_id, actorType);
+  if (!claim) {
+    throw new OrderFlowError(
+      "refund_already_requested",
+      "void_label: a refund for this label is already requested or exhausted its retry budget.",
+    );
+  }
+  // The archive + #5c sets build on the post-claim registry snapshot (the
+  // claim is the freshest committed state; the pre-claim read above predates
+  // the claim INSERT and must not be reused).
+  const prior = claim.history;
+
+  // R1 — #5c transition: clear the label columns, NULL label_purchase, and
+  // archive the superseded snapshot + its registry record into voided[] in
+  // the same sets (atomic with the status change). refunds[] is preserved for
+  // rule-13 reconciliation and audit. The dedupe key is transaction-qualified
+  // so void→re-buy→void (R7 loop) never collides.
+  const superseded = {
+    ...snapshot,
+    voided_at: new Date().toISOString(),
+    voided_by: accountId,
+    refund: claim.entry,
+  };
+  let next: OrderRow;
+  try {
+    next = await applyTransition({
+      orderId,
+      trigger: "label_voided",
+      actor: { type: actorType, id: accountId },
+      reason: "label voided — refund claimed",
+      dedupeKey: `label_void:${orderId}:${snapshot.transaction_id}`,
+      payload: { transaction_id: snapshot.transaction_id, carrier: order.carrier, cost_cents: (snapshot as { cost_cents?: number }).cost_cents ?? null },
+      sets: {
+        carrier: null, tracking_code: null, tracker_id: null, label_url: null,
+        label_purchase: null,
+        label_history: { ...prior, voided: [...(prior.voided ?? []), superseded] },
+      },
+    });
+  } catch {
+    // A #10/#11/#9c raced between claim and transition: the void did not
+    // happen, so no refund is POSTed. The open `claiming` entry is visible
+    // and rule 13 reconciles it (REJECTED → alert). Not a silent drop.
+    throw new OrderFlowError(
+      "invalid_transition",
+      "void_label: the order changed state concurrently — nothing was voided; the refund claim will be reconciled.",
+    );
+  }
+
+  // POST the refund (claim already committed; no DB lock held) and settle.
+  const provider = getShippingProvider(orderFlowConfig());
+  let refund: LabelRefund | null = null;
+  if (provider.id !== "shippo") {
+    // Config drift (label classified Shippo, deployment switched providers):
+    // keep the claim open — rule 13 reconciles once a Shippo key is present.
+    await settleRefundEntry(orderId, snapshot.transaction_id, null);
+  } else {
+    try {
+      refund = await provider.refundLabel(snapshot.transaction_id);
+      await settleRefundEntry(orderId, snapshot.transaction_id, refund);
+    } catch {
+      refund = null; // wire error — entry stays claiming, visible, rule 13
+      await settleRefundEntry(orderId, snapshot.transaction_id, null);
+    }
+  }
+
+  // D3c — counterpart notification (deadlineWarning pattern + dedupe),
+  // best-effort: a voided label means the sender must re-buy before shipping.
+  const otherParty = actorType === "buyer" ? "seller" : "buyer";
+  try {
+    const email = (
+      await pool.query<{ email: string | null }>("SELECT email FROM sellers WHERE id = $1", [
+        otherParty === "seller" ? order.seller_id : order.buyer_id,
+      ])
+    ).rows[0]?.email ?? null;
+    const title = (
+      await pool.query<{ title: string | null }>("SELECT title FROM items WHERE id = $1", [order.item_id])
+    ).rows[0]?.title ?? "your item";
+    await planAccountNotification({
+      recipientId: otherParty === "seller" ? order.seller_id : order.buyer_id,
+      toEmail: email,
+      eventType: `${otherParty}.label_voided`,
+      role: otherParty,
+      subject: "The shipping label on one of your orders was voided — Thingery",
+      payload: {
+        item_title: title,
+        item_id: order.item_id,
+        order_id: orderId,
+        order_status: next.status,
+      },
+      dedupeKey: `notify:label_voided:${orderId}`,
+    });
+  } catch (err) {
+    console.error(`[label-void] counterpart notification failed for order ${orderId} (non-fatal):`, err);
+  }
+
+  return {
+    order: next,
+    refund: { refund_id: refund?.refundId ?? null, status: refund?.status ?? "claiming" },
+  };
+}

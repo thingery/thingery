@@ -32,6 +32,12 @@ export type SecurityEventRoute =
   | "/api/chat/history"
   | "/api/me/llm-credential"
   | "/api/me/chatgpt/connect"
+  // THI-859 PR 4/9 (external seller reputation §4.6/Δ8): route-1 verdict
+  // writes + route-2/3 per-identity writes share the identity slugs; the
+  // compliance relay 429s share the compliance slug.
+  | "/api/me/external-identities"
+  | "/api/me/external-identities/:id"
+  | "/api/ebay-compliance"
   // THI-439 §6.3: wanted-write limiter 429s — one slug per write route.
   | "/api/wanted"
   | "/api/wanted/:id"
@@ -113,6 +119,13 @@ export type ChatgptOauthErrorReason =
   | "refresh_token_invalidated"
   | "refresh_token_reused"
   | "invalid_client";
+
+/** S3 external seller reputation (THI-859; spec §4.8, shapes FINAL per R6):
+ *  compile-time literal unions — a request-derived platform string must not
+ *  typecheck into an event (SecurityEventRoute mechanism, §4.8 R6). Extended
+ *  per spec amendment only. */
+export type ExternalPlatform = "vinted" | "ebay";
+export type ExternalIdentitySignal = "velocity" | "geo_mismatch" | "repeated_confirm_failure";
 
 export type SecurityEvent =
   | { type: "signup"; outcome: "success" }
@@ -203,6 +216,22 @@ export type SecurityEvent =
    *  REVIEW_PAIR_ANOMALY_THRESHOLD on the transition commit path — operator
    *  signal only, nothing user-facing. Ids and count only, no payload. */
   | { type: "review_pair_anomaly"; buyer_id: string; seller_id: string; terminal_orders: number }
+  /** S3 external seller reputation (THI-859; spec §4.8, shapes FINAL per R6).
+   *  Ids, slugs and counters only — never handle, external_user_id,
+   *  profile_url, country codes, page content or the issued code (no-payload
+   *  rule, §6; §4.8 never-log list). ctx.sellerId = the acting seller, set to
+   *  to_seller_id on transfer; both explicit transfer ids kept (two-id
+   *  label_bought_orphan precedent). No generic spread — one per-type field
+   *  spread per type below. */
+  | { type: "external_identity_verified"; platform: ExternalPlatform }
+  | { type: "external_identity_transfer"; platform: ExternalPlatform; from_seller_id: string; to_seller_id: string }
+  | { type: "external_identity_anomaly"; signal: ExternalIdentitySignal; platform: ExternalPlatform }
+  /** §4.6.5/§4.6.6 compliance relay invocations (RC4/RC6): counters only —
+   *  resolution identifiers and seller ids never reach the event log.
+   *  "rejected" covers fail-closed auth/validation; "purge_failed" +
+   *  ambiguous=true is the RC4 ambiguity fail (deleted nothing, ops alerted). */
+  | { type: "ebay_compliance_purge"; outcome: "purged" | "no_identity_linkage" | "purge_failed" | "rejected"; identities_deleted: number; snapshots_deleted: number; ambiguous: boolean }
+  | { type: "ebay_compliance_probe"; outcome: "ok" | "rejected"; matched: number }
   /** THI-814 (P1-2, ADR 0009): one line per completed draft_listing extraction
    *  call. Numbers and slugs only — model slug, token counts, daily budget
    *  state, photo count (0 or 1); never input text, photo bytes or provider
@@ -300,6 +329,16 @@ export function logSecurityEvent(event: SecurityEvent, ctx: SecurityEventContext
     ...(event.type === "review_pair_anomaly"
       ? { buyer_id: event.buyer_id, seller_id: event.seller_id, terminal_orders: event.terminal_orders }
       : {}),
+    // THI-859 PR 4/9: exactly one per-type spread per new type (§4.8 R6).
+    ...(event.type === "external_identity_verified" ? { platform: event.platform } : {}),
+    ...(event.type === "external_identity_transfer"
+      ? { platform: event.platform, from_seller_id: event.from_seller_id, to_seller_id: event.to_seller_id }
+      : {}),
+    ...(event.type === "external_identity_anomaly" ? { platform: event.platform, signal: event.signal } : {}),
+    ...(event.type === "ebay_compliance_purge"
+      ? { identities_deleted: event.identities_deleted, snapshots_deleted: event.snapshots_deleted, ambiguous: event.ambiguous }
+      : {}),
+    ...(event.type === "ebay_compliance_probe" ? { matched: event.matched } : {}),
     ...(event.type === "chat_usage"
       ? {
           model: event.model,

@@ -143,6 +143,9 @@ function syncAuthMode() {
   $("mode").textContent = mode === "signup"
     ? t("acct.modeToLogin", "I already have an account — log in")
     : t("acct.modeToSignup", "I need to create an account");
+  // THI-5278: the forgot-password link belongs to the login face only —
+  // a signup visitor has no password to forget.
+  $("forgot").hidden = mode === "signup";
 }
 
 $("mode").onclick = (e) => {

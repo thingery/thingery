@@ -816,6 +816,75 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS last_credential_auth_at TIMESTAMPTZ
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_hold_until TIMESTAMPTZ;
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS prev_email TEXT;
 
+-- Payout takeover block (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
+-- set by the email-code first-verified-login takeover (src/login-codes.ts) when
+-- an UNVERIFIED account is closed by its owner. While set,
+-- POST /api/payouts/account-session refuses (activation components would let
+-- whoever proved mailbox ownership redirect payouts). Cleared only by the
+-- owner's explicit reconfirm with fresh credential auth
+-- (POST /api/payouts/reconfirm). Additive, expand-only, idempotent.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_takeover_block BOOLEAN NOT NULL DEFAULT false;
+
+-- Login challenges (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
+-- one row per email-code sign-in attempt. secret_hash = sha256 of the random
+-- challenge-cookie value (the cookie proves the same browser asked); code_hash
+-- = HMAC-SHA256(SESSION_SECRET, challenge id + 6-digit code) — a plain hash of
+-- six digits is reversible by enumeration, the MAC input binding to the
+-- challenge id is not. Five wrong attempts end the challenge; a code works
+-- once; verified rows survive only for the 15-minute complete-signup window.
+-- Expired unconsumed rows (they hold addresses of people without an account)
+-- are deleted by the 24-hour sweep in src/login-codes.ts.
+CREATE TABLE IF NOT EXISTS login_challenges (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  secret_hash  TEXT NOT NULL,          -- sha256 of the challenge cookie value
+  email        TEXT NOT NULL,          -- lower-cased
+  code_hash    TEXT NOT NULL,          -- HMAC, see above
+  attempts     INT NOT NULL DEFAULT 0,
+  expires_at   TIMESTAMPTZ NOT NULL,
+  verified_at  TIMESTAMPTZ,
+  consumed_at  TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS login_challenges_email_idx ON login_challenges (email, created_at DESC);
+
+-- Seller passkeys (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
+-- one row per registered WebAuthn credential. credential_id is the base64url
+-- credential id the authenticator returns on every assertion (UNIQUE — a
+-- credential belongs to exactly one account). counter is the signature
+-- counter: it must never go backwards (checked in src/passkeys.ts; staying
+-- at zero is normal for synced passkeys). step_up_from is fixed at insert
+-- time and is NEVER shortened by later events: a passkey added without fresh
+-- credential auth (or while a payout account is connected — 24 h) cannot
+-- confirm payout changes until then, so mailbox access cannot mint payout
+-- authority (spec "Confirming payout changes"). Additive, expand-only,
+-- idempotent.
+CREATE TABLE IF NOT EXISTS seller_passkeys (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id       UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  credential_id   TEXT UNIQUE NOT NULL,
+  public_key      BYTEA NOT NULL,
+  counter         BIGINT NOT NULL DEFAULT 0,
+  transports      TEXT[] NOT NULL DEFAULT '{}',
+  label           TEXT NOT NULL,
+  step_up_from    TIMESTAMPTZ NOT NULL,  -- when it may confirm payout changes; fixed at insert
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS seller_passkeys_seller_idx ON seller_passkeys (seller_id);
+
+-- WebAuthn challenges (THI-5295): one row per passkey options request,
+-- purpose-bound ('login' anonymous discoverable-credential assertions,
+-- 'register' session-bound credential additions). Looked up by challenge
+-- value and DELETED ON USE (single-use); expired-unconsumed rows are
+-- reclaimed by the 24-hour sweep in src/passkeys.ts.
+CREATE TABLE IF NOT EXISTS webauthn_challenges (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  challenge   TEXT NOT NULL,
+  purpose     TEXT NOT NULL CHECK (purpose IN ('login','register')),
+  seller_id   UUID REFERENCES sellers(id) ON DELETE CASCADE,
+  expires_at  TIMESTAMPTZ NOT NULL
+);
+
 -- PayPal direct payments (THI-3706 P2 spec §5.1): seller-declared PayPal.me
 -- handle for direct buyer payments. Never projected to any public/buyer
 -- surface outside an order's own pay step (F16 discipline; see §5.2 render

@@ -198,9 +198,11 @@ export function verifyPassword(password: string, stored: string | null): boolean
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-/** The ONE password-verification path (login + any future step-up), and the
- *  ONLY writer of `sellers.last_credential_auth_at` (THI-2294 spec rev 6
- *  RA1): the step-up clock for account email changes (N4). Token validation
+/** The ONE password-verification path (login + any future step-up). RA1
+ *  writer (THI-2294 spec rev 6, amended by THI-5295): the password path AND
+ *  an ELIGIBLE passkey assertion (src/passkeys.ts, via markCredentialAuth)
+ *  write `sellers.last_credential_auth_at`; email-code verification NEVER
+ *  does (mailbox access is not a credential re-proof). Token validation
  *  and cookie refresh (sellerFromSession / sellerFromAccessToken /
  *  sellerFromApiKey) never touch the column — a session staying alive is
  *  not a credential re-proof. A stamp failure is logged and swallowed:
@@ -500,11 +502,14 @@ export async function sellerFromSessionBearer(req: Request): Promise<SessionSell
   return sellerFromSessionValue(header.slice(`Bearer ${SESSION_BEARER_PREFIX}`.length).trim());
 }
 
-/** RA1 (THI-2294 §S2): the seller's last ACTUAL password verification — the
- *  only signal the account-session mint gate trusts, because sessions are
+/** RA1 (THI-2294 §S2): the seller's last ACTUAL credential verification —
+ *  the only signal the account-session mint gate trusts, because sessions are
  *  stateless HMAC cookies and a stolen long-lived cookie passes any
- *  session-age check forever. Written ONLY here and by the credential
- *  paths below (never on token validation or cookie refresh). */
+ *  session-age check forever. Written ONLY by the credential paths (from
+ *  THI-5295 PR 3: the password path here in auth.ts, and an ELIGIBLE
+ *  passkey assertion in src/passkeys.ts — judged against step_up_from at
+ *  stamp time; a pending passkey never stamps). Never on token validation
+ *  or cookie refresh. */
 export async function markCredentialAuth(sellerId: string): Promise<void> {
   await pool.query("UPDATE sellers SET last_credential_auth_at = now() WHERE id = $1", [sellerId]);
 }

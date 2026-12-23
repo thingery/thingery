@@ -96,8 +96,10 @@ account **quotes IT domestic** (Poste Delivery Business Express €7.01 @ 500 g 
 Roma→Milano) and is the only carrier doing so (every other carrier: "not approved to use this
 carrier through Shippo's shared account") — but **label purchase through it is broken
 Shippo-side** on every label format (deterministic across 2026-12-02 and 2026-12-21), so an
-IT sandbox label cannot be bought today. The **working DE test path** is Deutsche Post (see
-table). Confirmed tracking coverage (carrier token):
+IT sandbox label cannot be bought today (fix tracked with Shippo). Connecting the
+deployment's own Poste Italiane account is **deferred until Stripe go-live** (decision of
+2026-12-23); test mode with the managed `poste_italiane` test account keeps running in the
+meantime. The **working DE test path** is Deutsche Post (see table). Confirmed tracking coverage (carrier token):
 
 | Carrier | Tracking via Shippo | Source / caveat |
 | --- | --- | --- |

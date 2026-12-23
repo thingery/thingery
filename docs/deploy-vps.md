@@ -520,8 +520,18 @@ sudo chown root:deploy /opt/thingery/.env && sudo chmod 0640 /opt/thingery/.env
 ```
 
 This exact failure hit deploys #744/#746 on 2026-12-22 after a routine root `.env`
-edit; `chown root:deploy` + rerun restored green with no other change. Re-apply the
-ownership after every root edit of the file. It applies `db/schema.sql`
+edit; `chown root:deploy` + rerun restored green with no other change. Since THI-5230
+the baseline is also enforced mechanically, two layers (platform repo `deploy/`):
+the wrapper **preflight** stats the file before any deploy work (before the git
+fast-forward) and refuses to start — `PREFLIGHT FAIL` + the one-line repair above on
+stderr, exit 1, running release untouched — so the regression fails pre-deploy
+instead of mid-deploy; and on the flagship a **root-side guard**
+(`/usr/local/bin/thingery-env-guard`, cron `*/5`) auto-restores the ownership within
+~5 minutes of any drift, including after the platform web train's `WEB_IMAGE_TAG` pin
+write (which runs as the `deploy` user and necessarily leaves the file
+`deploy:deploy 0640` until the guard's next pass — internal ops documentation,
+docs/deploy-web.md "Env ownership guard"). Self-hosters: re-apply the ownership line
+after every root edit of the file; the wrapper now blocks loudly in the meantime. It applies `db/schema.sql`
 (idempotent) **before** rebuilding — expand-phase
 migrations are additive, so the running containers ignore them while the new code may
 require the new columns; applying first avoids a window where authenticated traffic hits
@@ -776,6 +786,9 @@ Setup:
    sudo chown root:deploy /opt/thingery/.env && sudo chmod 0640 /opt/thingery/.env
    ```
 
+   The deploy wrapper refuses to start (THI-5230 preflight) until this baseline
+   holds, printing the same repair line.
+
 2. **VPS: the deploy wrapper** (canonical deploy steps, root-owned so only the
    operator can change them) **and the build-serialization lock** (THI-3067 — the
    wrapper and the platform web build engine share one `flock` file so an
@@ -804,6 +817,14 @@ CONF
    ```bash
    #!/bin/bash
    set -euo pipefail
+   # THI-5230: fail securely BEFORE any deploy work while .env is off the
+   # documented root:deploy 0640 baseline (§5) — e.g. after a root-side
+   # `sed -i` recreated it root:root 0600, compose would die mid-deploy.
+   [ "$(stat -c '%U:%G %a' /opt/thingery/.env 2>/dev/null)" = "root:deploy 640" ] || {
+     echo "thingery-deploy: PREFLIGHT FAIL - /opt/thingery/.env is not root:deploy 0640 (THI-5230); repair and re-run:" >&2
+     echo "  sudo chown root:deploy /opt/thingery/.env && sudo chmod 0640 /opt/thingery/.env" >&2
+     exit 1
+   }
    cd /opt/thingery
    git pull --ff-only
    docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml exec -T db \

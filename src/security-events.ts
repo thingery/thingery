@@ -85,7 +85,12 @@ export type SecurityEventRoute =
   // one slug per route (request limiter on /api/forgot-password, consumption
   // limiter on /api/reset-password).
   | "/api/forgot-password"
-  | "/api/reset-password";
+  | "/api/reset-password"
+  // THI-5295 email-code sign-in (start limiter on start, verify limiter on
+  // verify) + the payout takeover unblock route.
+  | "/api/auth/email/start"
+  | "/api/auth/email/verify"
+  | "/api/payouts/reconfirm";
 /** Fixed rejection reasons for image_upload events (THI-133; extended with
  *  the THI-110 upload-abuse reasons that landed via PR #69 — each is a
  *  reviewed one-line addition, which is the point of this union).
@@ -218,6 +223,20 @@ export type SecurityEvent =
    *  Sessions were revoked and the RA1 credential-auth clock cleared in the
    *  same transaction; no token material ever reaches the event log. */
   | { type: "password_reset"; outcome: "success" }
+  /** THI-5295 (spec docs/specs/passwordless-and-passkeys.md): an email-code
+   *  sign-in request was processed — outcome distinguishes a sent code from
+   *  a per-email-capped silent skip so mail-bombing attempts are visible in
+   *  ops; the address and the code never enter the event (ids/outcomes
+   *  only, no-payload rule §6). */
+  | { type: "login_code_requested"; outcome: "sent" | "rate_limited" }
+  /** THI-5295: an email code was verified successfully — `kind` separates
+   *  an existing-account sign-in from a completed signup (the takeover
+   *  closure only happens on the signin path against an unverified
+   *  account). No code or challenge material in the event. */
+  | { type: "email_code_login"; outcome: "success"; kind: "signin" | "signup" }
+  /** THI-5295: the payout takeover block was cleared by the owner's
+   *  reconfirm (fresh credential auth + explicit call). Seller id via ctx. */
+  | { type: "payout_reconfirm"; outcome: "success" }
   /** Saved-address write (spec docs/specs/saved-addresses.md, review note
    *  N3): one line per account_addresses write — action + outcome, account
    *  id via the context, the address uuid when one is in play. Ids only:

@@ -50,6 +50,10 @@ const EXPECTED: Record<
   // a same-args replay on a label_issued order returns the stored label
   // without a second purchase, hence idempotentHint.
   buy_shipping_label: { title: "Buy shipping label", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // THI-4122 (label-void spec D3e): moves the order back (label_issued →
+  // sold), clears the stored label, spends a refund POST — destructive and
+  // not idempotent (a second call refuses invalid_transition).
+  void_label: { title: "Void label", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   // Buyer-paid shipping spec §9 (PR 5): read-only estimate over the quoting
   // core (carrier call → openWorldHint); replays re-quote, binding:false —
   // idempotentHint; nothing is persisted or spent.

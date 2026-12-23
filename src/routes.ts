@@ -24,8 +24,14 @@ import {
   EMAIL_VERIFICATION_TOKEN_RE,
   EMAIL_VERIFICATION_TTL_S,
   emailVerificationTokenHash,
+  hashPassword,
   issueEmailVerification,
+  passwordResetTokenHash,
+  PASSWORD_RESET_TOKEN_RE,
+  PASSWORD_RESET_TTL_S,
   regenerateApiKey,
+  requestPasswordReset,
+  resetPassword,
   sellerFromSession,
   sellerFromSessionBearer,
   hasFreshCredentialAuth,
@@ -39,7 +45,7 @@ import {
 } from "./auth.js";
 import { sendMail, type MailMessage } from "./mailer.js";
 import { screenDisplayName, DISPLAY_NAME_CONTACT_MESSAGE } from "./contact-scrub.js";
-import { renderEmailVerification } from "./notify/templates.js";
+import { renderEmailVerification, renderPasswordReset } from "./notify/templates.js";
 import { parseNotificationPrefs, sanitizePrefsUpdate } from "./notify/prefs.js";
 import { verifyDigestUnsubscribeToken } from "./notify/digest.js";
 import { planAccountNotification } from "./notify/items.js";
@@ -210,6 +216,15 @@ export const llmCredentialLimiter = new RateLimiter(10, 60 * 60_000); // 10 BYO 
 export const chatgptConnectLimiter = new RateLimiter(10, 60 * 60_000); // 10 ChatGPT connect starts per seller per hour (THI-193 §3.2)
 const emailVerifyLimiter = new RateLimiter(60, 60 * 60_000); // 60 verify-link attempts per IP per hour (THI-762 — link-consumption surface; tokens are unguessable, the cap protects the DB)
 const emailResendLimiter = new RateLimiter(3, 60 * 60_000); // 3 verification resends per seller per hour (THI-762)
+// THI-5278 (spec docs/specs/password-reset.md): reset-flow limits — the request
+// surface is an unauthenticated email trigger, so it gets the auth-attempt
+// posture (10/h per IP, its own bucket so a reset flood cannot lock login and
+// vice versa) plus a per-address cap (3/h) against targeted spam; the
+// consumption surface mirrors verify-link consumption (60/h per IP — tokens
+// are unguessable, the cap protects the DB).
+const passwordResetReqIpLimiter = new RateLimiter(10, 60 * 60_000);
+const passwordResetReqEmailLimiter = new RateLimiter(3, 60 * 60_000);
+const passwordResetUseLimiter = new RateLimiter(60, 60 * 60_000);
 // Saved-address reads for the settings screen (spec docs/specs/saved-addresses.md,
 // rollout step 3): reads share the existing authenticated-limits posture
 // (240/h per seller, same class as notifications). Writes do NOT use this —
@@ -250,6 +265,25 @@ function verificationEmailMessage(to: string, token: string): MailMessage {
     text: rendered.text,
     html: rendered.html,
     idempotencyKey: `email-verification:${emailVerificationTokenHash(token)}`,
+  };
+}
+
+/** Builds the password-reset email exactly once per send site (THI-5278).
+ * The idempotency key pins the send to this specific token via its HASH — the
+ * plaintext token is never logged anywhere (DryRunMailer logs metadata only,
+ * and this key is what it would log). */
+function passwordResetEmailMessage(to: string, token: string): MailMessage {
+  const resetUrl = `${emailLinkBase()}/reset-password.html?token=${encodeURIComponent(token)}`;
+  const rendered = renderPasswordReset({
+    resetUrl,
+    ttlMinutes: Math.round(PASSWORD_RESET_TTL_S / 60),
+  });
+  return {
+    to,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    idempotencyKey: `password-reset:${passwordResetTokenHash(token)}`,
   };
 }
 
@@ -404,6 +438,88 @@ api.post("/logout", (_req: Request, res: Response) => {
   res.clearCookie(SESSION_COOKIE, sessionCookieOptions());
   res.json({ ok: true });
 });
+
+// THI-5278 (spec docs/specs/password-reset.md): forgot-password request.
+// UNIFORM response — every syntactically valid request gets the same 200
+// {ok:true} whether or not the account exists: status, body, content-type are
+// identical and the email send is fire-and-forget OFF the response path, so
+// neither body nor timing can leak account existence (the spec's no-enumeration
+// invariant; the test pins the send-in-flight property). For unknown addresses
+// requestPasswordReset does the same indexed SELECT and nothing else.
+api.post("/forgot-password", asyncHandler(async (req: Request, res: Response) => {
+  if (!passwordResetReqIpLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/forgot-password" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const parsed = z.object({ email: z.string().email().max(200) }).safeParse(req.body);
+  if (!parsed.success) {
+    // Generic 400 — no hint about account existence (a malformed body is not
+    // a reset request; the uniform body only applies to valid ones).
+    res.status(400).json({ error: "A valid email address is required." });
+    return;
+  }
+  const email = parsed.data.email.toLowerCase();
+  if (!passwordResetReqEmailLimiter.allow(`email:${email}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/forgot-password" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const outcome = await requestPasswordReset(email);
+  if (outcome.status === "issued") {
+    logSecurityEvent({ type: "password_reset_requested", outcome: "sent" }, { ip: clientIp(req) });
+    // Fire-and-forget by design (spec §Decision 1): the token UPDATE already
+    // committed, so a mailer fault is a delivery problem, not a request
+    // failure — and keeping the send off the response path is what makes the
+    // existing/non-existing timing comparable (no provider round-trip gap).
+    void sendMail(passwordResetEmailMessage(outcome.email, outcome.token)).catch((err) => {
+      console.error("password reset email send failed (ignored):", err);
+    });
+  } else {
+    logSecurityEvent({ type: "password_reset_requested", outcome: "unknown_email" }, { ip: clientIp(req) });
+  }
+  // Show-once dev surfacing (same rule as signup): the plaintext token appears
+  // in a response only outside production, so tests/devs can complete the flow
+  // without a mailer. Production returns exactly { ok: true } — always.
+  if (outcome.status === "issued" && process.env.NODE_ENV !== "production") {
+    res.set("Cache-Control", "no-store"); // the dev body may carry the show-once token
+    res.json({ ok: true, password_reset: { token: outcome.token, expires_in_s: PASSWORD_RESET_TTL_S } });
+    return;
+  }
+  res.json({ ok: true });
+}));
+
+// THI-5278: reset consumption. One atomic conditional UPDATE in resetPassword
+// stores the new password hash, marks the token used, bumps session_epoch
+// (every outstanding session dies) and clears last_credential_auth_at (THI-
+// 2294 §S2 RA1 — bank-detail changes demand a fresh password proof after a
+// reset). Unknown/expired/replayed/malformed tokens get ONE fixed 400 body —
+// no oracle. No session is minted here: the requester logs in with the new
+// password (also closes the session-fixation-via-reset-link door).
+api.post("/reset-password", asyncHandler(async (req: Request, res: Response) => {
+  if (!passwordResetUseLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/reset-password" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const body = (req.body ?? {}) as { token?: unknown; password?: unknown };
+  const token = typeof body.token === "string" ? body.token : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  // Password strength first (same rule as signup): a weak password is
+  // rejected WITHOUT burning the token — the user can fix the input and
+  // resubmit the same link.
+  if (password.length < 8 || password.length > 200) {
+    res.status(400).json({ error: "A password of at least 8 characters is required." });
+    return;
+  }
+  const sellerId = PASSWORD_RESET_TOKEN_RE.test(token) ? await resetPassword(token, hashPassword(password)) : null;
+  if (!sellerId) {
+    res.status(400).json({ error: "Invalid or expired reset link." }); // one fixed body — no oracle
+    return;
+  }
+  logSecurityEvent({ type: "password_reset", outcome: "success" }, { sellerId, ip: clientIp(req) });
+  res.json({ ok: true });
+}));
 
 api.get("/me", asyncHandler(async (req: Request, res: Response) => {
   // The .catch stays: a session-lookup fault means anonymous here (intended

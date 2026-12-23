@@ -74,6 +74,10 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/me/external-identities"
       | "/api/me/external-identities/:id"
       | "/api/ebay-compliance"
+      // Password-reset spec (docs/specs/password-reset.md): request + use
+      // limiter slugs (per-IP caps on both endpoints).
+      | "/api/forgot-password"
+      | "/api/reset-password"
   >();
     const routes: SecurityEventRoute[] = [
       "/api/signup",
@@ -105,6 +109,8 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/me/external-identities",
       "/api/me/external-identities/:id",
       "/api/ebay-compliance",
+      "/api/forgot-password",
+      "/api/reset-password",
   ];
     expectTypeOf(routes).toEqualTypeOf<SecurityEventRoute[]>();
   });

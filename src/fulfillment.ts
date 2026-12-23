@@ -127,6 +127,18 @@ export async function recordTracking(
 ): Promise<{ order: OrderRow; trackerRegistered: boolean; note?: string }> {
   const order = await partyOrder(orderId, sellerId, "seller");
 
+  // D3a (label-void spec): #23 must not overwrite a provider-bought label's
+  // tracking — the carrier tracker + refund claims key on the minted code.
+  // Manual-tracking rows (label_purchase NULL) keep the unchanged #23
+  // correction path below. Refusal fires BEFORE tracker registration so a
+  // refused call registers no tracker and writes nothing.
+  if (order.status === "label_issued" && order.label_purchase != null) {
+    throw new OrderFlowError(
+      "label_void_required",
+      "record_tracking: this label was bought through the platform — correct it via void_label, then re-record tracking or re-buy.",
+    );
+  }
+
   let trackerId: string | null = null;
   let trackerRegistered = false;
   let note: string | undefined;

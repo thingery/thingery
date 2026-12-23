@@ -50,6 +50,7 @@ export type TransitionTrigger =
   | "payment_expired" // #4
   | "record_tracking" // #5
   | "label_purchased" // #5b — platform-bought EasyPost label (label-purchase spec)
+  | "label_voided" // #5c — platform-bought label voided, order back to sold (label-void spec)
   | "pickup_autoconfirm" // #7
   | "carrier_update" // #10/#12
   | "carrier_failure" // #14/#14b — lost / return-to-sender
@@ -145,6 +146,16 @@ export const TRANSITIONS: readonly TransitionSpec[] = [
   // tracker/label fields come from the EasyPost purchase and label_purchase is
   // persisted in the same transaction. Seller-only, both payment modes.
   { id: "5b", from: ["sold"], to: "label_issued", trigger: "label_purchased", actors: ["seller"] },
+  // #5c (label-void spec docs/specs/label-void-refund.md D3): the seller or
+  // buyer voided a provider-bought label that was never scanned — the order
+  // unwinds to sold (identical to the manual-tracking #5 origin) so tracking
+  // can be re-recorded (#5) or a new label bought (#5b). Column clears and
+  // the voided[] archive ride the transition sets atomically (fulfillment
+  // label-void service); label_purchase is NULLed (R1) and label_history
+  // keeps the refunds[] registry + archived snapshot. Buyer+seller: the
+  // void of an unused pre-transit label is a legitimate correction for
+  // either party; scan/claim guards run in the service before this fires.
+  { id: "5c", from: ["label_issued"], to: "sold", trigger: "label_voided", actors: BUYER_SELLER },
   { id: "6", from: ["sold"], to: "delivered", trigger: "confirm_receipt", actors: ["buyer"] },
   { id: "7", from: ["sold"], to: "delivered", trigger: "pickup_autoconfirm", actors: ["system"] },
   { id: "8", from: ["sold"], to: "refunding", trigger: "cancel_order", actors: BUYER_SELLER, mode: "stripe", itemStatus: "active" },
@@ -232,6 +243,11 @@ export interface OrderRow {
   /** EasyPost purchase snapshot (#5b) — NULL on record_tracking-originated rows.
    *  {shipment_id, rate_id, carrier, service, cost_cents, currency, bought_at} */
   label_purchase: Record<string, unknown> | null;
+  /** Label-void registry (spec D2/R7): {refunds: {<transaction_id>: {status,
+   *  source, claimed_at, attempts, refund_id?, updated_at?}}, voided: [{…full
+   *  superseded snapshot, voided_at, voided_by, refund}]}. NULL until a
+   *  refund is first claimed or a label is voided. */
+  label_history: Record<string, unknown> | null;
   /** Buyer-paid shipping quote snapshot (spec buyer-paid-shipping §2) — NULL on
    *  flat-mode and pre-feature orders. PII-bearing (origin/destination): never
    *  exposed through any public surface; the §9 `shipping` block is its only
@@ -267,13 +283,15 @@ export interface OrderRow {
   updated_at: Date;
 }
 
-/** Columns applyTransition may set alongside the status change (allowlist). */
+/** Columns applyTransition may set alongside the status change (allowlist).
+ *  null clears the column (#5c void, label-void spec R1). */
 export type TransitionSet =
   | "carrier" | "tracking_code" | "tracker_id" | "label_url" | "label_purchase"
+  | "label_history"
   | "checkout_session_id" | "payment_intent_id" | "transfer_id" | "refund_id"
   | "payment_deadline" | "dispute_deadline" | "shipping_address";
 
-export type TransitionSets = Partial<Record<TransitionSet, string | Date | Record<string, unknown>>>;
+export type TransitionSets = Partial<Record<TransitionSet, string | Date | Record<string, unknown> | null>>;
 
 export class IllegalTransitionError extends Error {
   readonly code = "invalid_transition";

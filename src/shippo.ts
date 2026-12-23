@@ -553,6 +553,39 @@ export async function refundShippoLabel(
 }
 
 /**
+ * Label-void scan-guard live poll (spec D3 guard 3): GET
+ * /tracks/{carrier}/{tracking_number} for the CURRENT tracking code, right
+ * before a refund claim. True when the carrier reports evidence beyond
+ * pre-transit (TRANSIT / DELIVERED / RETURNED / FAILURE — the package entered
+ * the network, so postage is owed); false on PRE_TRANSIT/UNKNOWN; null in
+ * degraded mode (key unset). Throws on transport faults — the caller treats
+ * ANY throw as "no evidence": the state machine remains the scan oracle (R4)
+ * and the webhook path stays authoritative; this poll only shrinks the
+ * webhook-latency window. Never fabricates a status or touches order_events.
+ */
+export async function shippoTrackHasScanEvidence(
+  carrier: string,
+  trackingCode: string,
+  opts: ShippoOptions = {},
+): Promise<boolean | null> {
+  const apiKey = opts.apiKey ?? envValue("SHIPPO_API_KEY");
+  if (apiKey === undefined) return null;
+  const body = await shippoRequest(
+    "GET",
+    `/tracks/${encodeURIComponent(carrier)}/${encodeURIComponent(trackingCode)}`,
+    undefined,
+    refundOpts(opts),
+    "tracker poll",
+  );
+  // Only the normalized evidence flag leaves this module — the raw response
+  // (address + carrier PII of the track object) never travels past here.
+  const status = String(
+    (body as { tracking_status?: { status?: unknown } }).tracking_status?.status ?? "",
+  ).toLowerCase();
+  return status === "transit" || status === "delivered" || status === "returned" || status === "failure";
+}
+
+/**
  * Polls a refund's current status: `GET /refunds/{id}` (label-void spec D1 —
  * sweep rule 13 reconciliation). Same mapping and deadline as
  * refundShippoLabel; null in degraded mode (key unset).

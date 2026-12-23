@@ -55,6 +55,16 @@ import {
   startLoginChallenge,
   verifyLoginCode,
 } from "./login-codes.js";
+import {
+  listPasskeys,
+  loginOptions,
+  passkeyEnabled,
+  registerOptionsForSeller,
+  registerPasskeyForSeller,
+  removePassword,
+  deletePasskey,
+  verifyPasskeyLogin,
+} from "./passkeys.js";
 import { screenDisplayName, DISPLAY_NAME_CONTACT_MESSAGE } from "./contact-scrub.js";
 import { renderEmailVerification, renderPasswordReset } from "./notify/templates.js";
 import { parseNotificationPrefs, sanitizePrefsUpdate } from "./notify/prefs.js";
@@ -244,6 +254,13 @@ const passwordResetUseLimiter = new RateLimiter(60, 60 * 60_000);
 // attempts, so this only stops IP-level sweeping across challenges).
 const loginCodeStartLimiter = new RateLimiter(10, 60 * 60_000);
 const loginCodeVerifyLimiter = new RateLimiter(60, 60 * 60_000);
+// THI-5295 PR 3 passkey limiters. Auth options: 60 per IP per hour (each
+// request inserts one challenge row — the cap bounds row churn; assertions
+// against them additionally draw from authAttemptLimiter like every other
+// sign-in). Management: 30 per seller per hour (options+verify+list+delete
+// share one bucket — settings-page scale with room to spare).
+const passkeyAuthOptionsLimiter = new RateLimiter(60, 60 * 60_000);
+const passkeyManageLimiter = new RateLimiter(30, 60 * 60_000);
 // Saved-address reads for the settings screen (spec docs/specs/saved-addresses.md,
 // rollout step 3): reads share the existing authenticated-limits posture
 // (240/h per seller, same class as notifications). Writes do NOT use this —
@@ -587,8 +604,237 @@ function loginChallengeCookieOptions() {
  *  own flag + backend. */
 api.get("/auth/methods", (_req, res) => {
   res.set("Cache-Control", "no-store");
-  res.json({ password: true, email_code: emailCodeEnabled(), passkeys: false });
+  res.json({ password: true, email_code: emailCodeEnabled(), passkeys: passkeyEnabled() });
 });
+
+// --- Passkey sign-in + management (THI-5295 PR 3, spec
+// docs/specs/passwordless-and-passkeys.md; Security-reviewed design; ships
+// OFF: AUTH_PASSKEYS_ENABLED=1 to turn on, restart like OAUTH_DISABLED).
+//
+// Flow contract (module header of src/passkeys.ts is the reviewed source of
+// truth): discoverable credentials only — login needs NO email and NO
+// allow-list, the authenticator holds the hint; user verification REQUIRED
+// on registration and assertion; RP id/origin NEVER from request headers;
+// challenges are server-held (webauthn_challenges), five minutes, single
+// use; one fixed 400 for every failure shape (wrong origin, wrong RP ID,
+// reused/unknown challenge, missing UV, unknown credential, bad signature —
+// no oracle); counter regression refused + logged.
+//
+// Step-up (spec "Confirming payout changes"): an ELIGIBLE assertion stamps
+// last_credential_auth_at via markCredentialAuth (RA1 invariant: password
+// and eligible passkeys only); a credential added without fresh payout
+// authority while a payout account is connected is payout-inert for 24 h
+// (step_up_from fixed at insert, never shortened). Payout gates unchanged.
+
+/** Flag gate: bare 404 when AUTH_PASSKEYS_ENABLED is off — the surface is
+ *  indistinguishable from an absent one (emailCodeOff posture, O5). */
+function passkeysOff(res: Response): boolean {
+  if (passkeyEnabled()) return false;
+  res.status(404).json({ error: "Not found." });
+  return true;
+}
+
+/** UUID-shape gate for :id (addressIdRe precedent — malformed ids are 404,
+ *  never a database error). */
+const passkeyIdRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Fresh credential auth for payout-relevant passkey management (delete
+ *  passkey, remove password): the SAME server-side gate as the payout
+ *  bank-edit components (RA1: the gate is server-side). */
+function reauthNeeded(res: Response): boolean {
+  res.status(403).json({
+    error: "This action needs a fresh sign-in — verify your password first.",
+    code: "reauth_required",
+  });
+  return true;
+}
+
+// POST /api/auth/passkey/options — assertion options for discoverable
+// credentials (no email, no allow-list). Anonymous; one challenge row per
+// request (60/h per IP caps the churn).
+api.post("/auth/passkey/options", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  if (!passkeyAuthOptionsLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/auth/passkey/options" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const options = await loginOptions();
+  if (!options) {
+    // Flag on but no usable RP config — boot validation (index.ts) refuses
+    // this state at startup; reaching it here is defensive only.
+    res.status(503).json({ error: "Passkeys are not configured on this deployment.", code: "passkeys_not_configured" });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json(options);
+}));
+
+// POST /api/auth/passkey/verify — verify the assertion and sign in. ONE
+// fixed 400 for every failure shape (no oracle for credential existence);
+// attempt limiter shared with the other sign-in surfaces.
+api.post("/auth/passkey/verify", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  if (!authAttemptLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/auth/passkey/verify" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const outcome = await verifyPasskeyLogin(req.body);
+  if (outcome.status === "invalid") {
+    logSecurityEvent({ type: "passkey_rejected", surface: "login", reason: "invalid" }, { ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Sign-in failed. Try again or use another sign-in method." }); // one fixed body
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  logSecurityEvent({ type: "passkey_login", outcome: "success" }, { sellerId: outcome.seller.id, ip: clientIp(req) });
+  res.cookie(SESSION_COOKIE, signSession(outcome.seller.id, outcome.seller.session_epoch), sessionCookieOptions());
+  res.json({ seller: { name: outcome.seller.display_name, email: outcome.seller.email } });
+}));
+
+// POST /api/me/passkeys/options — credential-creation options for the
+// session owner (resident key + UV required; existing passkeys excluded so
+// an authenticator cannot be re-registered over itself). The challenge row
+// is bound to this seller; another session cannot present it.
+api.post("/me/passkeys/options", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage passkeys." });
+    return;
+  }
+  if (!passkeyManageLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/passkeys/options" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const options = await registerOptionsForSeller(seller);
+  if (!options) {
+    res.status(503).json({ error: "Passkeys are not configured on this deployment.", code: "passkeys_not_configured" });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json(options);
+}));
+
+// POST /api/me/passkeys/verify — verify the registration response and store
+// the credential (+ its security notice, one transaction). Adding a passkey
+// NEVER refreshes last_credential_auth_at (mailbox access must not mint
+// payout authority); the 24 h step-up wait applies when a payout account is
+// connected (the response reports the wait so the UI can explain it).
+api.post("/me/passkeys/verify", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage passkeys." });
+    return;
+  }
+  if (!passkeyManageLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/passkeys/verify" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const outcome = await registerPasskeyForSeller(seller, req.body);
+  if (outcome.status === "invalid") {
+    logSecurityEvent({ type: "passkey_rejected", surface: "register", reason: "invalid" }, { sellerId: seller.id, ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Could not add this passkey. Start again and follow your browser's prompts." });
+    return;
+  }
+  if (outcome.status === "duplicate_credential") {
+    logSecurityEvent({ type: "passkey_rejected", surface: "register", reason: "invalid" }, { sellerId: seller.id, ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "This passkey is already registered on an account." });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  logSecurityEvent({ type: "passkey_change", action: "added", passkeyId: outcome.passkeyId }, { sellerId: seller.id });
+  res.json({
+    ok: true,
+    passkey: { id: outcome.passkeyId, label: outcome.label },
+    step_up_wait_hours: outcome.stepUpWaitHours,
+  });
+}));
+
+// GET /api/me/passkeys — the owner's passkeys for the Settings screen.
+api.get("/me/passkeys", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage passkeys." });
+    return;
+  }
+  const rows = await listPasskeys(seller.id);
+  res.set("Cache-Control", "no-store");
+  res.json({ passkeys: rows.map((row) => ({ id: row.id, label: row.label, created_at: row.created_at, last_used_at: row.last_used_at })) });
+}));
+
+// DELETE /api/me/passkeys/:id — remove one passkey (+ its security notice,
+// one transaction). Needs fresh credential auth (RA1: server-side gate —
+// same window as the payout reconfirm); foreign/nonexistent ids are one
+// fixed 404.
+api.delete("/me/passkeys/:id", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage passkeys." });
+    return;
+  }
+  if (!passkeyManageLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/passkeys/:id" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  if (!passkeyIdRe.test(id)) {
+    res.status(404).json({ error: "Passkey not found." });
+    return;
+  }
+  if (!(await hasFreshCredentialAuth(seller.id, orderFlowConfig().payout.reauthWindowMinutes))) {
+    if (reauthNeeded(res)) return;
+  }
+  const outcome = await deletePasskey(seller, id);
+  if (outcome.status === "not_found") {
+    res.status(404).json({ error: "Passkey not found." });
+    return;
+  }
+  logSecurityEvent({ type: "passkey_change", action: "removed", passkeyId: id }, { sellerId: seller.id });
+  res.json({ ok: true });
+}));
+
+// DELETE /api/me/password — clear the account password (passwordless
+// end-state). Preconditions enforced here: live session, fresh credential
+// auth, and ≥1 passkey so the account keeps a working sign-in (email codes
+// remain the recovery path). Sessions stay: they already belong to this
+// account. last_credential_auth_at is untouched.
+api.delete("/me/password", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage your account." });
+    return;
+  }
+  if (!passkeyManageLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/password" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  if (!(await hasFreshCredentialAuth(seller.id, orderFlowConfig().payout.reauthWindowMinutes))) {
+    if (reauthNeeded(res)) return;
+  }
+  const outcome = await removePassword(seller);
+  if (outcome.status === "passkey_required") {
+    res.status(400).json({ error: "Add a passkey before removing your password, so you keep a way to sign in.", code: "passkey_required" });
+    return;
+  }
+  if (outcome.status === "no_password") {
+    res.status(409).json({ error: "This account has no password to remove.", code: "no_password" });
+    return;
+  }
+  logSecurityEvent({ type: "password_removed", outcome: "success" }, { sellerId: seller.id });
+  res.json({ ok: true });
+}));
 
 // POST /api/auth/email/start — ask for a code. Uniform {ok:true} 200 always
 // (known, unknown, suppressed, per-email-capped): the send happens after the

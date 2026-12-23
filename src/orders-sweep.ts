@@ -38,7 +38,7 @@ import { getShippoRefund } from "./shippo.js";
 import {
   fireLabelRefundHook,
   retryRefundEntry,
-  strandRefundUnknown,
+  strandUnpollableRefund,
   raiseRefundFailureAlert,
   settleRefundEntry,
   MAX_REFUND_ATTEMPTS,
@@ -1030,10 +1030,12 @@ async function rule12(report: SweepReport, cfg: OrderFlowConfig) {
 // ANY order, regardless of the live label (R7 — an orphaned prior-label
 // record is recovered even after a re-buy; each entry carries its own tid).
 // `claiming` → re-POST within MAX_REFUND_ATTEMPTS (3, all paths), else
-// strand `unknown` + alert; `queued`/`pending` → poll, advance ONLY on a
-// terminal verdict (never on `unknown`); `rejected` under cap → fresh CAS
-// claim + re-POST; budget spent → no further POSTs, one alert (settle-time
-// in label-void.ts; this rule is the safety net via the alerted_at guard).
+// strand `unknown` + alert; `queued`/`pending` with a refund_id → poll,
+// advance ONLY on a terminal verdict (never on `unknown`); `queued`/
+// `pending` WITHOUT a refund_id are unpollable (THI-5250 F1) → strand
+// `unknown` + alert; `rejected` under cap → fresh CAS claim + re-POST;
+// budget spent → no further POSTs, one alert (settle-time in label-void.ts;
+// this rule is the safety net via the alerted_at guard).
 // Pacing = the rule-11 curve min(15min·2^attempts, 6h). Reconcile-never-
 // recreate (webhook-idempotency lens): existing entries mutate, never reset.
 async function rule13(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
@@ -1070,7 +1072,11 @@ async function rule13(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
           if (!entry.refund_id) {
             // Unpollable — cannot be verified at the carrier, so a fresh POST
             // risks a double refund: strand `unknown` (reconcile-never-recreate).
-            await strandRefundUnknown(order.id, tid, attempts);
+            // THI-5250 F1: a queued/pending entry is not `claiming`, so the
+            // recovery-exhausted strand guard would silently no-op and the
+            // entry would sit unalerted in the candidate set forever — strand
+            // it under its own queued/pending status guard instead.
+            await strandUnpollableRefund(order.id, tid, attempts);
             tally(report, "13-refund-reconcile", "acted");
             continue;
           }
@@ -1084,11 +1090,19 @@ async function rule13(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
           } else {
             tally(report, "13-refund-reconcile", "skipped"); // degraded poll / still in flight / unrecognized
           }
-        } else {
+        } else if (entry.status === "rejected" || entry.status === "unknown") {
           // rejected/unknown with the budget spent (unalerted): safety-net
           // alert once — the alerted_at guard makes repeat passes no-ops.
-          await raiseRefundFailureAlert(order.id, tid, entry.status as "rejected" | "unknown", attempts);
+          // THI-5250 F2: the explicit gate replaces the unsound cast — other
+          // terminal entries of a candidate order (e.g. `accepted`, or an
+          // already-alerted entry) fall to the skip arm below instead of
+          // faking an "acted" tally on a guarded no-op.
+          await raiseRefundFailureAlert(order.id, tid, entry.status, attempts);
           tally(report, "13-refund-reconcile", "acted");
+        } else {
+          // Terminal entry of a candidate order needing nothing this pass
+          // (e.g. `accepted`, or already-alerted rejected/unknown).
+          tally(report, "13-refund-reconcile", "skipped");
         }
       } catch (err) {
         console.error(`[sweep:13] order ${order.id} tid ${tid}:`, err);

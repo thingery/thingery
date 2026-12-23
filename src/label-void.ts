@@ -463,6 +463,24 @@ export async function strandRefundUnknown(orderId: string, transactionId: string
   await raiseRefundFailureAlert(orderId, transactionId, "unknown", attempts);
 }
 
+/** Rule 13 (THI-5250 F1): strand an UNPOLLABLE queued/pending entry — a
+ *  degraded provider settle left it non-terminal with NO refund_id, so it
+ *  can be neither verified (nothing to poll) nor safely re-POSTed (double-
+ *  refund risk) at the carrier. The recovery-exhausted guard above never
+ *  matches these entries, so without this transition they would sit
+ *  unalerted in the rule-13 candidate set forever (Fail Securely). Status-
+ *  guarded UPDATE (reconcile-never-recreate), then the usual guarded
+ *  terminal alert — same strand-then-alert shape as strandRefundUnknown. */
+export async function strandUnpollableRefund(orderId: string, transactionId: string, attempts: number): Promise<void> {
+  await pool.query(
+    `UPDATE orders SET label_history = jsonb_set(COALESCE(label_history,'{}'::jsonb), ARRAY['refunds',$2::text],
+       COALESCE(label_history->'refunds'->$2,'{}'::jsonb) || jsonb_build_object('status','unknown','updated_at', ${pgTimestamp}), true)
+     WHERE id = $1 AND label_history->'refunds'->$2->>'status' IN ('queued','pending')`,
+    [orderId, transactionId],
+  );
+  await raiseRefundFailureAlert(orderId, transactionId, "unknown", attempts);
+}
+
 /** POST one claimed entry and settle its outcome — shared by claimAndRefund
  *  (D4 hook) and retryRefundEntry (rule 13). No DB lock held across the call
  *  (house rule); wire error → stays `claiming` (crash-recoverable, rule 13);
@@ -508,7 +526,10 @@ export async function claimAndRefund(
 /** Rule 13 recovery: one bounded re-POST keyed by the entry's OWN tid —
  *  works for SUPERSEDED labels too (R7: an orphaned prior-label record
  *  stays recoverable). `claiming` = crash recovery: bump attempts under a
- *  status guard, then POST; budget spent → strand `unknown` + alert.
+ *  status + attempts guard (THI-5250 F3: the SQL-level attempts predicate
+ *  makes concurrent bumps single-winner — no overshoot past
+ *  MAX_REFUND_ATTEMPTS, no double POST), then POST; budget spent → strand
+ *  `unknown` + alert.
  *  `rejected` under cap = fresh CAS claim, then POST. Returns the new
  *  status, or null when the entry moved / the guard refused (next pass). */
 export async function retryRefundEntry(
@@ -528,8 +549,9 @@ export async function retryRefundEntry(
          COALESCE(label_history->'refunds'->$2,'{}'::jsonb) || jsonb_build_object(
            'attempts', (label_history->'refunds'->$2->>'attempts')::int + 1,
            'updated_at', ${pgTimestamp}), true)
-       WHERE id = $1 AND label_history->'refunds'->$2->>'status' = 'claiming'`,
-      [orderId, transactionId],
+       WHERE id = $1 AND label_history->'refunds'->$2->>'status' = 'claiming'
+         AND (label_history->'refunds'->$2->>'attempts')::int < $3`,
+      [orderId, transactionId, MAX_REFUND_ATTEMPTS],
     );
     if (bump.rowCount === 0) return null; // raced a concurrent settle — next pass
   } else if (entry.status === "rejected") {

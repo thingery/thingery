@@ -17,7 +17,7 @@ import { afterAll, afterEach, beforeEach, beforeAll, describe, expect, it, vi } 
 import { applyTransition, type OrderRow } from "../src/orders.js";
 import { cancelOrder } from "../src/order-flow.js";
 import { buyShippingLabel, confirmReceipt } from "../src/fulfillment.js";
-import { claimRefundSlot, __resetVoidLimiterForTests, voidLabel } from "../src/label-void.js";
+import { claimRefundSlot, retryRefundEntry, __resetVoidLimiterForTests, voidLabel } from "../src/label-void.js";
 import { runSweeps } from "../src/orders-sweep.js";
 import { setStripeForTests } from "../src/stripe.js";
 
@@ -384,6 +384,114 @@ describe.skipIf(!available)("label refund hook + rule 13 (label-void spec rev 10
         [`opalert:labelrefund:${order.id}:${tid}`],
       );
       expect(outbox.rows[0].c).toBe(1); // once across both sweeps
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("rule 13 strands an unpollable queued entry lacking refund_id → unknown + one alert (THI-5250 F1)", async () => {
+    process.env.OPERATOR_ALERT_EMAIL = "ops-unpollable@example.test";
+    const stub = shippoStub();
+    try {
+      const order = await seedLabeledOrder();
+      const tid = (order.label_purchase as { transaction_id: string }).transaction_id;
+      // THI-5250 F1 class: a degraded Shippo settle wrote a non-terminal
+      // status but NO refund_id — the entry can be neither verified nor
+      // safely re-POSTed, so the !refund_id arm must strand + alert it
+      // instead of silently re-selecting it every pass.
+      await db.query(
+        `UPDATE orders SET label_history = jsonb_set(jsonb_set('{}'::jsonb,'{refunds}','{}'::jsonb,true), ARRAY['refunds',$2::text], $3::jsonb, true) WHERE id = $1`,
+        [order.id, tid, JSON.stringify({ status: "queued", source: "seller", claimed_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", attempts: 1 })],
+      );
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await runSweeps(undefined, new Date());
+        await runSweeps(undefined, new Date()); // second pass must be a no-op
+      } finally {
+        consoleError.mockRestore();
+      }
+      // Fail Securely: stranded unknown (leaves the candidate set) + alerted.
+      const after = (await refundsOf(order.id))[tid];
+      expect(after.status).toBe("unknown");
+      expect(after.alerted_at).toBeTruthy();
+      expect(stub.bodies).toHaveLength(0); // never re-POSTed — double-refund risk
+      const ev = await db.query(
+        "SELECT count(*)::int AS c FROM order_events WHERE order_id = $1 AND event_type = 'label_refund_rejected'",
+        [order.id],
+      );
+      expect(ev.rows[0].c).toBe(1); // exactly one terminal event across both passes
+      const outbox = await db.query(
+        "SELECT count(*)::int AS c FROM email_outbox WHERE dedupe_key = $1",
+        [`opalert:labelrefund:${order.id}:${tid}`],
+      );
+      expect(outbox.rows[0].c).toBe(1); // exactly one operator alert across both passes
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("rule 13 else-arm gates on rejected/unknown: a terminal accepted entry tallies skipped, never alerts (THI-5250 F2)", async () => {
+    const stub = shippoStub();
+    try {
+      const order = await seedLabeledOrder();
+      const tidA = (order.label_purchase as { transaction_id: string }).transaction_id;
+      // Two registry entries on one candidate order: A terminal `accepted`
+      // (a verified earlier refund), B `pending` WITH a refund_id → the
+      // candidate predicate matches via B; A must not reach the alert
+      // branch through the unsound cast nor fake an "acted" tally.
+      const tidB = `${tidA}b`;
+      const entries = {
+        [tidA]: { status: "accepted", source: "seller", claimed_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", attempts: 1, refund_id: "re_a" },
+        [tidB]: { status: "pending", source: "seller", claimed_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", attempts: 1, refund_id: "re_b" },
+      };
+      await db.query(
+        `UPDATE orders SET label_history = jsonb_set(jsonb_set('{}'::jsonb,'{refunds}','{}'::jsonb,true), '{refunds}', $2::jsonb, true) WHERE id = $1`,
+        [order.id, JSON.stringify(entries)],
+      );
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      let report: { acted: number; skipped: number; errored: number };
+      try {
+        report = (await runSweeps(undefined, new Date()))["13-refund-reconcile"];
+      } finally {
+        consoleError.mockRestore();
+      }
+      expect(report.acted).toBe(0); // B still in flight (poll: queued) → skipped; A must NOT fake an "acted"
+      expect(report.skipped).toBe(2);
+      expect(report.errored).toBe(0);
+      const refunds = await refundsOf(order.id);
+      expect(refunds[tidA].status).toBe("accepted"); // terminal truth preserved
+      expect(refunds[tidA].alerted_at).toBeUndefined(); // accepted is not a failure — no alert marking
+      expect(stub.bodies).toHaveLength(0); // pending is polled, never re-POSTed
+      const ev = await db.query(
+        "SELECT count(*)::int AS c FROM order_events WHERE order_id = $1 AND event_type = 'label_refund_rejected'",
+        [order.id],
+      );
+      expect(ev.rows[0].c).toBe(0); // no false terminal-failure event
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("retryRefundEntry concurrent bump stays inside the attempt budget (THI-5250 F3)", async () => {
+    const stub = shippoStub();
+    try {
+      const order = await seedLabeledOrder();
+      const tid = (order.label_purchase as { transaction_id: string }).transaction_id;
+      await db.query(
+        `UPDATE orders SET label_history = jsonb_set(jsonb_set('{}'::jsonb,'{refunds}','{}'::jsonb,true), ARRAY['refunds',$2::text], $3::jsonb, true) WHERE id = $1`,
+        [order.id, tid, JSON.stringify({ status: "claiming", source: "seller", claimed_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", attempts: 2 })],
+      );
+      // Two racing recoveries both read attempts=2 < 3; the guarded bump
+      // UPDATE lets exactly one win — no attempt overshoot, no double POST.
+      const [a, b] = await Promise.all([
+        retryRefundEntry(order.id, tid, "rule13-race-a"),
+        retryRefundEntry(order.id, tid, "rule13-race-b"),
+      ]);
+      expect([a?.status, b?.status].filter(Boolean)).toEqual(["queued"]); // exactly one POST path won
+      expect(stub.bodies).toHaveLength(1);
+      const after = (await refundsOf(order.id))[tid];
+      expect(after.attempts).toBe(3); // never 4 — no overshoot past MAX_REFUND_ATTEMPTS
+      expect(after.status).toBe("queued");
     } finally {
       stub.restore();
     }

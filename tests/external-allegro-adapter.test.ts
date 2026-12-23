@@ -114,16 +114,33 @@ describe("allegro adapter — §7 mapping (fixture offline)", () => {
 });
 
 describe("allegro adapter — fetchOne revalidation probe", () => {
-  it("200 → active; 404 → removed; 5xx → status-only error", async () => {
+  it("200 → active; offer-endpoint 404/410 → removed; 5xx → status-only error", async () => {
     const { fetch } = fixtureFetch();
     expect(await adapter({ fetchImpl: fetch }).fetchOne("10345678901")).toEqual({ status: "active" });
 
-    const impl404: typeof fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
-    expect(await adapter({ fetchImpl: impl404 }).fetchOne("10345678901")).toEqual({ status: "removed" });
+    // Token endpoint answers 200; the OFFER probe answers 404/410 → removed
+    // (THI-4892: removal is endpoint-tagged — never driven by the token call).
+    const probe = (status: number): typeof fetch =>
+      (async (input: RequestInfo | URL) =>
+        String(input).includes("/auth/oauth/token")
+          ? new Response(JSON.stringify({ access_token: "t", expires_in: 7200 }), { status: 200 })
+          : new Response("{}", { status })) as typeof fetch;
+    expect(await adapter({ fetchImpl: probe(404) }).fetchOne("10345678901")).toEqual({ status: "removed" });
+    expect(await adapter({ fetchImpl: probe(410) }).fetchOne("10345678901")).toEqual({ status: "removed" });
 
-    const impl500: typeof fetch = (async () => new Response('{"secret":"x"}', { status: 500 })) as typeof fetch;
+    const impl500: typeof fetch = (async (input: RequestInfo | URL) =>
+      String(input).includes("/auth/oauth/token")
+        ? new Response(JSON.stringify({ access_token: "t", expires_in: 7200 }), { status: 200 })
+        : new Response('{"secret":"x"}', { status: 500 })) as typeof fetch;
     const err = await adapter({ fetchImpl: impl500 }).fetchOne("10345678901").catch((e) => e);
     expect(err).toBeInstanceOf(AdapterHttpError);
     expect((err as AdapterHttpError).message).not.toContain("secret");
+  });
+
+  it("a token-endpoint 404/410 never marks the listing removed (THI-4892, PR #724 fix class)", async () => {
+    const impl: typeof fetch = (async () => new Response("{}", { status: 410 })) as typeof fetch;
+    const err = await adapter({ fetchImpl: impl }).fetchOne("10345678901").catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toEqual({ status: "removed" });
   });
 });

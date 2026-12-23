@@ -154,7 +154,12 @@ export const TRANSITIONS: readonly TransitionSpec[] = [
   // keeps the refunds[] registry + archived snapshot. Buyer+seller: the
   // void of an unused pre-transit label is a legitimate correction for
   // either party; scan/claim guards run in the service before this fires.
-  { id: "5c", from: ["label_issued"], to: "sold", trigger: "label_voided", actors: BUYER_SELLER },
+  // + admin (label-void spec D5, THI-4124 PR5): the ops/admin route rides the
+  // SAME transition through the shared voidLabel() service so the transition
+  // order_event carries actor_type 'admin' (R6 audit discipline) — a
+  // separate admin-only transition would duplicate the sets and break
+  // Complete Mediation. Guards are identical; only actor-ownership skips.
+  { id: "5c", from: ["label_issued"], to: "sold", trigger: "label_voided", actors: [...BUYER_SELLER, "admin"] },
   { id: "6", from: ["sold"], to: "delivered", trigger: "confirm_receipt", actors: ["buyer"] },
   { id: "7", from: ["sold"], to: "delivered", trigger: "pickup_autoconfirm", actors: ["system"] },
   { id: "8", from: ["sold"], to: "refunding", trigger: "cancel_order", actors: BUYER_SELLER, mode: "stripe", itemStatus: "active" },

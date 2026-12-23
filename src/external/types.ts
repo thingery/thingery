@@ -19,8 +19,8 @@ export type ExternalPriceBasis = "fixed" | "auction" | "cash" | "credit" | "exch
 /** external_listings.stock_state. */
 export type ExternalStockState = "in_stock" | "one_off" | "auction_live" | "unknown";
 
-/** How a source authenticates (spec §3): anonymous, a bearer token (Discogs
- *  PAT, optional Reverb token), or OAuth2 client-credentials (eBay, Allegro,
+/** How a source authenticates (spec §3): anonymous, a bearer token (optional
+ *  Reverb token), or OAuth2 client-credentials (eBay, Allegro,
  *  Marktplaats at signup). The registry carries env NAMES only — values live
  *  in VPS env (THI-4575 T5: never in the repo, never logged). */
 export type ExternalAuthMode = "none" | "bearer_token" | "client_credentials";
@@ -131,6 +131,14 @@ export interface ExternalAdapter {
   readonly sourceKey: string;
   search(query: ExternalBackfillQuery, page: number): Promise<AdapterPage>;
   fetchOne(externalId: string): Promise<FetchOneResult>;
+  /** Image-only re-fetch of one id (THI-4994 backfill): the https-harvested
+   *  image URLs (same ingest harvest: https-only, cap 10) the source serves
+   *  for this listing TODAY. `[]` = listing exists, no images at source;
+   *  `null` = listing gone (404/410 — skipped by the caller, it retires via
+   *  the normal probe/TTL sweep, never deleted here). Optional: sources
+   *  without a per-id read simply don't implement it. Transport/auth errors
+   *  throw (status codes only — never bodies, T5). */
+  fetchImages?(externalId: string): Promise<string[] | null>;
 }
 
 /** Injectable seams so tests run fully offline against recorded fixtures

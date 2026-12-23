@@ -1,9 +1,9 @@
-# External seller identity & reputation import — technical spec (rev 3)
+# External seller identity & reputation import — technical spec (rev 4)
 
-- **Status:** Rev 3 (2026-12-14) — S1 rev 2 merged with the S3 delta (eBay OAuth verified score). Gate record: S1 rev 1→2 — Security round-1 REQUEST-CHANGES (R1–R6) incorporated → re-review + CEO sign-off (2026-11-16); S3 delta — Security REQUEST-CHANGES (RC1–RC7) incorporated (amendment log: Part II §12) → **Security re-review: APPROVE** + **CEO sign-off** (2026-12-14). Implementation: the S3 implementation ticket follows Part II §8 exactly; RC1–RC4 are mandatory Security checklist items on PRs 4/6/7/8 (Part II §8 gate column).
+- **Status:** Rev 4 (2026-12-22) — S1 rev 2 merged with the S3 delta (eBay OAuth verified score) and the T1-containment amendment (Part III: ops revoke + identity suppression). Gate record: S1 rev 1→2 — Security round-1 REQUEST-CHANGES (R1–R6) incorporated → re-review + CEO sign-off (2026-11-16); S3 delta — Security REQUEST-CHANGES (RC1–RC7) incorporated (amendment log: Part II §12) → **Security re-review: APPROVE** + **CEO sign-off** (2026-12-14); T1 amendment — Security verdict recorded at merge of the amendment PR (S1 precedent). Implementation: the S3 implementation ticket follows Part II §8 exactly; RC1–RC4 are mandatory Security checklist items on PRs 4/6/7/8 (Part II §8 gate column).
 - **ADR:** `docs/adr/0013-external-seller-reputation.md` — the decision record (drafted as "ADR 0011"; renumbered at landing — 0011/0012 taken in the interim; carries the S3 amendment section).
-- **Layout (read first):** **Part I** = S1 rev 2 verbatim — common machinery + Vinted lane (schema §4.2, state machines §4.3, tier §4.4, MCP emission §4.5, decay §4.6, transfer/unlink §4.7, events §4.8, privacy §4.9, kill switch §4.10, threat model §5, migration §6, tests §7, rollout §8, PR breakdown §9). **Part II** = the approved S3 delta verbatim — eBay lane (architecture boundary §4.0, OAuth connect §4.1, token store §4.1.4, feedback pull §4.2, standing consent §4.3, allowlist amendment §4.4, deletion contract §4.5, core API surface incl. compliance purge + existence probe §4.6, event adaptations §4.7, PR table §8, tests §9, binding-inputs map §11, amendment log §12). Reference rule: bare `§x.y` resolves **within the part it appears in**; cross-part references are always prefixed `S1 §…`. The rev 3 delta map (Δ1–Δ12) is §0 below; S1's own rev 2 map is kept at the head of Part I.
-- **Protected paths touched by downstream PRs:** `db/schema.sql` (Part II §8 PR-2), `src/routes.ts` (Part II §8 PR-4), `src/tools.ts` (S2 payload — untouched in S3, Part II §4.6.7). Per the protected-path rule, each such PR states this spec, the Security verdict, and CEO sign-off in the PR description; S3 PR-4 additionally carries the §8 mandatory RC checklists.
+- **Layout (read first):** **Part I** = S1 rev 2 verbatim — common machinery + Vinted lane (schema §4.2, state machines §4.3, tier §4.4, MCP emission §4.5, decay §4.6, transfer/unlink §4.7, events §4.8, privacy §4.9, kill switch §4.10, threat model §5, migration §6, tests §7, rollout §8, PR breakdown §9). **Part II** = the approved S3 delta verbatim — eBay lane (architecture boundary §4.0, OAuth connect §4.1, token store §4.1.4, feedback pull §4.2, standing consent §4.3, allowlist amendment §4.4, deletion contract §4.5, core API surface incl. compliance purge + existence probe §4.6, event adaptations §4.7, PR table §8, tests §9, binding-inputs map §11, amendment log §12). **Part III** = the approved T1-containment amendment — ops revoke transition (O7) + identity-suppression claim gates (amends S1 §4.2 scope, §4.3, §4.8, §4.9, §5 T1, §7, §8, §9; delta map §0.1). Reference rule: bare `§x.y` resolves **within the part it appears in**; cross-part references are always prefixed `S1 §…`. The rev 3 delta map (Δ1–Δ12) is §0 below; the rev 4 map is §0.1; S1's own rev 2 map is kept at the head of Part I.
+- **Protected paths touched by downstream PRs:** `db/schema.sql` (Part II §8 PR-2; the T1 amendment adds the suppression table to the S2 schema PR's scope), `src/routes.ts` (Part II §8 PR-4), `src/tools.ts` (S2 payload — untouched in S3, Part II §4.6.7). Per the protected-path rule, each such PR states this spec, the Security verdict, and CEO sign-off in the PR description; S3 PR-4 additionally carries the §8 mandatory RC checklists.
 - **Repo split rule:** schema, MCP payload, sweeps, security events, core routes → public repo (this repo). Verification UX, OAuth connect, token store, pull/refresh sweeps, badge → platform repo (private). No company-side material in this file.
 
 ## 0. Rev 3 delta map (S1 rev 2 → rev 3)
@@ -22,6 +22,20 @@
 | Δ10 | Security-event adaptation for the OAuth lane: core-observed events unchanged (shapes FINAL per R6, `ExternalPlatform` already includes `"ebay"`); OAuth-specific failure signals are platform-side bounded counters; `geo_mismatch` not emitted for ebay v1 | **amend** | §4.7 |
 | Δ11 | PR breakdown with per-PR Security-review gates and protected-path flags | **new** | §8 |
 | Δ12 | Amendment round (RC1–RC7, Security + CEO): sweep re-resolves **all** ebay compliance records + core-restore re-drive (RC1); `pending_verification` in the re-drive set per binding §2.6 (RC2); OAuth session↔state binding pinned (RC3); purge = single serialized transaction deleting all rows of the resolved identity across statuses, ambiguous fallback ⇒ fail (RC4); additive terminal `purge_completed` disposition (RC5); C6 erases the platform token record via a relay-token existence probe (RC6); route-5/`external_ids` hardening pins (RC7) | **amend** | §4.1, §4.1.4, §4.5, §4.6, §9, §11 |
+
+## 0.1 Rev 4 delta map (S3 → rev 4, T1 containment)
+
+| # | Change | Kind | Where |
+|---|---|---|---|
+| ΔT1 | Ops revoke transition **O7**: `verified → revoked`, actor ops, typed security event, ids-only — adjudicated claims get a first-class exit (§4.3 reaches `revoked` only via C3 today) | **new** | Part III §3.1 |
+| ΔT2 | Identity-suppression table `(platform, external_user_id, reason_ref, suppress_until NULLable)` — additive DDL folding into the S2 schema PR | **new (additive only)** | Part III §3.2 |
+| ΔT3 | Claim-gate enforcement at C1/C2/C3: suppressed ⇒ uniform `identity_unavailable` refusal; guarded insert closes the check-then-act race; fail-closed (lookup failure ⇒ refuse, externally indistinguishable from a hit — no suppression oracle) | **new** | Part III §3.3 |
+| ΔT4 | Ops set/clear semantics: set = **one txn** {insert suppression; identity-wide `verified → revoked` sweep, per-row event} + runbook **post-set re-check** (typed re-revoke of commit-straddling stragglers); upsert-shaped (one active row); clear only on owner proof-of-control evidence; no seller-facing path | **new** | Part III §3.4, §5 |
+| ΔT5 | Suppression retention: cleared/expired rows pruned 180d after `cleared_at`; `suppress_until` expiry deactivates automatically (sweep stamps the audit timestamp) | **new** | Part III §3.5 |
+| ΔT6 | Four security-event types (ops_revoked / suppression_set / suppression_cleared / suppressed_refusal) — proposed shapes, ruled final at PR review per the R6 contract; ids/slugs only | **new** | Part III §4 |
+| ΔT7 | Test-plan additions (public vitest): suppression refusals, uniform-refusal property, guarded insert, O7 legality/races, set/clear/expiry/sweep, event payload pins | **new** | Part III §7 |
+| ΔT8 | Rollout coupling: gate rides the S2 PR set; display-on (S1 §8 step 3) permitted only with the gate merged — containment predates any displayed badge | **amend** | Part III §8 |
+| ΔT9 | T1 containment analysis: why per-identity claim refusal defeats the re-claim loop while code-invalidation schemes cannot (stateless C1 minting) | **new analysis** | Part III §1–§2 |
 
 
 ---
@@ -269,7 +283,7 @@ Semantics: pause **hides** badges and `external_reputation[]` everywhere (payloa
 
 | # | Threat | Mitigations in this spec |
 |---|---|---|
-| T1 | Impersonation (link a stranger's profile) | About-code HMAC binds *both* accounts (§4.1); score server-fetched only; badge shows platform + handle + canonical `profile_url` so the real owner and buyers can spot fakery (§4.5); repeated_confirm_failure flag (§4.8); the real owner's own verification force-transfers the claim (C3) |
+| T1 | Impersonation (link a stranger's profile) | About-code HMAC binds *both* accounts (§4.1); score server-fetched only; badge shows platform + handle + canonical `profile_url` so the real owner and buyers can spot fakery (§4.5); repeated_confirm_failure flag (§4.8); the real owner's own verification force-transfers the claim (C3); **rev 4 containment:** adjudicated fraud ⇒ ops revoke (O7) + per-identity claim suppression, containing the re-take capability a surviving About-code otherwise preserves (Part III §2–§3) |
 | T2 | Score fabrication | No self-attestation path (§4.1); score parsed only inside the verification read, **only from platform-structured data** — About text is read solely for the code exact-match (§4.1.2); `evidence_hash` + `source_payload_hash` (§4.2); snapshots append-only (§4.3) |
 | T3 | Stolen/resold external account | 90-day decay (§4.6); bounded tier — a bought reputation caps at `verified_import` and unlocks nothing escrow-relevant (§4.4); transfer forces re-verification + anomaly event (§4.7, §4.8) |
 | T4 | Farmed/origin-fraud reputation | Import can never yield `established`/`trusted`; eligibility floor keeps the rung meaningful; internal completed orders dominate; escrow default unchanged (§4.4) |
@@ -314,6 +328,8 @@ Rollback at any step: flag off / platform out of allowlist (same day, by design)
 | 7 | platform | badge UI | profile + listing strip | theme-token compliant |
 | 8 | platform | unlink + transfer UX | C3/C5 surfaces + heads-up (C1) + events | |
 | 9 | platform | e2e round-trip | §7 platform list | S2 acceptance |
+
+> **Rev 4 amendment (Part III §8):** the suppression DDL (Part III §3.2) folds into the S2 schema PR's protected scope; the suppression gate + O7 + events + Part III §7 tests ship as one additional public PR riding the same S2 set; display-on (step 3 above) is permitted only with that gate PR merged.
 
 S3 (later, own spec delta): eBay OAuth connect, Feedback API pull, standing-consent auto-refresh — no schema change beyond the platform/verification-path registry growing (spec amendment each time, per D5).
 
@@ -607,3 +623,130 @@ Verdict: 7-day cadence ✅ · 120 pulls/hour ✅ · AES-256-GCM posture binding,
 | RC7 hardening pins | §4.6.1 (`external_ids` shape), §4.6.5 (constant-time / entropy / zod), §9, §8 checklist |
 
 Per the CEO amendment: RC1–RC4 are mandatory Security checklist items on PR reviews (PRs 4, 6, 7, 8 — §8 gate column updated). R6 constraints honored: no core event-shape change (O2(d) is a platform-side bounded counter), Vinted lane untouched, tier bounds untouched.
+
+---
+
+## Part III — T1 containment amendment: ops revoke & identity suppression (2026-12-22)
+
+> Found in the fraud-adjudication round (the security role's verdict on the S4 fraud-watch ask): ADR 0013 rev 3's state machine cannot *contain* an adjudicated impersonation — revocation has no ops path, and the deterministic About-code leaves a confirmed impersonator a durable re-take capability. This part adds two small mechanisms — an ops-initiated revoke transition (O7) and an ops-held identity-suppression table checked at every claim gate — and amends S1 §4.2 (scope), §4.3, §4.8, §4.9, §5 (T1 row), §7, §8, §9. Nothing here reopens anomaly shapes (S1 §4.8, final per R6), verification mechanics (§4.1), tier bounds (§4.4), the eBay lane (Part II), or any MCP payload/tool shape.
+
+## 1. Problem
+
+Two halves, one root: claim control is code validity, and codes never die.
+
+1. **No ops-initiated revocation.** S1 §4.3 reaches `revoked` only via C3 (transfer — i.e. *another seller's successful confirm read*) plus the seller-owned C5/C6. When the fraud-adjudication standard (security docs, definition v1) confirms an impersonation, ops has no first-class exit: the fraudulent claim can only be displaced by the true owner completing a full verification — exactly the move an attacker holding the About channel can pre-empt or reverse.
+2. **Re-claim loop.** The About-code is `HMAC(secret, site ∥ sellerId ∥ externalUserId)` — deterministic, minted statelessly through C1 by *any* seller account for any external id, and valid forever. After an ops revocation, the attacker re-claims via a fresh C2: §4.3 refuses resurrection of terminal rows, but a reclaim is by construction a fresh C2, and nothing refuses it. Even after the legitimate owner reclaims via C3, the attacker's code still validates for as long as their code string sits in the external profile's About (About text does not expire, and during an incident its controller is often the attacker): while the owner is live, the attacker's confirm read *transfers the claim back* (C3 grants takeover to any successful confirm read); while it is not, a fresh C2 re-inserts. A confirmed impersonator therefore holds a durable re-take capability.
+
+Blast radius is bounded by design (`verified_import` cap, escrow untouched), but it defeats containment intent: the kill switch (S1 §4.10) is a *display* lever — global or per-platform — with no durable per-identity *claim* control.
+
+## 2. Decision
+
+**Add (a) an ops-held identity-suppression table checked at every claim gate (C1/C2/C3), plus (b) a first-class ops revoke transition (O7). Suppressed ⇒ refused, fail-closed; writes ops-only; events ids-only.**
+
+Why the alternatives lose (Economy of Mechanism; each evaluated against the re-claim loop, not just revocation):
+
+- **Revocation epoch in the HMAC derivation** — rejected, and not merely for blast radius: it is *ineffective*. Codes are minted statelessly through C1 by any seller; an epoch invalidates old codes, and the attacker immediately mints a current-epoch code for the same identity through the same C1. Any scheme that invalidates *codes* loses to a claimant who can always obtain fresh valid codes; the only durable control is refusing *claims per identity* — exactly the suppression gate. The epoch would additionally touch derivation + secret versioning for every legitimate identity (all re-verifications break at each bump): bigger blast radius, zero containment gain.
+- **Fraud flag on terminal rows + N-day claim-suppression window** — rejected: time-boxed containment is defeated by attacker patience (the code outlives any window), adds flag state on terminal rows interacting with the 180-day sweep, and re-arms the loop at expiry — the weakest of the three.
+
+Suppression blocks the legitimate owner too while active — accepted during incident windows; ops clears only on owner proof-of-control evidence at the adjudication standard's bar (§5). The two containment levers stay distinct by design: **pause (S1 §4.10) hides display; suppression kills claims.** Neither substitutes for the other.
+
+## 3. Mechanics
+
+### 3.1 O7 — ops revoke transition (amends S1 §4.3)
+
+| # | Transition | Trigger | Actor | Effects |
+|---|---|---|---|---|
+| O7 | `verified` → `revoked` | adjudicated impersonation/fraud case per the security adjudication standard | ops | single `UPDATE … SET status='revoked', updated_at=now() WHERE id=$1 AND status='verified'`; `external_identity_ops_revoked` event (§4); no new columns — the event + the ops case carry the reason (S1 §4.8 ids-only rule; rows are swept at 180d per S1 §4.9) |
+
+Illegal: O7 on `revoked`/`unlinked` rows throws (typed, no-op). Concurrent O7 vs C3 on the same row: row-level serialization — if O7 lands first, C3's `UPDATE` of A matches 0 rows and the whole transfer txn rolls back (typed conflict; B retries through a fresh read); if C3 lands first, A is already terminal via transfer and O7 throws. Either order ends with A terminal; no window leaves a fraudulent claim live through both.
+
+### 3.2 Suppression table (amends S1 §4.2 scope — additive DDL, folds into the S2 schema PR)
+
+```sql
+CREATE TABLE IF NOT EXISTS seller_identity_suppressions (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  platform          TEXT NOT NULL CHECK (platform IN ('vinted', 'ebay')),  -- ReputationPlatform union; grows only by spec amendment (D5), CHECK amended in the same change
+  external_user_id  TEXT NOT NULL,     -- the suppressed identity (stored, never logged — S1 §4.8 rule)
+  reason_ref        TEXT NOT NULL CHECK (char_length(reason_ref) BETWEEN 1 AND 128),  -- opaque ops case reference (ids/slugs only, no free text; length-bounded)
+  suppress_until    TIMESTAMPTZ,       -- NULL = indefinite until ops clears
+  created_by        TEXT NOT NULL,     -- ops actor reference (ids only)
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  cleared_at        TIMESTAMPTZ,
+  cleared_by        TEXT
+);
+-- at most one active suppression per identity
+CREATE UNIQUE INDEX IF NOT EXISTS seller_identity_suppressions_active_uniq
+  ON seller_identity_suppressions (platform, external_user_id) WHERE cleared_at IS NULL;
+CREATE INDEX IF NOT EXISTS seller_identity_suppressions_sweep_idx
+  ON seller_identity_suppressions (cleared_at) WHERE cleared_at IS NOT NULL;
+```
+
+**Active ⇔ `cleared_at IS NULL AND (suppress_until IS NULL OR suppress_until > now())`** — the single predicate every gate uses.
+
+Defense-in-depth constraints (review round 1, RC3): `platform` pinned to the `ReputationPlatform` union and `reason_ref` length-bounded — hardening only; the gate predicate and the ops procedure do not depend on them. A registry growth (D5 convention: one spec amendment per platform) amends the CHECK in the same change, so a new platform is suppressible from its first day.
+
+### 3.3 Claim-gate enforcement (C1/C2/C3)
+
+One shared check next to the claim tables in this repo (`identitySuppressionActive(platform, externalUserId)` + a guarded-insert helper); the platform verifier consumes it (repo split: gate mechanics + tests public; verification UX platform-side).
+
+- **C1 (mint):** checked before code issuance and before the allowance charge. Suppressed ⇒ refuse with `identity_unavailable`; the C1 heads-up may say "identity currently unavailable" without revealing why.
+- **C2 (confirm):** checked before the server read (no fetch, no allowance charge). Defense in depth: the claim `INSERT` runs guarded — `INSERT … SELECT … WHERE NOT EXISTS (<active predicate>)`; 0 rows inserted ⇒ the whole txn rolls back ⇒ refusal (closes the check-then-act race where a suppression lands mid-verification).
+- **C3 (transfer):** same pre-check for the incoming claimant B; inside the txn, B's `INSERT` carries the same guard — 0 rows ⇒ rollback of the UPDATE-A-then-INSERT-B pair (A untouched). A suppressed claimant can never take over; a suppression landing mid-transfer can never strand a half-transfer.
+- **Fail-closed (Fail Securely):** a suppression-lookup failure refuses the attempt with the *same* `identity_unavailable` response as an active hit — externally uniform, so refusal never becomes a suppression oracle; the infra failure surfaces only through standard error telemetry (no per-failure security event — no flood).
+- **Uniform refusal:** suppression hit, lookup failure, and C1-unavailable are indistinguishable to the caller; internal cause lives in logs only.
+
+### 3.4 Ops set/clear (no seller-facing path)
+
+- **Set** is upsert-shaped against the uncleared row (the partial unique enforces one active suppression per identity); re-suppression after a clear inserts a fresh row — history lives in the events + ops case references.
+- **Set is one atomic transaction:** insert the suppression row, then an **identity-wide** revoke — `UPDATE seller_external_identities SET status='revoked' WHERE platform=$1 AND external_user_id=$2 AND status='verified'` — never a revoke by a remembered row id. Each revoked row emits its `external_identity_ops_revoked` event (§4). Because the sweep is identity-wide inside the set txn, a straddled claim (guard snapshot predating the suppression, INSERT committed before the sweep statement takes its snapshot) is revoked with it — no live-but-suppressed claim persists at statement granularity; display containment during adjudication stays with the pause lever (S1 §4.10).
+- **Straddle residual, closed procedurally (Fail Securely):** a guarded insert closes read-to-insert, not insert-to-commit — a claim whose guard snapshot predates the suppression and whose commit lands after the whole set txn can still insert live-but-suppressed. The runbook's **post-set re-check** (§5) closes it: after the set txn commits, ops re-verifies zero live claims for the identity and typed-re-revokes any straggler. Residual window: ops latency, not protocol.
+- **Clear** stamps `cleared_at`/`cleared_by`, only once owner proof-of-control evidence at the adjudication standard's bar is on file in the referenced case. A set `suppress_until` deactivates automatically on expiry (§3.5).
+
+### 3.5 Retention (amends S1 §4.9)
+
+Active suppression rows persist (indefinite by construction). Expired rows (`suppress_until` past): the sweep stamps `cleared_at = suppress_until` for audit cleanliness, which frees the unique slot. Cleared rows are pruned 180 days after `cleared_at` — aligned with the terminal-row precedent, riding the same sweep. Ids-only events remain the durable audit trail.
+
+## 4. Security events (proposed shapes; ruled final at PR review per the S1 §4.8 R6 contract)
+
+```ts
+| { type: "external_identity_ops_revoked"; platform: ExternalPlatform; reason_ref: string }
+  // O7; ctx.sellerId = affected (revoked) seller
+| { type: "external_identity_suppression_set"; platform: ExternalPlatform; reason_ref: string; indefinite: boolean }
+  // ops; no seller/external ids (S1 §4.8 never-log rule) — the case ref carries linkage
+| { type: "external_identity_suppression_cleared"; platform: ExternalPlatform; reason_ref: string }
+| { type: "external_identity_suppressed_refusal"; platform: ExternalPlatform; gate: "mint" | "confirm" | "transfer" }
+  // ctx.sellerId = refused claimant
+```
+
+Same R6 constraints: compile-time literal unions, exactly one per-type field spread per new type, ids/slugs only — never handle, `external_user_id`, `profile_url`, or the code.
+
+## 5. Ops path & runbook requirements (procedural; the security-docs fold owns the text)
+
+No seller-facing or MCP path exists for set/clear/O7 — ops executes via the documented runbook in the security docs, which must cover: the atomic set and its internal order (insert suppression, then the identity-wide `verified → revoked` sweep, §3.4), the **post-set re-check** (re-verify zero live claims; typed re-revoke of stragglers — closes the insert-to-commit straddle), the clearing evidence standard (owner proof-of-control), `reason_ref` conventions, and the display-pause pairing during adjudication. Every write emits its typed event.
+
+## 6. Data model & API surface
+
+One additive table (§3.2). No column changes to `seller_external_identities`/`reputation_snapshots`. No MCP payload/tool shape changes: a suppressed identity has (after the paired O7) no live claim, so there is no badge eligibility to suppress at emission. Ops actions are runbook/DB-level, not core routes — nothing new in `src/routes.ts`; the gate + O7 live in the claim mechanics this repo owns.
+
+## 7. Test-plan additions (public repo, vitest)
+
+- Suppressed identity: fresh C2 refused (no server read issued, no allowance charge, no row); C3 takeover by a suppressed claimant refused (A unchanged); C1 refused pre-mint.
+- Uniform-refusal property: suppression hit, lookup failure, and C1-unavailable produce byte-identical seller-facing responses (no oracle).
+- Guarded insert: a suppression landing between read and insert ⇒ 0-row insert ⇒ rollback + refusal.
+- Set-straddle containment (review round 1, RC1): a claim INSERT that commits before the set txn's identity-wide revoke statement is revoked by it; a commit after the set txn is caught by the post-set re-check — at re-check time no live-but-suppressed row exists.
+- O7: `verified → revoked` + event emitted; O7 on a terminal row throws; O7-vs-C3 race in either order ends terminal with no half-state.
+- Set/clear: active-unique enforced (upsert path); re-suppression after clear; `suppress_until` expiry ⇒ claim allowed + sweep stamps `cleared_at`; cleared row pruned at 180d.
+- Events: the four types emit with literal-union fields; no `external_user_id`/handle/code in any payload.
+
+## 8. Rollout & implementation deltas (ride the S2 PR set — must land before display-on)
+
+- **Schema delta:** the suppression DDL (§3.2) folds into the S2 schema PR — same protected-path gates (spec + Security verdict + CEO sign-off stated in that PR).
+- **Gate delta (new public PR):** suppression gate + O7 + events + §7 tests — rides the S2 set.
+- **Platform delta:** the verifier integrates the C1/C2 pre-checks and the uniform refusal copy (rides the S2 platform capture/UX PR).
+- **Rollout rule (amends S1 §8):** display-on (S1 §8 step 3) is permitted only with the gate delta merged — containment must predate any displayed badge. No separate deploy; no config surface (suppression is data, not env).
+
+## 9. Amendment log
+
+**Round 1 (2026-12-22):** gap surfaced by the security role during the fraud-adjudication round; amendment drafted by the architect role in the same PR that carries this text; Security verdict recorded in that PR before merge (S1 precedent). No anomaly shapes or verification mechanics reopened.
+
+**Round 2 (2026-12-22):** Security review round 1 returned REQUEST-CHANGES (RC1–RC3), all textual: **RC1** — the set op is one atomic transaction (suppression insert + identity-wide revoke sweep) and the runbook gains a post-set re-check, closing the insert-to-commit straddle a guarded insert alone cannot (§3.4, §5, §7); **RC2** — the S1 §5 T1 row and S1 §9 now carry their Part III pointers (the delta map claimed those amendments; the pointers realize them); **RC3** — suppression DDL hardened (platform CHECK on the `ReputationPlatform` union; `reason_ref` length bound). No mechanism, event-shape, or scope change; re-review requested at the folded head.

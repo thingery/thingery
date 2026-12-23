@@ -83,7 +83,12 @@ export type OperatorAlertKind =
   | "payout_schedule_not_manual"
   // THI-2294 F2 (SB-7): hosted-link mint attempted on a manual-payouts
   // deployment — fail-closed refusal, deduped per account.
-  | "payout_hosted_link_disabled";
+  | "payout_hosted_link_disabled"
+  // THI-5295: an email-code takeover left a connected payout account holding
+  // pending funds — ops reviews before release (the payout takeover block
+  // holds regardless; this alert only escalates the pending balance).
+  // Ref: payout_takeover_review:{account_id} (deduped per account).
+  | "payout_takeover_review";
 
 /** Shared account-less outbox writer: one row (notification_id NULL) with
  *  ON CONFLICT (dedupe_key) DO NOTHING, ride-or-own transaction. Riding

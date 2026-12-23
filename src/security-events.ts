@@ -80,7 +80,12 @@ export type SecurityEventRoute =
   // read mirrors the get_seller_balance tool's limiter).
   | "/api/payouts/account-session"
   | "/api/payouts/whole-balance"
-  | "/api/payouts/balance";
+  | "/api/payouts/balance"
+  // THI-5278 (spec docs/specs/password-reset.md): forgot/reset limiter 429s —
+  // one slug per route (request limiter on /api/forgot-password, consumption
+  // limiter on /api/reset-password).
+  | "/api/forgot-password"
+  | "/api/reset-password";
 /** Fixed rejection reasons for image_upload events (THI-133; extended with
  *  the THI-110 upload-abuse reasons that landed via PR #69 — each is a
  *  reviewed one-line addition, which is the point of this union).
@@ -204,6 +209,15 @@ export type SecurityEvent =
    *  unverified → verified transition) — seller id only, no token material
    *  (hash or plaintext) ever reaches the event log. */
   | { type: "email_verified"; outcome: "success" }
+  /** THI-5278 (spec docs/specs/password-reset.md): a forgot-password request
+   *  was processed — outcome distinguishes a sent token from an unknown
+   *  address so enumeration attempts are visible in ops; the address itself
+   *  never enters the event (ids/outcomes only, no-payload rule §6). */
+  | { type: "password_reset_requested"; outcome: "sent" | "unknown_email" }
+  /** THI-5278: a reset token was consumed — the password actually changed.
+   *  Sessions were revoked and the RA1 credential-auth clock cleared in the
+   *  same transaction; no token material ever reaches the event log. */
+  | { type: "password_reset"; outcome: "success" }
   /** Saved-address write (spec docs/specs/saved-addresses.md, review note
    *  N3): one line per account_addresses write — action + outcome, account
    *  id via the context, the address uuid when one is in play. Ids only:

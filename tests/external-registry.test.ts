@@ -191,6 +191,28 @@ describe("external registry — §7 filtering data", () => {
     }
   });
 
+  it("eBay condition map is the canonical ConditionID table, shared with the platform's eBay CSV import", () => {
+    // The platform's seller import (ebay-import/ebay-listing.ts) copies this
+    // table: change both together. Rounding is conservative: 4000 Very Good
+    // sits below eBay's own 2750 Like New, and 1750 is unused but defective.
+    expect(getExternalSource("ebay")!.condition_map).toEqual({
+      "1000": "new", // New
+      "1500": "like_new", // New other / open box
+      "1750": "good", // New with defects
+      "2000": "like_new", // Certified refurbished
+      "2010": "like_new", // Excellent refurbished
+      "2020": "good", // Very good refurbished
+      "2030": "good", // Good refurbished
+      "2500": "good", // Seller refurbished
+      "2750": "like_new", // Like New
+      "3000": "good", // Used
+      "4000": "good", // Very Good
+      "5000": "good", // Good
+      "6000": "fair", // Acceptable
+      "7000": "poor", // For parts or not working
+    });
+  });
+
   it("category maps target only real Thingery slugs (re-pinned against db/schema.sql)", () => {
     // Parse the categories seed out of the schema so drift fails here, not
     // in production browse filtering.

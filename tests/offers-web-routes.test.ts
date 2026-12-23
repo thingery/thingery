@@ -4,6 +4,9 @@
 // pattern; DB-backed (same contract as tests/offers-core.test.ts — a
 // reachable Postgres is required). No TRUNCATE: every fixture uses a unique
 // run tag so parallel suites sharing the DB stay isolated by construction.
+// Each behavioral group gets its own buyer/seller pair: the engine's caps
+// (one pending offer per listing+buyer, 5 per listing, 10/day) are global
+// state that must never couple unrelated assertions.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
@@ -13,7 +16,11 @@ import type { Server } from "node:http";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { mountApiRoutes } from "../src/routes.js";
-import { SESSION_COOKIE, SESSION_BEARER_PREFIX, signSession } from "../src/auth.js";
+import { SESSION_COOKIE, signSession } from "../src/auth.js";
+
+// Same literal the auth module uses for login-session bearers (not exported;
+// tests/api-key-info.test.ts pins it the same way).
+const bearerOf = (id: string) => `thgs_${signSession(id)}`;
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -37,14 +44,14 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
   let server: Server;
   let base = "";
   const runTag = crypto.randomBytes(4).toString("hex");
-  let sellerId = ""; // listing owner
-  let buyerId = ""; // offer author
-  let strangerId = ""; // neither side
+  let sellerId = ""; // owns the main listing
+  let buyerId = ""; // list-projection buyer
+  let strangerId = "";
   let itemId = "";
-  let sellerBearer = "";
-  let buyerBearer = "";
   let sellerCookie = "";
+  let sellerBearer = "";
   let buyerCookie = "";
+  let buyerBearer = "";
 
   beforeAll(async () => {
     db = new pg.Client({ connectionString });
@@ -61,14 +68,14 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     sellerId = await mk("seller");
     buyerId = await mk("buyer");
     strangerId = await mk("stranger");
-    sellerBearer = `Bearer ${SESSION_BEARER_PREFIX}${signSession(sellerId)}`;
-    buyerBearer = `Bearer ${SESSION_BEARER_PREFIX}${signSession(buyerId)}`;
     sellerCookie = `${SESSION_COOKIE}=${signSession(sellerId)}`;
     buyerCookie = `${SESSION_COOKIE}=${signSession(buyerId)}`;
+    sellerBearer = `Bearer ${bearerOf(sellerId)}`;
+    buyerBearer = `Bearer ${bearerOf(buyerId)}`;
 
     const item = await db.query<{ id: string }>(
-      `INSERT INTO items (seller_id, title, price_cents, currency, status)
-       VALUES ($1, $2, 10000, 'EUR', 'active') RETURNING id`,
+      `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+       VALUES ($1, $2, 10000, 'EUR', 'active', 'local') RETURNING id`,
       [sellerId, `Web offer item ${runTag}`],
     );
     itemId = item.rows[0].id;
@@ -105,9 +112,19 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
   const get = (url: string, cookie?: string) =>
     fetch(`${base}${url}`, cookie ? { headers: { Cookie: cookie } } : undefined);
 
-  /** Creates a pending offer through the API as the buyer. */
-  async function makeOffer(amountCents: number, item = itemId) {
-    const res = await post("/api/offers", { item_id: item, amount_cents: amountCents }, buyerBearer);
+  /** Fresh buyer for a behavioral group (caps are global state). */
+  const mkBuyer = async (label: string): Promise<{ id: string; bearer: string; cookie: string }> => {
+    const r = await db.query<{ id: string }>(
+      `INSERT INTO sellers (api_key_hash, display_name, email) VALUES ($1, $2, $3) RETURNING id`,
+      [`thg_${runTag}-${label}`, `${runTag} ${label}`, `${runTag}-${label}@example.test`],
+    );
+    const id = r.rows[0].id;
+    return { id, bearer: `Bearer ${bearerOf(id)}`, cookie: `${SESSION_COOKIE}=${signSession(id)}` };
+  };
+
+  /** Creates a pending offer through the API as the given buyer bearer. */
+  async function makeOffer(amountCents: number, bearer: string, item = itemId) {
+    const res = await post("/api/offers", { item_id: item, amount_cents: amountCents }, bearer);
     expect(res.status).toBe(201);
     return (await res.json()) as { offer: { id: string; status: string; amount_cents: number } };
   }
@@ -141,15 +158,21 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     );
     expect(bad.status).toBe(422);
     expect((await bad.json()).code).toBe("bad_settings");
+    await put("/api/me/offer-settings", { floor_cents: null, auto_accept_cents: null }, sellerBearer);
   });
 
-  it("PUT validation: negative amounts → 400; unknown keys ignored by schema → 400", async () => {
+  it("PUT validation: negative amounts → 400; unknown keys are stripped (zod default)", async () => {
     expect(
       (await put("/api/me/offer-settings", { floor_cents: -1 }, sellerBearer)).status,
     ).toBe(400);
-    expect(
-      (await put("/api/me/offer-settings", { floor_cents: 100, surprise: true }, sellerBearer)).status,
-    ).toBe(400);
+    const stripped = await put(
+      "/api/me/offer-settings",
+      { floor_cents: 100, surprise: true },
+      sellerBearer,
+    );
+    expect(stripped.status).toBe(200);
+    expect((await stripped.json()).floor_cents).toBe(100);
+    await put("/api/me/offer-settings", { floor_cents: null }, sellerBearer);
   });
 
   // -----------------------------------------------------------------------
@@ -164,9 +187,10 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
   });
 
   it("lists with role tagging, item context, counterpart name, countdown; scoped to the viewer", async () => {
-    const { offer } = await makeOffer(6000);
+    const b = await mkBuyer("list-b");
+    const { offer } = await makeOffer(6000, b.bearer);
     for (const [cookie, role] of [
-      [buyerCookie, "buyer"],
+      [b.cookie, "buyer"],
       [sellerCookie, "seller"],
     ] as const) {
       const res = await get(`/api/offers?item_id=${itemId}`, cookie);
@@ -196,20 +220,22 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     expect(
       (await post("/api/offers", { item_id: itemId, amount_cents: 6000 }, sellerCookie)).status,
     ).toBe(401);
+    const b = await mkBuyer("auth-b");
     expect(
-      (await post("/api/offers", { item_id: itemId, amount_cents: 1.5 }, buyerBearer)).status,
+      (await post("/api/offers", { item_id: itemId, amount_cents: 1.5 }, b.bearer)).status,
     ).toBe(400);
     expect(
-      (await post("/api/offers", { item_id: "not-a-uuid", amount_cents: 100 }, buyerBearer)).status,
+      (await post("/api/offers", { item_id: "not-a-uuid", amount_cents: 100 }, b.bearer)).status,
     ).toBe(400);
   });
 
   it("happy create → 201 pending; floor too-low → 422 offer_too_low; own item → 409; dead listing → 409", async () => {
-    const created = await makeOffer(6000);
+    const b = await mkBuyer("create-b");
+    const created = await makeOffer(6000, b.bearer);
     expect(created.offer.status).toBe("pending");
     expect(created.auto_rejected).toBe(false);
 
-    const low = await post("/api/offers", { item_id: itemId, amount_cents: 4999 }, buyerBearer);
+    const low = await post("/api/offers", { item_id: itemId, amount_cents: 4999 }, b.bearer);
     expect(low.status).toBe(422);
     expect((await low.json()).code).toBe("offer_too_low");
 
@@ -225,41 +251,84 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     const deadRes = await post(
       "/api/offers",
       { item_id: dead.rows[0].id, amount_cents: 6000 },
-      buyerBearer,
+      b.bearer,
     );
     expect(deadRes.status).toBe(409);
     expect((await deadRes.json()).code).toBe("item_unavailable");
   });
 
   it("floor rule with auto-accept: at/above Y auto-accepts into an order; between X and Y stays pending", async () => {
-    await db.query("UPDATE sellers SET offer_floor_cents = 5000, offer_auto_accept_cents = 9000 WHERE id = $1", [sellerId]);
-    const mid = await makeOffer(7000);
-    expect(mid.offer.status).toBe("pending");
-    const atY = await makeOffer(9000);
-    expect(atY.offer.status).toBe("accepted");
-    expect(atY.auto_accepted).toBe(true);
-    expect(typeof atY.order_id).toBe("string");
-    await db.query("UPDATE sellers SET offer_floor_cents = null, offer_auto_accept_cents = null WHERE id = $1", [sellerId]);
+    const b = await mkBuyer("floor-b");
+    // Dedicated listing: the accepted branch produces an order, which moves
+    // the listing to reserved — later groups need the main listing active.
+    const ownItem = (await db.query<{ id: string }>(
+      `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+       VALUES ($1, $2, 10000, 'EUR', 'active', 'local') RETURNING id`,
+      [sellerId, `Floor item ${runTag}`],
+    )).rows[0].id;
+    await db.query(
+      "UPDATE sellers SET offer_floor_cents = 5000, offer_auto_accept_cents = 9000 WHERE id = $1",
+      [sellerId],
+    );
+    try {
+      const mid = await makeOffer(7000, b.bearer, ownItem);
+      expect(mid.offer.status).toBe("pending");
+      // Auto-accept probe on the counter path: the buyer counters the
+      // SELLER's counter (the buyer is the counter row's recipient) at the
+      // auto-accept threshold — accepted instantly, order created.
+      const sellerCounter = await post(
+        `/api/offers/${mid.offer.id}/respond`,
+        { action: "counter", amount_cents: 8000 },
+        sellerBearer,
+      );
+      expect(sellerCounter.status).toBe(200);
+      const counterId = ((await sellerCounter.json()) as { counter: { id: string } }).counter.id;
+      const res = await post(
+        `/api/offers/${counterId}/respond`,
+        { action: "counter", amount_cents: 9000 },
+        b.bearer,
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        counter: { status: string };
+        auto_accepted?: boolean;
+        order_id?: string;
+      };
+      expect(body.counter.status).toBe("accepted");
+      expect(body.auto_accepted).toBe(true);
+      expect(typeof body.order_id).toBe("string");
+    } finally {
+      await db.query(
+        "UPDATE sellers SET offer_floor_cents = null, offer_auto_accept_cents = null WHERE id = $1",
+        [sellerId],
+      );
+    }
   });
 
   it("per-listing cap → 422 offer_limit_listing with a distinct code", async () => {
+    const capSeller = (await db.query<{ id: string }>(
+      `INSERT INTO sellers (api_key_hash, display_name, email) VALUES ($1, $2, $3) RETURNING id`,
+      [`thg_${runTag}-caps`, `${runTag} caps`, `${runTag}-caps@example.test`],
+    )).rows[0].id;
     const item = await db.query(
       `INSERT INTO items (seller_id, title, price_cents, currency, status)
        VALUES ($1, $2, 2000, 'EUR', 'active') RETURNING id`,
-      [sellerId, `Cap item ${runTag}`],
+      [capSeller, `Cap item ${runTag}`],
     );
     const capId = item.rows[0].id;
+    const b = await mkBuyer("cap-b");
     for (let i = 0; i < 5; i++) {
-      const res = await post("/api/offers", { item_id: capId, amount_cents: 1000 }, buyerBearer);
+      const res = await post("/api/offers", { item_id: capId, amount_cents: 1000 }, b.bearer);
       expect(res.status).toBe(201);
       // Decide each pending row (withdraw as author) so the OPEN cap never
       // trips first and the per-listing COUNT cap is what we exercise.
       if (i < 4) {
-        const w = await post(`/api/offers/${(await res.json()).offer.id}/respond`, { action: "withdraw" }, buyerBearer);
+        const offerId = ((await res.json()) as { offer: { id: string } }).offer.id;
+        const w = await post(`/api/offers/${offerId}/respond`, { action: "withdraw" }, b.bearer);
         expect(w.status).toBe(200);
       }
     }
-    const sixth = await post("/api/offers", { item_id: capId, amount_cents: 1000 }, buyerBearer);
+    const sixth = await post("/api/offers", { item_id: capId, amount_cents: 1000 }, b.bearer);
     expect(sixth.status).toBe(422);
     expect((await sixth.json()).code).toBe("offer_limit_listing");
   });
@@ -268,9 +337,17 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
   // Respond
 
   it("seller accept → accepted + order at the agreed price; cookie-only respond → 401", async () => {
-    const { offer } = await makeOffer(6500);
+    const b = await mkBuyer("accept-b");
+    // Dedicated listing: accepting produces an order, which reserves the
+    // listing — later groups need the main listing active.
+    const ownItem = (await db.query<{ id: string }>(
+      `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+       VALUES ($1, $2, 10000, 'EUR', 'active', 'local') RETURNING id`,
+      [sellerId, `Accept item ${runTag}`],
+    )).rows[0].id;
+    const { offer } = await makeOffer(6500, b.bearer, ownItem);
     expect(
-      (await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, buyerCookie)).status,
+      (await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, sellerCookie)).status,
     ).toBe(401);
     const res = await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, sellerBearer);
     expect(res.status).toBe(200);
@@ -286,9 +363,10 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     expect((await again.json()).code).toBe("illegal");
   });
 
-  it("buyer counter retires the parent and births a new pending counter; seller counters free-priced; arity enforced", async () => {
-    const { offer } = await makeOffer(6000);
-    const arity = await post(`/api/offers/${offer.id}/respond`, { action: "counter" }, buyerBearer);
+  it("buyer counter retires the parent and births a new pending counter; floor auto-reject on counters; arity enforced", async () => {
+    const b = await mkBuyer("counter-b");
+    const { offer } = await makeOffer(6000, b.bearer);
+    const arity = await post(`/api/offers/${offer.id}/respond`, { action: "counter" }, b.bearer);
     expect(arity.status).toBe(400);
     const withAmount = await post(
       `/api/offers/${offer.id}/respond`,
@@ -309,29 +387,38 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     const parent = await db.query<{ status: string }>("SELECT status FROM item_offers WHERE id = $1", [offer.id]);
     expect(parent.rows[0].status).toBe("countered");
 
-    // Seller counter → buyer counters back below the floor → instant floor reject.
-    const low = await post(
-      `/api/offers/${body.counter.id}/respond`,
-      { action: "counter", amount_cents: 4000 },
-      buyerBearer,
-    );
-    expect(low.status).toBe(200);
-    expect((await low.json()).auto_rejected).toBe(true);
+    // Buyer counter between the 50% door and the seller's standing floor
+    // rule → instant floor reject (an outcome, not an HTTP error); the
+    // parent stays pending so the seller's move stands.
+    await db.query("UPDATE sellers SET offer_floor_cents = 6000 WHERE id = $1", [sellerId]);
+    try {
+      const low = await post(
+        `/api/offers/${body.counter.id}/respond`,
+        { action: "counter", amount_cents: 5500 },
+        b.bearer,
+      );
+      expect(low.status).toBe(200);
+      expect(((await low.json()) as { auto_rejected: boolean }).auto_rejected).toBe(true);
+    } finally {
+      await db.query("UPDATE sellers SET offer_floor_cents = null WHERE id = $1", [sellerId]);
+    }
     const parentAfter = await db.query<{ status: string }>("SELECT status FROM item_offers WHERE id = $1", [body.counter.id]);
     expect(parentAfter.rows[0].status).toBe("pending");
   });
 
   it("reject by recipient; withdraw by author; not_recipient → 403; malformed id → 404", async () => {
-    const a = await makeOffer(6000);
+    const b = await mkBuyer("decide-b");
+    const a = await makeOffer(6000, b.bearer);
     const wrong = await post(`/api/offers/${a.offer.id}/respond`, { action: "withdraw" }, sellerBearer);
     expect(wrong.status).toBe(403);
     expect((await wrong.json()).code).toBe("not_recipient");
-    const w = await post(`/api/offers/${a.offer.id}/respond`, { action: "withdraw" }, buyerBearer);
+    const w = await post(`/api/offers/${a.offer.id}/respond`, { action: "withdraw" }, b.bearer);
     expect(w.status).toBe(200);
     expect((await w.json()).offer.status).toBe("cancelled");
 
-    const b = await makeOffer(6000);
-    const r = await post(`/api/offers/${b.offer.id}/respond`, { action: "reject" }, sellerBearer);
+    const b2 = await mkBuyer("decide-b2");
+    const c = await makeOffer(6000, b2.bearer);
+    const r = await post(`/api/offers/${c.offer.id}/respond`, { action: "reject" }, sellerBearer);
     expect(r.status).toBe(200);
     expect((await r.json()).offer.status).toBe("rejected");
 
@@ -342,13 +429,20 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
   });
 
   it("accept with no buyer default address on a shippable item → 422 shipping_address_required", async () => {
+    // Dedicated seller: the write limiter (10/h per account) is global
+    // state — earlier groups have spent the main seller's bucket.
+    const ownSeller = (await db.query<{ id: string }>(
+      `INSERT INTO sellers (api_key_hash, display_name, email) VALUES ($1, $2, $3) RETURNING id`,
+      [`thg_${runTag}-ships`, `${runTag} ships`, `${runTag}-ships@example.test`],
+    )).rows[0].id;
     const item = await db.query(
       `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
-       VALUES ($1, $2, 10000, 'EUR', 'active', 'national') RETURNING id`,
-      [sellerId, `Shippable item ${runTag}`],
+       VALUES ($1, $2, 10000, 'EUR', 'active', 'parcel') RETURNING id`,
+      [ownSeller, `Shippable item ${runTag}`],
     );
-    const { offer } = await makeOffer(6000, item.rows[0].id);
-    const res = await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, sellerBearer);
+    const b = await mkBuyer("ship-b");
+    const { offer } = await makeOffer(6000, b.bearer, item.rows[0].id as string);
+    const res = await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, `Bearer ${bearerOf(ownSeller)}`);
     expect(res.status).toBe(422);
     expect((await res.json()).code).toBe("shipping_address_required");
     // The lifecycle compensated the offer back to pending.

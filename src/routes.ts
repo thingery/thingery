@@ -1076,7 +1076,7 @@ api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
     `SELECT o.id, o.item_id, o.buyer_id, o.amount_cents, o.currency, o.status, o.created_by,
             o.parent_offer_id, o.order_id, o.expires_at, o.decided_at, o.created_at,
             i.title AS item_title, i.price_cents AS item_price_cents,
-            i.images->>0 AS item_image,
+            i.images[1] AS item_image,
             ord.payment_deadline AS order_payment_deadline,
             b.display_name AS buyer_name, b.email AS buyer_email,
             s.display_name AS seller_name, s.email AS seller_email

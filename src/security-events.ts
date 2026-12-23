@@ -32,6 +32,12 @@ export type SecurityEventRoute =
   | "/api/chat/history"
   | "/api/me/llm-credential"
   | "/api/me/chatgpt/connect"
+  // THI-859 PR 4/9 (external seller reputation §4.6/Δ8): route-1 verdict
+  // writes + route-2/3 per-identity writes share the identity slugs; the
+  // compliance relay 429s share the compliance slug.
+  | "/api/me/external-identities"
+  | "/api/me/external-identities/:id"
+  | "/api/ebay-compliance"
   // THI-439 §6.3: wanted-write limiter 429s — one slug per write route.
   | "/api/wanted"
   | "/api/wanted/:id"
@@ -74,7 +80,27 @@ export type SecurityEventRoute =
   // read mirrors the get_seller_balance tool's limiter).
   | "/api/payouts/account-session"
   | "/api/payouts/whole-balance"
-  | "/api/payouts/balance";
+  | "/api/payouts/balance"
+  // THI-5278 (spec docs/specs/password-reset.md): forgot/reset limiter 429s —
+  // one slug per route (request limiter on /api/forgot-password, consumption
+  // limiter on /api/reset-password).
+  | "/api/forgot-password"
+  | "/api/reset-password"
+  // THI-5295 email-code sign-in (start limiter on start, verify limiter on
+  // verify) + the payout takeover unblock route.
+  | "/api/auth/email/start"
+  | "/api/auth/email/verify"
+  | "/api/payouts/reconfirm"
+  // THI-5295 passkey sign-in + management (options/verify limiters per
+  // surface, one slug per management route). Bare 404 when the flag is off,
+  // so these only ever 429 with AUTH_PASSKEYS_ENABLED on.
+  | "/api/auth/passkey/options"
+  | "/api/auth/passkey/verify"
+  | "/api/me/passkeys"
+  | "/api/me/passkeys/options"
+  | "/api/me/passkeys/verify"
+  | "/api/me/passkeys/:id"
+  | "/api/me/password";
 /** Fixed rejection reasons for image_upload events (THI-133; extended with
  *  the THI-110 upload-abuse reasons that landed via PR #69 — each is a
  *  reviewed one-line addition, which is the point of this union).
@@ -113,6 +139,13 @@ export type ChatgptOauthErrorReason =
   | "refresh_token_invalidated"
   | "refresh_token_reused"
   | "invalid_client";
+
+/** S3 external seller reputation (THI-859; spec §4.8, shapes FINAL per R6):
+ *  compile-time literal unions — a request-derived platform string must not
+ *  typecheck into an event (SecurityEventRoute mechanism, §4.8 R6). Extended
+ *  per spec amendment only. */
+export type ExternalPlatform = "vinted" | "ebay";
+export type ExternalIdentitySignal = "velocity" | "geo_mismatch" | "repeated_confirm_failure";
 
 export type SecurityEvent =
   | { type: "signup"; outcome: "success" }
@@ -191,6 +224,46 @@ export type SecurityEvent =
    *  unverified → verified transition) — seller id only, no token material
    *  (hash or plaintext) ever reaches the event log. */
   | { type: "email_verified"; outcome: "success" }
+  /** THI-5278 (spec docs/specs/password-reset.md): a forgot-password request
+   *  was processed — outcome distinguishes a sent token from an unknown
+   *  address so enumeration attempts are visible in ops; the address itself
+   *  never enters the event (ids/outcomes only, no-payload rule §6). */
+  | { type: "password_reset_requested"; outcome: "sent" | "unknown_email" }
+  /** THI-5278: a reset token was consumed — the password actually changed.
+   *  Sessions were revoked and the RA1 credential-auth clock cleared in the
+   *  same transaction; no token material ever reaches the event log. */
+  | { type: "password_reset"; outcome: "success" }
+  /** THI-5295 (spec docs/specs/passwordless-and-passkeys.md): an email-code
+   *  sign-in request was processed — outcome distinguishes a sent code from
+   *  a per-email-capped silent skip so mail-bombing attempts are visible in
+   *  ops; the address and the code never enter the event (ids/outcomes
+   *  only, no-payload rule §6). */
+  | { type: "login_code_requested"; outcome: "sent" | "rate_limited" }
+  /** THI-5295: an email code was verified successfully — `kind` separates
+   *  an existing-account sign-in from a completed signup (the takeover
+   *  closure only happens on the signin path against an unverified
+   *  account). No code or challenge material in the event. */
+  | { type: "email_code_login"; outcome: "success"; kind: "signin" | "signup" }
+  /** THI-5295 PR 3: a passkey assertion was VERIFIED (discoverable login,
+   *  no email involved). Credential/signature material never in the event. */
+  | { type: "passkey_login"; outcome: "success" }
+  /** THI-5295 PR 3: a passkey flow was refused — wrong origin/RP ID, bad
+   *  or reused challenge, missing user verification, unknown/foreign
+   *  credential, or a signature counter that went BACKWARDS (that one is
+   *  its own reason: cloned-authenticator signal). `surface` says which
+   *  flow. No payload — ids/outcomes only (no-payload rule §6). */
+  | { type: "passkey_rejected"; surface: "login" | "register"; reason: "invalid" | "counter_regression" }
+  /** THI-5295 PR 3: a passkey was registered on, or removed from, an
+   *  account (the same transaction that made the change planned the
+   *  security notice; this is the audit line). ctx.sellerId = owner. */
+  | { type: "passkey_change"; action: "added" | "removed"; passkeyId: string }
+  /** THI-5295 PR 3: the account's password was cleared (passwordless
+   *  end-state; fresh credential auth + ≥1 passkey enforced on the route).
+   *  ctx.sellerId = owner. */
+  | { type: "password_removed"; outcome: "success" }
+  /** THI-5295: the payout takeover block was cleared by the owner's
+   *  reconfirm (fresh credential auth + explicit call). Seller id via ctx. */
+  | { type: "payout_reconfirm"; outcome: "success" }
   /** Saved-address write (spec docs/specs/saved-addresses.md, review note
    *  N3): one line per account_addresses write — action + outcome, account
    *  id via the context, the address uuid when one is in play. Ids only:
@@ -203,6 +276,22 @@ export type SecurityEvent =
    *  REVIEW_PAIR_ANOMALY_THRESHOLD on the transition commit path — operator
    *  signal only, nothing user-facing. Ids and count only, no payload. */
   | { type: "review_pair_anomaly"; buyer_id: string; seller_id: string; terminal_orders: number }
+  /** S3 external seller reputation (THI-859; spec §4.8, shapes FINAL per R6).
+   *  Ids, slugs and counters only — never handle, external_user_id,
+   *  profile_url, country codes, page content or the issued code (no-payload
+   *  rule, §6; §4.8 never-log list). ctx.sellerId = the acting seller, set to
+   *  to_seller_id on transfer; both explicit transfer ids kept (two-id
+   *  label_bought_orphan precedent). No generic spread — one per-type field
+   *  spread per type below. */
+  | { type: "external_identity_verified"; platform: ExternalPlatform }
+  | { type: "external_identity_transfer"; platform: ExternalPlatform; from_seller_id: string; to_seller_id: string }
+  | { type: "external_identity_anomaly"; signal: ExternalIdentitySignal; platform: ExternalPlatform }
+  /** §4.6.5/§4.6.6 compliance relay invocations (RC4/RC6): counters only —
+   *  resolution identifiers and seller ids never reach the event log.
+   *  "rejected" covers fail-closed auth/validation; "purge_failed" +
+   *  ambiguous=true is the RC4 ambiguity fail (deleted nothing, ops alerted). */
+  | { type: "ebay_compliance_purge"; outcome: "purged" | "no_identity_linkage" | "purge_failed" | "rejected"; identities_deleted: number; snapshots_deleted: number; ambiguous: boolean }
+  | { type: "ebay_compliance_probe"; outcome: "ok" | "rejected"; matched: number }
   /** THI-814 (P1-2, ADR 0009): one line per completed draft_listing extraction
    *  call. Numbers and slugs only — model slug, token counts, daily budget
    *  state, photo count (0 or 1); never input text, photo bytes or provider
@@ -300,6 +389,16 @@ export function logSecurityEvent(event: SecurityEvent, ctx: SecurityEventContext
     ...(event.type === "review_pair_anomaly"
       ? { buyer_id: event.buyer_id, seller_id: event.seller_id, terminal_orders: event.terminal_orders }
       : {}),
+    // THI-859 PR 4/9: exactly one per-type spread per new type (§4.8 R6).
+    ...(event.type === "external_identity_verified" ? { platform: event.platform } : {}),
+    ...(event.type === "external_identity_transfer"
+      ? { platform: event.platform, from_seller_id: event.from_seller_id, to_seller_id: event.to_seller_id }
+      : {}),
+    ...(event.type === "external_identity_anomaly" ? { platform: event.platform, signal: event.signal } : {}),
+    ...(event.type === "ebay_compliance_purge"
+      ? { identities_deleted: event.identities_deleted, snapshots_deleted: event.snapshots_deleted, ambiguous: event.ambiguous }
+      : {}),
+    ...(event.type === "ebay_compliance_probe" ? { matched: event.matched } : {}),
     ...(event.type === "chat_usage"
       ? {
           model: event.model,

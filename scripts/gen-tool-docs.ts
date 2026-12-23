@@ -66,7 +66,15 @@ export const TOOL_PAGES: ToolPage[] = [
       "| `availability_status` | `\"live\" \\| \"verify\" \\| \"delisted\"` | Present only once the availability checker has actually looked: `live` = the shop page answered OK; `verify` = one failure signal, re-checking; `delisted` = confirmed gone (or 72 h without a good answer). |\n" +
       "| `availability_last_checked` | string (ISO 8601) | When that check ran. Never fabricated — both availability fields are absent until a check exists. |\n\n" +
       "First-party listings (sold directly on Thingery) carry none of these fields, so absence " +
-      "means \"no referral, no availability data\" — not missing data.",
+      "means \"no referral, no availability data\" — not missing data.\n\n" +
+      "**External marketplace rows** — an unfiltered `search_items` may also return a small `external` " +
+      "array: listings Thingery's crawlers observed on other marketplaces (e.g. eBay). These are a different " +
+      "mechanism from referral listings: each row is a bounded projection (id, source, title, price in the " +
+      "listing's own currency, last-seen date) plus `found_via` — always \"Thingery\", so agents can say the " +
+      "item was found via Thingery — and `go_url`, the Thingery `/go/{id}` click-out to the offer. The offer " +
+      "lives on the source site; Thingery re-validates the link against its registry allow-list at click time " +
+      "and never includes the source URL in results. External offers carry no condition grade, so searches " +
+      "filtered by condition, price, attributes, or shipping_tier return first-party results only.",
     tools: [
       "search_items",
       "get_item",
@@ -102,6 +110,7 @@ export const TOOL_PAGES: ToolPage[] = [
       "share_shipping_address",
       "record_tracking",
       "buy_shipping_label",
+      "void_label",
       "confirm_receipt",
       "open_dispute",
       "release_funds",

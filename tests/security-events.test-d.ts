@@ -78,6 +78,11 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       // limiter slugs (per-IP caps on both endpoints).
       | "/api/forgot-password"
       | "/api/reset-password"
+      // THI-5295 email-code sign-in: start + verify limiter slugs, plus the
+      // payout takeover reconfirm (block-clear is a security-relevant write).
+      | "/api/auth/email/start"
+      | "/api/auth/email/verify"
+      | "/api/payouts/reconfirm"
   >();
     const routes: SecurityEventRoute[] = [
       "/api/signup",
@@ -111,7 +116,10 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/ebay-compliance",
       "/api/forgot-password",
       "/api/reset-password",
-  ];
+      "/api/auth/email/start",
+      "/api/auth/email/verify",
+      "/api/payouts/reconfirm",
+    ];
     expectTypeOf(routes).toEqualTypeOf<SecurityEventRoute[]>();
   });
 

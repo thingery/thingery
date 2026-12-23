@@ -69,6 +69,11 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/payouts/account-session"
       | "/api/payouts/whole-balance"
       | "/api/payouts/balance"
+      // THI-859 PR 4/9 (external seller reputation §4.6/Δ8): identity write
+      // slugs + shared compliance-relay limiter slug.
+      | "/api/me/external-identities"
+      | "/api/me/external-identities/:id"
+      | "/api/ebay-compliance"
   >();
     const routes: SecurityEventRoute[] = [
       "/api/signup",
@@ -97,6 +102,9 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/payouts/account-session",
       "/api/payouts/whole-balance",
       "/api/payouts/balance",
+      "/api/me/external-identities",
+      "/api/me/external-identities/:id",
+      "/api/ebay-compliance",
   ];
     expectTypeOf(routes).toEqualTypeOf<SecurityEventRoute[]>();
   });
@@ -166,6 +174,41 @@ describe("listing_write limit field (GH #212 / THI-542, THI-543 Q4)", () => {
     // @ts-expect-error image-cap or any invented slug is a reviewed type change away
     const event: SecurityEvent = { type: "listing_write", action: "create", outcome: "rejected", limit: "image_cap" };
     expectTypeOf(event).toBeObject();
+  });
+});
+
+describe("external_identity_* events (THI-859 spec §4.8 R6: shapes FINAL)", () => {
+  it("platform is a literal union — a request-derived string must not typecheck", () => {
+    const ok: SecurityEvent = { type: "external_identity_verified", platform: "ebay" };
+    expectTypeOf(ok).toBeObject();
+    const dynamic: string = "ebay"; // value irrelevant — type is string
+    // @ts-expect-error dynamic platform strings do not typecheck (§4.8 R6)
+    const event: SecurityEvent = { type: "external_identity_verified", platform: dynamic };
+    expectTypeOf(event).toBeObject();
+  });
+
+  it("transfer keeps both explicit ids; anomaly keeps signal + platform only", () => {
+    const transfer: SecurityEvent = { type: "external_identity_transfer", platform: "ebay", from_seller_id: "a", to_seller_id: "b" };
+    const anomaly: SecurityEvent = { type: "external_identity_anomaly", signal: "velocity", platform: "vinted" };
+    expectTypeOf(transfer).toBeObject();
+    expectTypeOf(anomaly).toBeObject();
+    // @ts-expect-error a made-up signal is not in the literal union
+    const bad: SecurityEvent = { type: "external_identity_anomaly", signal: "vibe", platform: "ebay" };
+    expectTypeOf(bad).toBeObject();
+  });
+
+  it("never-log fields are structurally impossible (handle/external ids/payloads)", () => {
+    // @ts-expect-error excess property: the eBay handle never reaches the log
+    logSecurityEvent({ type: "external_identity_verified", platform: "ebay", handle: "seller-handle" });
+    // @ts-expect-error excess property: resolution identifiers never reach the log
+    logSecurityEvent({ type: "ebay_compliance_purge", outcome: "purged", identities_deleted: 1, snapshots_deleted: 1, ambiguous: false, eias_token: "x" });
+  });
+
+  it("compliance events carry counters only", () => {
+    const purge: SecurityEvent = { type: "ebay_compliance_purge", outcome: "no_identity_linkage", identities_deleted: 0, snapshots_deleted: 0, ambiguous: false };
+    const probe: SecurityEvent = { type: "ebay_compliance_probe", outcome: "ok", matched: 2 };
+    expectTypeOf(purge).toBeObject();
+    expectTypeOf(probe).toBeObject();
   });
 });
 

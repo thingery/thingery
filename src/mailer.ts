@@ -93,3 +93,12 @@ const mailer: Mailer = buildMailer();
 export function sendMail(message: MailMessage): Promise<MailSendResult> {
   return mailer.send(message);
 }
+
+/** The active mailer's kind, read per call (THI-5295): the email-code path
+ *  refuses to go live on a dry-run mailer in production — codes nobody
+ *  received are a self-lockout machine. Tests may mock this module; a mock
+ *  without mailerKind makes emailCodeEnabled() fall back to flag-only
+ *  (dev/test posture). */
+export function mailerKind(): Mailer["kind"] {
+  return mailer.kind;
+}

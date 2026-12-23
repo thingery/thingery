@@ -51,6 +51,17 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS email_bounced_at TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS sellers_email_verification_token_hash_idx
   ON sellers (email_verification_token_hash) WHERE email_verification_token_hash IS NOT NULL;
 
+-- Password reset (THI-5278, spec docs/specs/password-reset.md): same single-use
+-- token contract as email verification — one live token per account (the single
+-- column means a new request invalidates any outstanding one), sha256 hex at
+-- rest, 1h TTL anchor (src/auth.ts PASSWORD_RESET_TTL_S), consumption clears
+-- both columns in the same UPDATE that stores the new password hash. Additive,
+-- expand-only, idempotent; NULL = no outstanding token.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS password_reset_token_hash TEXT;
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS password_reset_expires_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS sellers_password_reset_token_hash_idx
+  ON sellers (password_reset_token_hash) WHERE password_reset_token_hash IS NOT NULL;
+
 -- API key hash at rest (security doc §6 H2 fix 1; THI-114 expand → THI-158
 -- contract). Fresh databases store only the sha256 hash. Legacy databases
 -- are migrated hash-before-drop so no seller key is ever invalidated:

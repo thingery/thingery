@@ -687,6 +687,114 @@ export async function verifyEmailToken(token: string): Promise<string | null> {
   return rows[0]?.id ?? null;
 }
 
+// ---------------------------------------------------------------------------
+// Password reset (THI-5278, spec docs/specs/password-reset.md): the same
+// single-use token contract as email verification — `thgp_` + 32 random bytes
+// (256 bits ≥ the 128-bit floor), sha256 hex at rest (same at-rest reasoning
+// as apiKeyHash/emailVerificationTokenHash: a fast unsalted hash is fine for a
+// high-entropy random token and keeps lookup one indexed equality), 1h TTL,
+// one live token per account (the single column — requesting a new token
+// invalidates any outstanding one; consumption clears it in the same UPDATE
+// that stores the new password). The consuming UPDATE also bumps
+// `session_epoch` (kills every outstanding session — stolen-cookie
+// containment) and NULLs `last_credential_auth_at` (THI-2294 §S2 RA1: after a
+// reset, bank-detail changes demand a fresh password proof — the reset must
+// never inherit a fresh-looking credential-auth window).
+
+/** Bearer-style prefix for password-reset tokens (dispatch convention:
+ * thg_ key / thgo_ oauth / thgs_ session / thge_ email verification — this
+ * one never rides the Authorization header; the prefix exists for boundary
+ * format-gating). */
+export const PASSWORD_RESET_TOKEN_PREFIX = "thgp_";
+
+/** Token lifetime: 1 hour (THI-5278 acceptance: ≤1h). Short enough that an
+ * intercepted link dies fast; long enough for a person to reach their inbox. */
+export const PASSWORD_RESET_TTL_S = 3600;
+
+/** At-rest form of a `thgp_` token (sellers.password_reset_token_hash). */
+export function passwordResetTokenHash(token: string): string {
+  return crypto.createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+/** Structural gate for a presented reset token: `thgp_` + exactly 43 base64url
+ * chars (256-bit randomness). Anything else never reaches the database
+ * (boundary format-gating, same posture as thg_/thgo_/thgs_/thge_). Exported
+ * for route-level pre-validation and tests. */
+export const PASSWORD_RESET_TOKEN_RE = /^thgp_[A-Za-z0-9_-]{43}$/;
+
+export interface PasswordResetToken {
+  /** Plaintext `thgp_...` — show-once, same rule as the signup API key. */
+  token: string;
+  /** sha256 hex — what sellers.password_reset_token_hash stores. */
+  tokenHash: string;
+  /** now + PASSWORD_RESET_TTL_S — password_reset_expires_at. */
+  expiresAt: Date;
+}
+
+export function newPasswordResetToken(nowMs = Date.now()): PasswordResetToken {
+  const token = `${PASSWORD_RESET_TOKEN_PREFIX}${crypto.randomBytes(32).toString("base64url")}`;
+  return {
+    token,
+    tokenHash: passwordResetTokenHash(token),
+    expiresAt: new Date(nowMs + PASSWORD_RESET_TTL_S * 1000),
+  };
+}
+
+export type PasswordResetRequest =
+  | { status: "issued"; token: string; email: string }
+  | { status: "no_account" };
+
+/** Starts a reset for `email` (THI-5278): mints a fresh token and atomically
+ * replaces any outstanding one (one live token per account, enforced by the
+ * single column — the previous link dies the moment this commits). Unknown
+ * accounts return { status: "no_account" } with NO write and NO extra crypto
+ * work beyond the same indexed SELECT — the route turns both outcomes into
+ * one identical response, so existence never leaks through status, body, or
+ * response-path timing (the email send is fire-and-forget off the response).
+ * Bounce-suppressed addresses still get a token: a person locked out must
+ * always be able to recover, and the suppression flag exists to protect
+ * notification sends, not account recovery (the mailer records delivery
+ * failures the same way it does for verification mail). */
+export async function requestPasswordReset(email: string): Promise<PasswordResetRequest> {
+  const account = await accountByEmail(email);
+  if (!account) return { status: "no_account" };
+  const reset = newPasswordResetToken();
+  await pool.query(
+    `UPDATE sellers
+        SET password_reset_token_hash = $2,
+            password_reset_expires_at = $3
+      WHERE id = $1`,
+    [account.id, reset.tokenHash, reset.expiresAt],
+  );
+  return { status: "issued", token: reset.token, email: account.email };
+}
+
+/** Consumes a reset token (THI-5278): one atomic conditional UPDATE — success
+ * stores the new scrypt password hash, CLEARS the token columns (single-use;
+ * a replay finds no hash: same null as any unknown token — uniform, no
+ * oracle), bumps `session_epoch` (every outstanding cookie for this seller
+ * dies instantly), and NULLs `last_credential_auth_at` (THI-2294 §S2 RA1 —
+ * bank-detail changes require a fresh password proof after a reset). Expiry
+ * is checked in the WHERE clause, so an expired token fails identically to an
+ * unknown one. Returns the seller id on success, null for
+ * unknown/expired/reused/malformed tokens. */
+export async function resetPassword(token: string, passwordHash: string): Promise<string | null> {
+  if (!PASSWORD_RESET_TOKEN_RE.test(token)) return null;
+  const { rows } = await pool.query<{ id: string }>(
+    `UPDATE sellers
+        SET password_hash = $2,
+            password_reset_token_hash = NULL,
+            password_reset_expires_at = NULL,
+            session_epoch = session_epoch + 1,
+            last_credential_auth_at = NULL
+      WHERE password_reset_token_hash = $1
+        AND password_reset_expires_at > now()
+      RETURNING id`,
+    [passwordResetTokenHash(token), passwordHash],
+  );
+  return rows[0]?.id ?? null;
+}
+
 /** Resend/late-verification issuance (THI-762): mints a fresh token for an
  * EXISTING account and atomically replaces any outstanding one (one live
  * token per account, enforced by the single column — the previous link dies

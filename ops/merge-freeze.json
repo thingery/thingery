@@ -1,8 +1,10 @@
 {
-  "active": true,
+  "active": false,
   "until": "2026-12-23T15:14:09Z",
   "reason": "landing PR #769 under the merge gate (THI-5310: THI-5278 password reset, final Security gate — machine approval + one-shot window; THI-2643 precedent)",
   "gatedPr": 769,
   "openedBy": "security",
-  "openedAt": "2026-12-23T11:14:09Z"
+  "openedAt": "2026-12-23T11:14:09Z",
+  "closedAt": "2026-12-23T11:42:30Z",
+  "closedReason": "PR #769 merged (merge commit 760231a) — one-shot window consumed, queue resumes"
 }

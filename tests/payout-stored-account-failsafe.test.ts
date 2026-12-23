@@ -1,0 +1,333 @@
+// THI-5319 fail-safe — a stored Stripe connected account must be usable by
+// the ACTIVE key. Payout readiness is derived from `stripe_account_id` +
+// `stripe_onboarded_at` alone; a pre-flip TEST-mode id under the live key
+// (THI-4940/THI-5317 prod evidence: 403 StripePermissionError /
+// account_invalid on every stored id) makes rows flagged payout-ready that
+// no payout can succeed against. Covered here: the mismatch classifier, the
+// get-or-create re-onboard path (mismatch ⇒ stored id + onboarded flag
+// cleared ⇒ readiness collapses to false ⇒ fresh active-key-owned account),
+// unchanged behavior for usable/transient cases, and the balance sweep's
+// reconciliation of unusable accounts (account_not_ready, not sweep_error).
+// Stripe client faked — no network; DB-backed (skips without Postgres).
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import Stripe from "stripe";
+import { afterEach, afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  getOrCreateStripeAccount,
+  isDefinitiveAccountMismatch,
+  clearUnusableStoredAccount,
+} from "../src/stripe.js";
+import { runBalanceSweep } from "../src/balance-sweep.js";
+import { setStripeForTests } from "../src/stripe.js";
+import type StripeType from "stripe";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const schemaPath = path.resolve(__dirname, "..", "db", "schema.sql");
+const connectionString =
+  process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
+
+async function dbAvailable(): Promise<boolean> {
+  const client = new pg.Client({ connectionString, connectionTimeoutMillis: 1500 });
+  try {
+    await client.connect();
+    await client.end();
+    return true;
+  } catch {
+    await client.end().catch(() => {});
+    return false;
+  }
+}
+
+const available = await dbAvailable();
+
+/** The exact prod answer (THI-5319 probe, 2026-12-23: live key → stored
+ *  TEST-mode id): 403 StripePermissionError, code account_invalid. */
+function prodShapeMismatchError(accountId: string): Stripe.StripeError {
+  return new Stripe.errors.StripePermissionError({
+    message:
+      `The provided key 'sk_live_****' does not have access to account '${accountId}' ` +
+      "(or that account does not exist). Application access may have been revoked.",
+    code: "account_invalid",
+    statusCode: 403,
+  });
+}
+
+function transientError(): Stripe.StripeError {
+  return new Stripe.errors.StripeAPIError({ message: "Internal server error", statusCode: 500 });
+}
+
+describe("isDefinitiveAccountMismatch (THI-5319 classifier)", () => {
+  it("403 account_invalid (prod evidence shape) is definitive", () => {
+    expect(isDefinitiveAccountMismatch(prodShapeMismatchError("acct_test_old"))).toBe(true);
+  });
+
+  it("resource_missing / 'No such account' are definitive", () => {
+    const rm = new Stripe.errors.StripeInvalidRequestError({
+      message: "No such connected account: 'acct_x'",
+      code: "resource_missing",
+      statusCode: 404,
+    });
+    expect(isDefinitiveAccountMismatch(rm)).toBe(true);
+    const noCode = new Stripe.errors.StripeInvalidRequestError({
+      message: "No such account: 'acct_y'",
+      statusCode: 404,
+    });
+    expect(isDefinitiveAccountMismatch(noCode)).toBe(true);
+  });
+
+  it("transient failures (5xx, rate limit, connection, plain Error, null) are NOT mismatches", () => {
+    expect(isDefinitiveAccountMismatch(transientError())).toBe(false);
+    expect(
+      isDefinitiveAccountMismatch(new Stripe.errors.StripeRateLimitError({ message: "Too many requests" })),
+    ).toBe(false);
+    expect(isDefinitiveAccountMismatch(new Stripe.errors.StripeConnectionError({ message: "conn reset" }))).toBe(false);
+    expect(isDefinitiveAccountMismatch(new Error("boom"))).toBe(false);
+    expect(isDefinitiveAccountMismatch(null)).toBe(false);
+    expect(isDefinitiveAccountMismatch(undefined)).toBe(false);
+  });
+});
+
+describe.skipIf(!available)("stored-account usability fail-safe (THI-5319, DB)", () => {
+  let client: pg.Client;
+
+  beforeAll(async () => {
+    client = new pg.Client({ connectionString });
+    await client.connect();
+    await client.query(readFileSync(schemaPath, "utf8"));
+    await client.query("TRUNCATE order_events, webhook_events, orders, items, sellers RESTART IDENTITY CASCADE");
+  });
+  afterAll(async () => {
+    await client.end();
+  });
+
+  afterEach(() => {
+    setStripeForTests(null);
+    delete process.env.STRIPE_SECRET_KEY;
+    delete process.env.SELLER_MANUAL_PAYOUTS;
+    vi.restoreAllMocks();
+  });
+
+  const seedSeller = async (email: string, accountId: string | null, onboarded: boolean): Promise<string> => {
+    const r = await client.query<{ id: string }>(
+      `INSERT INTO sellers (api_key_hash, display_name, email, stripe_account_id, stripe_onboarded_at)
+       VALUES ($1, 's', $2, $3, $4) RETURNING id`,
+      [email, email, accountId, onboarded ? new Date() : null],
+    );
+    const sellerId = r.rows[0].id;
+    await client.query(
+      `INSERT INTO account_addresses (account_id, label, name, line1, city, postal_code, country, is_default)
+       VALUES ($1, 'Home', 'Seller', 'Street 1', 'City', '10111', 'EE', true)`,
+      [sellerId],
+    );
+    return sellerId;
+  };
+
+  const sellerRow = async (sellerId: string) =>
+    (
+      await client.query<{
+        stripe_account_id: string | null;
+        stripe_onboarded_at: Date | null;
+        payout_ready: boolean;
+      }>(
+        `SELECT stripe_account_id, stripe_onboarded_at,
+                (stripe_account_id IS NOT NULL AND stripe_onboarded_at IS NOT NULL) AS payout_ready
+           FROM sellers WHERE id = $1`,
+        [sellerId],
+      )
+    ).rows[0];
+
+  /** Fake Stripe client with a configurable stored-account probe. */
+  function fakeStripe(probe: (accountId: string) => unknown): { client: StripeType; creates: string[] } {
+    const creates: string[] = [];
+    const client = {
+      accounts: {
+        retrieve: (accountId: string) => probe(accountId) as unknown,
+      },
+      v2: {
+        core: {
+          accounts: {
+            create: () => {
+              creates.push(`acct_fresh_${creates.length + 1}`);
+              return { id: `acct_fresh_${creates.length}`, type: "none" };
+            },
+            update: () => ({}),
+          },
+          accountLinks: { create: () => ({ url: "https://onboard.test/x" }) },
+        },
+      },
+    } as unknown as StripeType;
+    return { client, creates };
+  }
+
+  it("stored TEST-mode id + live key ⇒ mismatch: stored id + onboarded flag cleared, fresh account created, seller NOT payout-ready (clean re-onboard)", async () => {
+    const sellerId = await seedSeller("fs-mismatch@t.dev", "acct_stale_test_mode", true);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client: stripe, creates } = fakeStripe((accountId) => {
+      throw prodShapeMismatchError(accountId);
+    });
+
+    const id = await getOrCreateStripeAccount(sellerId, stripe);
+
+    // Fresh active-key-owned account stored and returned…
+    expect(id).toMatch(/^acct_fresh_/);
+    expect(creates).toHaveLength(1);
+    const row = await sellerRow(sellerId);
+    expect(row.stripe_account_id).toBe(id);
+    // …with the onboarded flag cleared: readiness derivation is FALSE until
+    // the seller re-onboards (the activation state machine's last step).
+    expect(row.stripe_onboarded_at).toBeNull();
+    expect(row.payout_ready).toBe(false);
+    // The mismatch is logged (never silent).
+    expect(
+      errSpy.mock.calls.some((c) => String(c[0]).includes("NOT usable by the active key")),
+    ).toBe(true);
+  });
+
+  it("usable stored id ⇒ unchanged behavior: same id returned, row untouched, no new account", async () => {
+    const sellerId = await seedSeller("fs-usable@t.dev", "acct_usable_live", true);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client: stripe, creates } = fakeStripe((accountId) => ({
+      id: accountId,
+      type: "none",
+      country: "EE",
+      capabilities: {},
+    }));
+
+    const id = await getOrCreateStripeAccount(sellerId, stripe);
+
+    expect(id).toBe("acct_usable_live");
+    expect(creates).toHaveLength(0);
+    const row = await sellerRow(sellerId);
+    expect(row.stripe_account_id).toBe("acct_usable_live");
+    expect(row.stripe_onboarded_at).not.toBeNull();
+    expect(row.payout_ready).toBe(true);
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it("transient probe failure ⇒ NOT a mismatch: stored id kept, behavior unchanged", async () => {
+    const sellerId = await seedSeller("fs-transient@t.dev", "acct_transient", true);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client: stripe, creates } = fakeStripe(() => {
+      throw transientError();
+    });
+
+    const id = await getOrCreateStripeAccount(sellerId, stripe);
+
+    expect(id).toBe("acct_transient");
+    expect(creates).toHaveLength(0);
+    const row = await sellerRow(sellerId);
+    expect(row.stripe_account_id).toBe("acct_transient");
+    expect(row.stripe_onboarded_at).not.toBeNull();
+    expect(row.payout_ready).toBe(true);
+    // Transient failures are loud but non-destructive.
+    expect(errSpy.mock.calls.some((c) => String(c[0]).includes("transiently"))).toBe(true);
+  });
+
+  it("clearUnusableStoredAccount is CAS: never clobbers a newer stored id", async () => {
+    const sellerId = await seedSeller("fs-cas@t.dev", "acct_old", true);
+    await client.query("UPDATE sellers SET stripe_account_id = 'acct_newer' WHERE id = $1", [sellerId]);
+    const cleared = await clearUnusableStoredAccount(sellerId, "acct_old");
+    expect(cleared).toBe(false);
+    const row = await sellerRow(sellerId);
+    expect(row.stripe_account_id).toBe("acct_newer");
+    expect(row.stripe_onboarded_at).not.toBeNull();
+  });
+});
+
+describe.skipIf(!available)("balance-sweep reconciliation of unusable stored accounts (THI-5319, DB)", () => {
+  let db: pg.Client;
+  const savedEnv: Record<string, string | undefined> = {};
+  const ENV_KEYS = ["SELLER_MANUAL_PAYOUTS", "STRIPE_SECRET_KEY", "OPERATOR_ALERT_EMAIL", "PAYOUT_HOLDING_LIMIT_DAYS", "PAYOUT_AUTO_TRANSFER_DAYS", "PAYOUT_LIMIT_WARN_DAYS", "PAYOUT_ESCALATION_DAYS"];
+  const NOW = Date.UTC(2026, 11, 23, 12, 0, 0);
+
+  /** Sweep fake: every call against the given accounts throws `err`
+   *  (what Stripe actually does for an account the active key cannot use). */
+  function sweepFake(errFor: (accountId: string) => Stripe.StripeError | null): { client: StripeType } {
+    const probe = (accountId?: string) => {
+      const err = errFor(accountId ?? "");
+      if (err) throw err;
+      return { id: accountId, type: "none", country: "EE", created: Math.floor(NOW / 1000), requirements: { past_due: [] }, external_accounts: { data: [{ id: "ba_1" }] }, metadata: {} };
+    };
+    return {
+      client: {
+        accounts: { retrieve: (a: unknown) => probe(typeof a === "string" ? a : (a as { id?: string })?.id) },
+        balance: { retrieve: (_a: unknown, opts: { stripeAccount?: string }) => probe(opts?.stripeAccount) },
+        payouts: {
+          list: (_a: unknown, opts: { stripeAccount?: string }) => probe(opts?.stripeAccount),
+          create: () => ({ id: "po_x", amount: 1, currency: "eur", status: "pending" }),
+        },
+        balanceSettings: { update: () => ({ payments: { payouts: { schedule: { interval: "manual" } } } }) },
+      } as unknown as StripeType,
+    };
+  }
+
+  beforeAll(async () => {
+    for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
+    db = new pg.Client({ connectionString });
+    await db.connect();
+    await db.query(readFileSync(schemaPath, "utf8"));
+    process.env.SELLER_MANUAL_PAYOUTS = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_5319";
+    process.env.OPERATOR_ALERT_EMAIL = "ops-5319@example.test";
+    process.env.PAYOUT_HOLDING_LIMIT_DAYS = "90";
+    process.env.PAYOUT_AUTO_TRANSFER_DAYS = "75";
+    process.env.PAYOUT_LIMIT_WARN_DAYS = "82";
+    process.env.PAYOUT_ESCALATION_DAYS = "7";
+  });
+
+  afterAll(async () => {
+    await db.end().catch(() => {});
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const seedCandidate = async (email: string, accountId: string): Promise<{ sellerId: string; accountId: string }> => {
+    const r = await db.query<{ id: string }>(
+      `INSERT INTO sellers (email, password_hash, display_name, stripe_account_id, stripe_onboarded_at)
+       VALUES ($1, 'x', 'FS Seller', $2, now()) RETURNING id`,
+      [email, accountId],
+    );
+    return { sellerId: r.rows[0].id, accountId };
+  };
+
+  const rowOf = (sellerId: string) =>
+    db
+      .query<{ stripe_account_id: string | null; stripe_onboarded_at: Date | null }>(
+        "SELECT stripe_account_id, stripe_onboarded_at FROM sellers WHERE id = $1",
+        [sellerId],
+      )
+      .then((r) => r.rows[0]);
+
+  it("stored account unusable by the active key ⇒ account_not_ready (not sweep_error) + stored id + onboarded flag cleared", async () => {
+    const { sellerId, accountId } = await seedCandidate("fs-sweep-bad@t.dev", "acct_sweep_stale");
+    const { client } = sweepFake(() => prodShapeMismatchError(accountId));
+
+    const states = await runBalanceSweep({ now: NOW, stripe: client, sellerFilter: sellerId });
+
+    const state = states.find((s) => s.accountId === accountId);
+    expect(state?.classification).toBe("account_not_ready");
+    expect(state?.detail).toMatch(/not usable by the active key/);
+    const row = await rowOf(sellerId);
+    expect(row.stripe_account_id).toBeNull();
+    expect(row.stripe_onboarded_at).toBeNull();
+  });
+
+  it("transient Stripe failure ⇒ sweep_error, stored row untouched", async () => {
+    const { sellerId, accountId } = await seedCandidate("fs-sweep-t@t.dev", "acct_sweep_transient");
+    const { client } = sweepFake(() => transientError());
+
+    const states = await runBalanceSweep({ now: NOW, stripe: client, sellerFilter: sellerId });
+
+    const state = states.find((s) => s.accountId === accountId);
+    expect(state?.classification).toBe("sweep_error");
+    const row = await rowOf(sellerId);
+    expect(row.stripe_account_id).toBe(accountId);
+    expect(row.stripe_onboarded_at).not.toBeNull();
+  });
+});

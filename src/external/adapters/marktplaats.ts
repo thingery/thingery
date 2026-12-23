@@ -37,6 +37,21 @@ import type { AdapterDeps, AdapterPage, ExternalAdapter, ExternalBackfillQuery, 
 // the upstream 5000 deep-paging cap at registry page counts.
 const PER_PAGE = 25;
 
+const ADVERTISEMENT_ENDPOINT = "v1/advertisements/{id}";
+
+/** Removal requires the 404/410 to come from the ADVERTISEMENT endpoint
+ *  (THI-4892 — port of the PR #724 fix class): with credentials configured
+ *  the token fetch rides the same catch, and a 404/410 from the token
+ *  endpoint must never mark a live listing removed. Anything else throws —
+ *  the runner records probe_http_* and keeps the row. */
+function isAdvertisementGone(err: unknown): boolean {
+  return (
+    err instanceof AdapterHttpError &&
+    err.endpoint === ADVERTISEMENT_ENDPOINT &&
+    (err.status === 404 || err.status === 410)
+  );
+}
+
 export function createMarktplaatsAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   const reg = getExternalSource("marktplaats");
   if (reg === null) throw new Error("marktplaats missing from source registry (fail-closed)");
@@ -176,12 +191,13 @@ export function createMarktplaatsAdapter(deps: AdapterDeps = {}): ExternalAdapte
     async fetchOne(externalId: string) {
       const path = `/v1/advertisements/${encodeURIComponent(externalId)}`;
       try {
-        await get(path, "v1/advertisements/{id}");
+        await get(path, ADVERTISEMENT_ENDPOINT);
         return { status: "active" as const };
       } catch (err) {
-        if (err instanceof AdapterHttpError && (err.status === 404 || err.status === 410)) {
-          return { status: "removed" as const };
-        }
+        // Endpoint-tagged removal (THI-4892): 404/410 means gone only when
+        // it comes from the advertisement probe — never from the token
+        // endpoint (only reachable when credentials are configured).
+        if (isAdvertisementGone(err)) return { status: "removed" as const };
         throw err;
       }
     },

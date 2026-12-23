@@ -430,6 +430,55 @@ export function renderEmailVerification(params: {
   return { subject, text, html };
 }
 
+/** `account.password_reset.v1` (THI-5278, spec docs/specs/password-reset.md)
+ * — sent by POST /api/forgot-password when the account exists. `resetUrl` is
+ * server-built (the token is the only secret in it and appears NOWHERE else:
+ * not in logs, not in the idempotency key — routes pin the token hash there).
+ * Bilingual EN + IT in one message: the notification plan keeps per-recipient
+ * locale reserved, so every recipient gets both languages rather than a new
+ * locale-plumbing surface (spec §Decision 5). */
+export function renderPasswordReset(params: {
+  resetUrl: string;
+  ttlMinutes: number;
+}): RenderedEmail {
+  const { resetUrl, ttlMinutes } = params;
+  const subject = "Reset your Thingery password / Reimposta la password di Thingery";
+  const text =
+    `Hello!\n\n` +
+    `We received a request to reset the password for your Thingery account. Use the link below to choose a new one:\n\n` +
+    `${resetUrl}\n\n` +
+    `The link expires in ${ttlMinutes} minutes and can be used once. If you didn't request a reset, ignore this email — your password stays unchanged.\n\n` +
+    `— — —\n\n` +
+    `Ciao!\n\n` +
+    `Abbiamo ricevuto una richiesta di reimpostazione della password del tuo account Thingery. Usa il link qui sotto per sceglierne una nuova:\n\n` +
+    `${resetUrl}\n\n` +
+    `Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email: la password resta invariata.\n\n` +
+    `— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Password reset",
+    tone: "normal",
+    heading: "Reset your password.",
+    paragraph:
+      "We received a request to reset the password for your Thingery account. Use the button below to choose a new one.",
+    origin: safeOrigin(resetUrl),
+    button: { label: "Choose a new password", url: resetUrl },
+    rawPanelHtml:
+      fullWidthTable(
+        `<tr><td class="th-ink" style="${bodyText(16, COLORS.ink)}">Ciao! Abbiamo ricevuto una richiesta di reimpostazione della password del tuo account Thingery.</td></tr>` +
+          `<tr><td style="padding:16px 0 0">${buttonBlock({ label: "Scegli una nuova password", url: resetUrl })}</td></tr>` +
+          `<tr><td class="th-muted" style="padding-top:16px;${bodyText(14, COLORS.muted)}">Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email: la password resta invariata.</td></tr>`,
+        `background-color:${COLORS.panel}`,
+        "th-panel",
+      ),
+    linkFallback: {
+      lead: "Button not working? Paste this link into your browser:",
+      url: resetUrl,
+      note: `The link expires in ${ttlMinutes} minutes and works once. If you didn't request a reset, ignore this email — your password stays unchanged. // Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email.`,
+    },
+  });
+  return { subject, text, html };
+}
+
 // ---------------------------------------------------------------------------
 // Phase 1 order emails (THI-760 plan §1/§6, THI-763 PR 2). One pure function
 // per `{role}.{event}.v1` key — the notifications.event_type carries the key

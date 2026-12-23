@@ -90,7 +90,17 @@ export type SecurityEventRoute =
   // verify) + the payout takeover unblock route.
   | "/api/auth/email/start"
   | "/api/auth/email/verify"
-  | "/api/payouts/reconfirm";
+  | "/api/payouts/reconfirm"
+  // THI-5295 passkey sign-in + management (options/verify limiters per
+  // surface, one slug per management route). Bare 404 when the flag is off,
+  // so these only ever 429 with AUTH_PASSKEYS_ENABLED on.
+  | "/api/auth/passkey/options"
+  | "/api/auth/passkey/verify"
+  | "/api/me/passkeys"
+  | "/api/me/passkeys/options"
+  | "/api/me/passkeys/verify"
+  | "/api/me/passkeys/:id"
+  | "/api/me/password";
 /** Fixed rejection reasons for image_upload events (THI-133; extended with
  *  the THI-110 upload-abuse reasons that landed via PR #69 — each is a
  *  reviewed one-line addition, which is the point of this union).
@@ -234,6 +244,23 @@ export type SecurityEvent =
    *  closure only happens on the signin path against an unverified
    *  account). No code or challenge material in the event. */
   | { type: "email_code_login"; outcome: "success"; kind: "signin" | "signup" }
+  /** THI-5295 PR 3: a passkey assertion was VERIFIED (discoverable login,
+   *  no email involved). Credential/signature material never in the event. */
+  | { type: "passkey_login"; outcome: "success" }
+  /** THI-5295 PR 3: a passkey flow was refused — wrong origin/RP ID, bad
+   *  or reused challenge, missing user verification, unknown/foreign
+   *  credential, or a signature counter that went BACKWARDS (that one is
+   *  its own reason: cloned-authenticator signal). `surface` says which
+   *  flow. No payload — ids/outcomes only (no-payload rule §6). */
+  | { type: "passkey_rejected"; surface: "login" | "register"; reason: "invalid" | "counter_regression" }
+  /** THI-5295 PR 3: a passkey was registered on, or removed from, an
+   *  account (the same transaction that made the change planned the
+   *  security notice; this is the audit line). ctx.sellerId = owner. */
+  | { type: "passkey_change"; action: "added" | "removed"; passkeyId: string }
+  /** THI-5295 PR 3: the account's password was cleared (passwordless
+   *  end-state; fresh credential auth + ≥1 passkey enforced on the route).
+   *  ctx.sellerId = owner. */
+  | { type: "password_removed"; outcome: "success" }
   /** THI-5295: the payout takeover block was cleared by the owner's
    *  reconfirm (fresh credential auth + explicit call). Seller id via ctx. */
   | { type: "payout_reconfirm"; outcome: "success" }

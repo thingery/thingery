@@ -16,8 +16,10 @@ For the decision record see [ADR 0014](adr/0014-external-feed-ingestion.md).
 - **API-only.** Ingestion uses each source's official API with anonymous or
   self-serve credentials. Nothing is scraped; pages are never fetched outside
   the source's API.
-- **GREEN sources only.** Launch sources: Reverb, eBay, Discogs, Allegro,
-  Marktplaats. Sources are classified GREEN (open/legal API feeds), YELLOW
+- **GREEN sources only.** Launch sources: Reverb, eBay, Allegro,
+  Marktplaats (Discogs retired 2026-12-21 — ADR 0015: no documented offer-search
+  endpoint, and the API Terms of Use prohibit third-party redistribution and
+  >6h-stale display of marketplace data). Sources are classified GREEN (open/legal API feeds), YELLOW
   (partner/affiliate routes — not ingested in Phase 1), RED (never ingested:
   Grailed, Vinted, Kleinanzeigen, Craigslist, FB Marketplace).
 - **Quality gates.** A listing is stored only with a non-empty title, a parseable
@@ -111,8 +113,10 @@ Guarantees:
 
 - External listings are never part of first-party search ranking, carts, or
   checkout; there is no order path for an external listing.
-- Surfaces rendering external listings show per-source attribution and a
-  "verify at source" disclaimer (a day-1 requirement, not polish).
+- Surfaces rendering external listings name the source and date the data (a
+  day-1 requirement, not polish). A listing card does it with a source chip and
+  the observation date; the detail page carries the full attribution and the
+  "verify at source" disclaimer (ADR 0014 §6, amended 2026-12-21).
 - The MCP tool surface is unchanged: agents see first-party inventory exactly as
   before. Any future MCP exposure of external listings is a separate, reviewed
   change.

@@ -28,6 +28,12 @@
 // PII discipline (F6): opalert payloads carry ids and status lines only;
 // security email payloads carry the addresses and hold timestamps the
 // rendered mail itself states — nothing else.
+//
+// THI-4945: none of these operator alerts page the owner for a seller whose
+// sign-in email sits on a test domain (src/notify/test-domains.ts — the
+// rehearsal/fixture registry, parent THI-4940). The alert degrades to
+// log-only; seller-facing notices, security emails, holds and dedupe keys
+// are unchanged.
 
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -37,6 +43,7 @@ import { notifyConfig } from "../config.js";
 import { getStripe } from "../stripe.js";
 import { planAccountNotification } from "./items.js";
 import { planOperatorAlert } from "./operator.js";
+import { isTestDomainEmail } from "./test-domains.js";
 import { renderOrderEmail } from "./templates.js";
 
 /** Stable short hash for dedupe keys / fingerprints (PII-free: first 16 hex
@@ -158,6 +165,29 @@ export async function planSecurityEmailRows(
   }
 }
 
+/** THI-4945: owner routing for the seller-linked operator alerts planned in
+ *  applyAccountUpdatedSellerSecurity. A seller whose email lands on a test
+ *  domain (test-domains.ts) is a rehearsal fixture (parent THI-4940): the
+ *  alert must not page the owner, so it returns null — planOperatorAlert
+ *  writes no outbox row (log-only) and one console line keeps the suppression
+ *  observable. undefined keeps the default routing (OPERATOR_ALERT_EMAIL) for
+ *  every real seller. Suppression touches routing only: the dedupe key and
+ *  the seller-facing rows are identical either way, so a future list change
+ *  can never double-alert. */
+function ownerAlertToEmail(
+  sellerEmail: string | null,
+  kind: string,
+  sellerId: string,
+): string | null | undefined {
+  if (isTestDomainEmail(sellerEmail)) {
+    console.log(
+      `[notify] operator alert suppressed (test-domain seller, THI-4945): kind=${kind} seller=${sellerId}`,
+    );
+    return null;
+  }
+  return undefined;
+}
+
 /** 1+2+3 — the seller-security side of the v1 account.updated handler.
  *  Everything here is flag-gated (O5: flag-off deployments byte-identical)
  *  and known-account-guarded (F5: unknown Stripe ids match no seller row).
@@ -188,6 +218,7 @@ export async function applyAccountUpdatedSellerSecurity(p: {
   if (due.length > 0 || pending.length > 0 || req?.current_deadline) {
     const ref = requirementsAlertKey(p.account.id, req);
     await planOperatorAlert({
+      toEmail: ownerAlertToEmail(seller.email, "payout_requirements", seller.id),
       kind: "payout_requirements",
       ref,
       subject: "Payout requirements due — action needed",
@@ -249,6 +280,7 @@ export async function applyAccountUpdatedSellerSecurity(p: {
       }
       const fp = bankChangeFingerprint(diff);
       await planOperatorAlert({
+        toEmail: ownerAlertToEmail(seller.email, "payout_bank_change", seller.id),
         kind: "payout_bank_change",
         ref: `bank_change:${p.account.id}:${fp}`,
         subject: "Payout bank change",
@@ -280,6 +312,7 @@ export async function applyAccountUpdatedSellerSecurity(p: {
     const newEmail = typeof p.account.email === "string" ? p.account.email : "";
     const fp = fingerprintOf(newEmail);
     await planOperatorAlert({
+      toEmail: ownerAlertToEmail(seller.email, "payout_account_email_change", seller.id),
       kind: "payout_account_email_change",
       ref: `account_email_change:${p.account.id}:${fp}`,
       subject: "Connected-account email change",

@@ -430,6 +430,98 @@ export function renderEmailVerification(params: {
   return { subject, text, html };
 }
 
+/** `account.password_reset.v1` (THI-5278, spec docs/specs/password-reset.md)
+ * — sent by POST /api/forgot-password when the account exists. `resetUrl` is
+ * server-built (the token is the only secret in it and appears NOWHERE else:
+ * not in logs, not in the idempotency key — routes pin the token hash there).
+ * Bilingual EN + IT in one message: the notification plan keeps per-recipient
+ * locale reserved, so every recipient gets both languages rather than a new
+ * locale-plumbing surface (spec §Decision 5). */
+export function renderPasswordReset(params: {
+  resetUrl: string;
+  ttlMinutes: number;
+}): RenderedEmail {
+  const { resetUrl, ttlMinutes } = params;
+  const subject = "Reset your Thingery password / Reimposta la password di Thingery";
+  const text =
+    `Hello!\n\n` +
+    `We received a request to reset the password for your Thingery account. Use the link below to choose a new one:\n\n` +
+    `${resetUrl}\n\n` +
+    `The link expires in ${ttlMinutes} minutes and can be used once. If you didn't request a reset, ignore this email — your password stays unchanged.\n\n` +
+    `— — —\n\n` +
+    `Ciao!\n\n` +
+    `Abbiamo ricevuto una richiesta di reimpostazione della password del tuo account Thingery. Usa il link qui sotto per sceglierne una nuova:\n\n` +
+    `${resetUrl}\n\n` +
+    `Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email: la password resta invariata.\n\n` +
+    `— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Password reset",
+    tone: "normal",
+    heading: "Reset your password.",
+    paragraph:
+      "We received a request to reset the password for your Thingery account. Use the button below to choose a new one.",
+    origin: safeOrigin(resetUrl),
+    button: { label: "Choose a new password", url: resetUrl },
+    rawPanelHtml:
+      fullWidthTable(
+        `<tr><td class="th-ink" style="${bodyText(16, COLORS.ink)}">Ciao! Abbiamo ricevuto una richiesta di reimpostazione della password del tuo account Thingery.</td></tr>` +
+          `<tr><td style="padding:16px 0 0">${buttonBlock({ label: "Scegli una nuova password", url: resetUrl })}</td></tr>` +
+          `<tr><td class="th-muted" style="padding-top:16px;${bodyText(14, COLORS.muted)}">Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email: la password resta invariata.</td></tr>`,
+        `background-color:${COLORS.panel}`,
+        "th-panel",
+      ),
+    linkFallback: {
+      lead: "Button not working? Paste this link into your browser:",
+      url: resetUrl,
+      note: `The link expires in ${ttlMinutes} minutes and works once. If you didn't request a reset, ignore this email — your password stays unchanged. // Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email.`,
+    },
+  });
+  return { subject, text, html };
+}
+
+/** `account.login_code.v1` (THI-5295, spec docs/specs/passwordless-and-passkeys.md)
+ * — sent by POST /api/auth/email/start via sendMail DIRECTLY (never the
+ * outbox: outbox rows would hold the code path's payload and wait for the
+ * delivery sweep). The code appears ONLY in the body — never in the subject
+ * (DryRunMailer logs subjects) and never in the idempotency key. Bilingual
+ * EN + IT in one message, same convention as renderPasswordReset (sibling
+ * auth email; per-recipient locale stays reserved). */
+export function renderLoginCodeEmail(params: {
+  code: string;
+  ttlMinutes: number;
+}): RenderedEmail {
+  const { code, ttlMinutes } = params;
+  const subject = "Your Thingery sign-in code / Codice di accesso a Thingery";
+  const text =
+    `Hello!\n\n` +
+    `Use this code to sign in to Thingery:\n\n` +
+    `${code}\n\n` +
+    `The code expires in ${ttlMinutes} minutes and can be used once. If you didn't request it, ignore this email — your account stays unchanged.\n\n` +
+    `— — —\n\n` +
+    `Ciao!\n\n` +
+    `Usa questo codice per accedere a Thingery:\n\n` +
+    `${code}\n\n` +
+    `Il codice scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non l'hai richiesto, ignora questa email: il tuo account resta invariato.\n\n` +
+    `— ${CANONICAL_SENTENCE}\n`;
+  const codePanel = fullWidthTable(
+    `<tr><td class="th-muted" style="padding:16px 16px 0;${bodyText(14, COLORS.muted)}">Ciao! Usa questo codice per accedere a Thingery: scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non l'hai richiesto, ignora questa email: il tuo account resta invariato.</td></tr>` +
+      `<tr><td align="center" class="th-ink" style="padding:20px 16px;font-size:32px;font-weight:700;letter-spacing:8px;${bodyText(32, COLORS.ink)}">${escapeHtml(code)}</td></tr>`,
+    `background-color:${COLORS.panel}`,
+    "th-panel",
+  );
+  const html = layoutHtml({
+    tag: "Sign-in code",
+    tone: "normal",
+    heading: "Your sign-in code.",
+    paragraph:
+      "Use the code below to sign in to Thingery. It expires in " +
+      `${ttlMinutes} minutes and works once. If you didn't request it, ignore this email — your account stays unchanged.`,
+    origin: "",
+    rawPanelHtml: codePanel,
+  });
+  return { subject, text, html };
+}
+
 // ---------------------------------------------------------------------------
 // Phase 1 order emails (THI-760 plan §1/§6, THI-763 PR 2). One pure function
 // per `{role}.{event}.v1` key — the notifications.event_type carries the key
@@ -665,6 +757,142 @@ export function renderBuyerPaymentDeadlineReminder(p: OrderFacts & { paymentDead
     },
     facts: p,
     outro: paymentOutro(p.paymentDeadline),
+  });
+}
+
+// --- Price offers (THI-4931, PR 1a THI-4936) ---------------------------------
+// One generic renderer for the whole offer.* vocabulary: copy table keyed by
+// event type + the shared orderEmail layout. Adding an offer event means one
+// table row (src/offers.ts OFFER_SUBJECTS carries the matching subject) — the
+// switch in renderOrderEmail is closed over the emitted vocabulary, so new
+// events must be registered in both tables (typecheck catches neither; the
+// delivery dead-letter path catches a miss at send time).
+const OFFER_EMAIL_COPY: Record<string, {
+  tag: string; tone: TagTone; heading: string; intro: string; paragraph: string;
+  /** Extra closing line (payment window copy on accept events). */
+  outro?: string;
+}> = {
+  "seller.offer_received": {
+    tag: "New offer", tone: "normal",
+    heading: "A buyer made an offer on your listing.",
+    intro: "You received an offer on your listing. Decide within 72 hours:",
+    paragraph: "You can accept the offer, decline it, or send a counteroffer from the listing page.",
+  },
+  "seller.offer_countered": {
+    tag: "New offer", tone: "normal",
+    heading: "The buyer sent a new counteroffer.",
+    intro: "The buyer responded to your counteroffer. Decide within 72 hours:",
+    paragraph: "You can accept the counteroffer, decline it, or counter again from the listing page.",
+  },
+  "seller.offer_accepted": {
+    tag: "Offer accepted", tone: "normal",
+    heading: "The buyer accepted your counteroffer.",
+    intro: "Your counteroffer was accepted. An order was created at the agreed price:",
+    paragraph: "The order awaits the buyer's payment. You will hear from us when it lands.",
+  },
+  "seller.offer_rejected": {
+    tag: "Offer declined", tone: "info",
+    heading: "The buyer declined your counteroffer.",
+    intro: "The buyer declined your counteroffer:",
+    paragraph: "The listing stays up — other buyers can still make offers or order it directly.",
+  },
+  "seller.offer_expired": {
+    tag: "Offer expired", tone: "info",
+    heading: "The offer expired unanswered.",
+    intro: "No answer came in time, so the offer expired:",
+    paragraph: "The listing stays up — other buyers can still make offers or order it directly.",
+  },
+  "seller.offer_auto_accepted": {
+    tag: "Auto-accepted", tone: "normal",
+    heading: "An offer met your auto-accept price.",
+    intro: "A buyer offered at or above your auto-accept threshold, so the system accepted it:",
+    paragraph: "An order was created and awaits the buyer's payment.",
+  },
+  "seller.offer_cancelled": {
+    tag: "Offer withdrawn", tone: "info",
+    heading: "The buyer withdrew their offer.",
+    intro: "The buyer withdrew their offer:",
+    paragraph: "The listing stays up — other buyers can still make offers or order it directly.",
+  },
+  "seller.offer_payment_timeout": {
+    tag: "Payment window closed", tone: "info",
+    heading: "The accepted offer went unpaid.",
+    intro: "The buyer did not pay within 24 hours, so the order was cancelled:",
+    paragraph: "The listing is back up — other buyers can still make offers or order it directly.",
+  },
+  "buyer.offer_countered": {
+    tag: "Counteroffer", tone: "normal",
+    heading: "The seller sent you a counteroffer.",
+    intro: "The seller responded to your offer. Decide within 72 hours:",
+    paragraph: "You can pay the counteroffer price now, decline it, or counter again from the listing page.",
+  },
+  "buyer.offer_accepted": {
+    tag: "Offer accepted", tone: "normal",
+    heading: "Your offer was accepted.",
+    intro: "The seller accepted your offer. An order was created at the agreed price:",
+    paragraph: "Pay within 24 hours to lock it in — after that the order expires and the item goes back up for sale.",
+    outro: "Pay within 24 hours: the window closes after that and the order is cancelled.",
+  },
+  "buyer.offer_auto_accepted": {
+    tag: "Auto-accepted", tone: "normal",
+    heading: "Your offer met the seller's auto-accept price.",
+    intro: "Your offer was accepted automatically. An order was created at the agreed price:",
+    paragraph: "Pay within 24 hours to lock it in — after that the order expires and the item goes back up for sale.",
+    outro: "Pay within 24 hours: the window closes after that and the order is cancelled.",
+  },
+  "buyer.offer_rejected": {
+    tag: "Offer declined", tone: "info",
+    heading: "Your offer was declined.",
+    intro: "The seller declined your offer:",
+    paragraph: "You can send a new offer, or order the item at the listed price. Sellers can set a minimum price below which offers are declined automatically.",
+  },
+  "buyer.offer_expired": {
+    tag: "Offer expired", tone: "info",
+    heading: "Your offer expired unanswered.",
+    intro: "The seller did not respond within 72 hours, so your offer expired:",
+    paragraph: "You can send a new offer, or order the item at the listed price.",
+  },
+  "buyer.offer_cancelled": {
+    tag: "Offer withdrawn", tone: "info",
+    heading: "Your offer was withdrawn.",
+    intro: "This is a confirmation that the offer was withdrawn:",
+    paragraph: "You can send a new offer, or order the item at the listed price.",
+  },
+  "buyer.offer_payment_timeout": {
+    tag: "Payment window closed", tone: "info",
+    heading: "The offer payment window closed.",
+    intro: "The accepted offer was not paid within 24 hours, so the order was cancelled:",
+    paragraph: "The item went back up for sale. You can order it at the listed price or send a new offer.",
+  },
+};
+
+function renderOfferEmail(
+  eventType: string,
+  str: (k: string) => string | undefined,
+  facts: OrderFacts,
+): RenderedEmail {
+  const copy = OFFER_EMAIL_COPY[eventType];
+  if (!copy) throw new Error(`renderOfferEmail: no copy registered for ${eventType}`);
+  const details: Array<[string, string]> = [];
+  const reason = str("reason");
+  if (reason === "floor") {
+    // Floor auto-reject: tell the buyer why, without shaming the seller.
+    details.push(["Reason", "Below the seller's minimum offer price."]);
+  } else if (reason) {
+    details.push(["Reason", reason]);
+  }
+  return orderEmail({
+    subject: `${facts.itemTitle} — offer update — Thingery`,
+    intro: copy.intro,
+    layout: {
+      tag: copy.tag,
+      tone: copy.tone,
+      heading: copy.heading,
+      paragraph: copy.paragraph,
+    },
+    facts,
+    details,
+    outro: copy.outro,
   });
 }
 
@@ -1128,6 +1356,33 @@ export function renderSecurityAccountEmailChange(p: { baseUrl?: string }): Rende
   return { subject, text, html };
 }
 
+/** `security.login_takeover.v1` (THI-5295) — a first successful email-code
+ *  sign-in closed an UNVERIFIED account's earlier credentials (password,
+ *  tokens, API key, sessions, OAuth, stored LLM credentials) and blocked
+ *  payout-account changes until the owner reconfirms. Delivered to the
+ *  PROVEN address (the code-holder). Spec copy: what was closed, why, and
+ *  that payouts are blocked pending reconfirm. */
+export function renderSecurityLoginTakeover(p: { baseUrl?: string }): RenderedEmail {
+  const subject = "Security action taken on your Thingery account — Thingery";
+  const paragraph =
+    "You signed in to Thingery with an email code, and the account had never been verified. " +
+    "Because that can happen to an account anyone opened in your name, Thingery closed every earlier way into the account: " +
+    "any password, pending verification or reset links, the API key, connected apps, linked assistants and their stored keys. " +
+    "You are signed in now and can set a new password in Settings. " +
+    "If this account had a payout account connected, payout changes are paused until you confirm them once with your password. " +
+    "If you did NOT just sign in with an email code, reply to this email immediately.";
+  const text = paragraph + `\n\n— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Security notice",
+    tone: "problem",
+    heading: "Earlier account access was closed.",
+    paragraph,
+    origin: p.baseUrl ?? "",
+    button: p.baseUrl ? { label: "Open Thingery", url: p.baseUrl } : undefined,
+  });
+  return { subject, text, html };
+}
+
 /** `security.email_change.v1` — the Thingery sign-in email changed (N4).
  *  The same notice goes to the previous address (the alarm) and the new one
  *  (the confirmation); `perspective` says which copy this row renders. */
@@ -1473,6 +1728,11 @@ export function renderOrderEmail(
       });
     case "security.account_email_change":
       return renderSecurityAccountEmailChange({ baseUrl });
+    // THI-5295: first email-code login closed an unverified account's earlier
+    // credentials + blocked payout changes. Account-less row, delivered to
+    // the proven address (planSecurityEmailRows bypasses account gates).
+    case "security.login_takeover":
+      return renderSecurityLoginTakeover({ baseUrl });
     case "security.email_change":
       return renderSecurityEmailChange({
         baseUrl,
@@ -1548,7 +1808,10 @@ export function renderOrderEmail(
     case "operator.payout_requirements":
     case "operator.payout_bank_change":
     case "operator.payout_account_email_change":
-    case "operator.payout_schedule_not_manual": {
+    case "operator.payout_schedule_not_manual":
+    // THI-5295: takeover left a connected payout account with pending funds —
+    // ops review before release (the takeover block itself holds anyway).
+    case "operator.payout_takeover_review": {
       const lines = Array.isArray(payload.lines)
         ? (payload.lines as unknown[]).map(String)
         : [];
@@ -1601,6 +1864,25 @@ export function renderOrderEmail(
     case "ops.seller_notice":
     case "ops.seller_notice.v1":
       return renderSellerNotice(payload);
+    // Price offers (THI-4931, PR 1a THI-4936): one generic case group for the
+    // whole offer vocabulary — copy table keyed by event type in
+    // renderOfferEmail. Adding a new offer event never touches this switch.
+    case "seller.offer_received":
+    case "seller.offer_countered":
+    case "seller.offer_accepted":
+    case "seller.offer_rejected":
+    case "seller.offer_expired":
+    case "seller.offer_auto_accepted":
+    case "seller.offer_cancelled":
+    case "seller.offer_payment_timeout":
+    case "buyer.offer_countered":
+    case "buyer.offer_accepted":
+    case "buyer.offer_auto_accepted":
+    case "buyer.offer_rejected":
+    case "buyer.offer_expired":
+    case "buyer.offer_cancelled":
+    case "buyer.offer_payment_timeout":
+      return renderOfferEmail(eventType, str, facts);
     default:
       throw new Error(`renderOrderEmail: unknown event type ${eventType}`);
   }

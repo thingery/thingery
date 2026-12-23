@@ -51,6 +51,17 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS email_bounced_at TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS sellers_email_verification_token_hash_idx
   ON sellers (email_verification_token_hash) WHERE email_verification_token_hash IS NOT NULL;
 
+-- Password reset (THI-5278, spec docs/specs/password-reset.md): same single-use
+-- token contract as email verification — one live token per account (the single
+-- column means a new request invalidates any outstanding one), sha256 hex at
+-- rest, 1h TTL anchor (src/auth.ts PASSWORD_RESET_TTL_S), consumption clears
+-- both columns in the same UPDATE that stores the new password hash. Additive,
+-- expand-only, idempotent; NULL = no outstanding token.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS password_reset_token_hash TEXT;
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS password_reset_expires_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS sellers_password_reset_token_hash_idx
+  ON sellers (password_reset_token_hash) WHERE password_reset_token_hash IS NOT NULL;
+
 -- API key hash at rest (security doc §6 H2 fix 1; THI-114 expand → THI-158
 -- contract). Fresh databases store only the sha256 hash. Legacy databases
 -- are migrated hash-before-drop so no seller key is ever invalidated:
@@ -645,8 +656,8 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address_shared_at TIMESTAMP
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS label_purchase JSONB;
 -- {shipment_id, rate_id, carrier, service, cost_cents, currency, bought_at}
 -- D3 buyer-protection fee (spec docs/specs/buyer-protection-fee.md): the single extra line charged to
--- buyers on card-native Stripe orders — round_to_cent(2% × (item + shipping))
--- + €0.40, computed ONCE in src/fees.ts (the only place the constants live)
+-- buyers on card-native Stripe orders — round_to_cent(5% × item price)
+-- + €0.70 (VAT included, shipping excluded), computed ONCE in src/fees.ts (the only place the constants live)
 -- and stored at order creation. 0 = no fee line: off_platform orders, and
 -- every order minted before the fee shipped (their real charges carry no fee
 -- line, so webhook amount checks and refunds stay exact). Downstream code
@@ -804,6 +815,37 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS stripe_account_country CHAR(2);
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS last_credential_auth_at TIMESTAMPTZ;
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_hold_until TIMESTAMPTZ;
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS prev_email TEXT;
+
+-- Payout takeover block (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
+-- set by the email-code first-verified-login takeover (src/login-codes.ts) when
+-- an UNVERIFIED account is closed by its owner. While set,
+-- POST /api/payouts/account-session refuses (activation components would let
+-- whoever proved mailbox ownership redirect payouts). Cleared only by the
+-- owner's explicit reconfirm with fresh credential auth
+-- (POST /api/payouts/reconfirm). Additive, expand-only, idempotent.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_takeover_block BOOLEAN NOT NULL DEFAULT false;
+
+-- Login challenges (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
+-- one row per email-code sign-in attempt. secret_hash = sha256 of the random
+-- challenge-cookie value (the cookie proves the same browser asked); code_hash
+-- = HMAC-SHA256(SESSION_SECRET, challenge id + 6-digit code) — a plain hash of
+-- six digits is reversible by enumeration, the MAC input binding to the
+-- challenge id is not. Five wrong attempts end the challenge; a code works
+-- once; verified rows survive only for the 15-minute complete-signup window.
+-- Expired unconsumed rows (they hold addresses of people without an account)
+-- are deleted by the 24-hour sweep in src/login-codes.ts.
+CREATE TABLE IF NOT EXISTS login_challenges (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  secret_hash  TEXT NOT NULL,          -- sha256 of the challenge cookie value
+  email        TEXT NOT NULL,          -- lower-cased
+  code_hash    TEXT NOT NULL,          -- HMAC, see above
+  attempts     INT NOT NULL DEFAULT 0,
+  expires_at   TIMESTAMPTZ NOT NULL,
+  verified_at  TIMESTAMPTZ,
+  consumed_at  TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS login_challenges_email_idx ON login_challenges (email, created_at DESC);
 
 -- PayPal direct payments (THI-3706 P2 spec §5.1): seller-declared PayPal.me
 -- handle for direct buyer payments. Never projected to any public/buyer
@@ -1750,3 +1792,92 @@ CREATE INDEX IF NOT EXISTS reputation_snapshots_identity_idx
 -- enforced at the route layer (delta §4.6.1 RC7), not by schema.
 ALTER TABLE seller_external_identities
   ADD COLUMN IF NOT EXISTS external_ids JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+-- ============================================================================
+-- Price offers & counteroffers (THI-4931, PR 1a THI-4936; docs/specs/price-offers.md).
+-- Protected path: ships only in a PR stating the spec, the Security review
+-- verdict, and CEO sign-off (AGENTS.md rule 2). Additive, idempotent, dark:
+-- nothing reads these tables until the offers module PRs (THI-4936 1a–1c)
+-- and the MCP/web PRs wire them.
+--
+-- Lifecycle (explicit state machine, src/offers.ts): pending → accepted |
+-- rejected | countered | cancelled | expired, plus accepted → expired_unpaid
+-- (24h payment window elapsed; the order itself is cancelled by the existing
+-- orders sweep rule 1, which frees the item). Every terminal state is final —
+-- a counter chain is a NEW row (parent_offer_id) whose parent lands in
+-- 'countered'; at most ONE pending row may exist per (item, buyer) at any
+-- time, enforced by the partial unique index below.
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS item_offers (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id         UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  seller_id       UUID NOT NULL REFERENCES sellers(id),  -- snapshot of the item owner
+  buyer_id        UUID NOT NULL REFERENCES sellers(id),  -- sellers IS the accounts table
+  created_by      TEXT NOT NULL CHECK (created_by IN ('buyer','seller')),
+  amount_cents    INTEGER NOT NULL CHECK (amount_cents >= 0),
+  currency        CHAR(3) NOT NULL,                      -- snapshot of items.currency
+  status          TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (status IN ('pending','accepted','rejected','countered',
+                                    'cancelled','expired','expired_unpaid')),
+  parent_offer_id UUID REFERENCES item_offers(id),       -- counter-chain link (NULL = chain root)
+  order_id        UUID REFERENCES orders(id),            -- set when accept created the order
+  expires_at      TIMESTAMPTZ NOT NULL,                  -- pending deadline: created_at + 72h
+  decided_at      TIMESTAMPTZ,                           -- first non-pending transition stamp
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- THI-4936 anti-spam rule 1: at most one OPEN (pending) offer per buyer per
+-- listing — counters included, since a counter retires its parent in the same
+-- breath it inserts the new pending row. Partial unique index = race-proof
+-- (two concurrent creates/counter transactions: one wins, one 23505).
+CREATE UNIQUE INDEX IF NOT EXISTS item_offers_one_pending_per_pair
+  ON item_offers (item_id, buyer_id) WHERE status = 'pending';
+-- Listing offer history (seller UI, PR 3) and buyer offer list read newest-first.
+CREATE INDEX IF NOT EXISTS item_offers_item_idx ON item_offers (item_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS item_offers_buyer_idx ON item_offers (buyer_id, created_at DESC);
+-- Sweep scans: due pending offers (72h expiry rule) and accepted offers whose
+-- order fell through (expired_unpaid rule).
+CREATE INDEX IF NOT EXISTS item_offers_pending_expiry_idx ON item_offers (expires_at)
+  WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS item_offers_accepted_idx ON item_offers (decided_at)
+  WHERE status = 'accepted';
+
+DROP TRIGGER IF EXISTS item_offers_set_updated_at ON item_offers;
+CREATE TRIGGER item_offers_set_updated_at BEFORE UPDATE ON item_offers
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- THI-4936 anti-spam rule 3: per-buyer daily offer cap (10/day platform-wide,
+-- counters included — every row inserted with this buyer_id increments).
+-- Same delete-cycle-proof atomic upsert pattern as buyer_intent_quota
+-- (THI-380 R2): the increment only lands while offers < cap.
+CREATE TABLE IF NOT EXISTS offer_buyer_quota (
+  buyer_id UUID NOT NULL,
+  day      DATE NOT NULL,
+  offers   INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (buyer_id, day)
+);
+
+-- Seller standing rules (decided product parameters, CEO 2026-12-21): floor
+-- price X → buyer moves below X auto-reject instantly; auto-accept ≥ Y →
+-- instant accept + payment window. Both are money amounts in ONE currency
+-- (offer_rules_currency): the system applies them only to items listed in
+-- that currency — offers on other-currency listings stay fully manual
+-- (no silent cross-currency comparison). Y ≥ X is validated at save time in
+-- src/offers.ts; the CHECK is the DB backstop (NULLs = rule disabled).
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS offer_floor_cents INTEGER
+  CHECK (offer_floor_cents IS NULL OR offer_floor_cents >= 0);
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS offer_auto_accept_cents INTEGER
+  CHECK (offer_auto_accept_cents IS NULL OR offer_auto_accept_cents >= 0);
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS offer_rules_currency CHAR(3) NOT NULL DEFAULT 'EUR';
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'sellers_offer_rules_check'
+      AND conrelid = 'sellers'::regclass
+  ) THEN
+    ALTER TABLE sellers ADD CONSTRAINT sellers_offer_rules_check
+      CHECK (offer_floor_cents IS NULL OR offer_auto_accept_cents IS NULL
+             OR offer_auto_accept_cents >= offer_floor_cents);
+  END IF;
+END $$;

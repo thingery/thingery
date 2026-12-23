@@ -27,6 +27,22 @@ import type { AdapterDeps, AdapterPage, ExternalAdapter, ExternalBackfillQuery, 
 
 const PER_PAGE = 50; // Reverb per_page max
 
+const LISTING_ENDPOINT = "listings/{id}";
+
+/** Removal requires the 404/410 to come from the LISTING endpoint (THI-4892 —
+ *  port of the PR #724 fix class). Today fetchOne/fetchImages reach exactly
+ *  one endpoint, so the tag is defense-in-depth: the moment a second
+ *  endpoint (e.g. a token endpoint for an authenticated tier) joins the
+ *  `get` path, its failures must never read as "listing gone". Anything
+ *  else throws — the runner records probe_http_* and keeps the row. */
+function isListingGone(err: unknown): boolean {
+  return (
+    err instanceof AdapterHttpError &&
+    err.endpoint === LISTING_ENDPOINT &&
+    (err.status === 404 || err.status === 410)
+  );
+}
+
 export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   const reg = getExternalSource("reverb");
   if (reg === null) throw new Error("reverb missing from source registry (fail-closed)");
@@ -135,16 +151,30 @@ export function createReverbAdapter(deps: AdapterDeps = {}): ExternalAdapter {
       await gate.pass();
       const path = `/listings/${encodeURIComponent(externalId)}`;
       try {
-        const data = await get(path, "listings/{id}");
+        const data = await get(path, LISTING_ENDPOINT);
         // v3.0 serves `state` as an object ({slug:"live"}); the legacy
         // documented shape was the bare string "all" (bootstrap finding
         // 2026-12-19, THI-4574). live/all = active; anything else = removed.
         const slug = stateSlug(data.state);
         return slug === "live" || slug === "all" ? { status: "active" as const } : { status: "removed" as const };
       } catch (err) {
-        if (err instanceof AdapterHttpError && (err.status === 404 || err.status === 410)) {
-          return { status: "removed" as const };
-        }
+        // Endpoint-tagged removal (THI-4892).
+        if (isListingGone(err)) return { status: "removed" as const };
+        throw err;
+      }
+    },
+    // Image-only re-fetch (THI-4994 backfill): the per-listing read carries
+    // `photos`; same named-size preference and https-only cap-10 harvest as
+    // ingest. 404/410 → null (gone — caller skips, normal sweep retires).
+    async fetchImages(externalId: string): Promise<string[] | null> {
+      const path = `/listings/${encodeURIComponent(externalId)}`;
+      try {
+        const data = await get(path, LISTING_ENDPOINT);
+        return harvestImageUrls(photoHrefs(data.photos), 10);
+      } catch (err) {
+        // Endpoint-tagged gone (THI-4892): 404/410 → null only from the
+        // listing probe itself.
+        if (isListingGone(err)) return null;
         throw err;
       }
     },

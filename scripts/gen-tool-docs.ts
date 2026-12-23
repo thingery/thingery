@@ -110,6 +110,7 @@ export const TOOL_PAGES: ToolPage[] = [
       "share_shipping_address",
       "record_tracking",
       "buy_shipping_label",
+      "void_label",
       "confirm_receipt",
       "open_dispute",
       "release_funds",

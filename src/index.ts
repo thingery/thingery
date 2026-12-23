@@ -9,6 +9,7 @@ import { mcpRoutes } from "./mcp-gate.js";
 import { openapiBridgeRoutes } from "./openapi-bridge.js";
 import { asyncHandler, mountOauthRoutes } from "./oauth.js";
 import { startOauthSweepTimer } from "./oauth-sweep.js";
+import { startLoginChallengeSweepTimer } from "./login-codes.js";
 import { startIntentSweepTimer } from "./intent-sweep.js";
 import { startWantedSweepTimer } from "./wanted-sweep.js";
 import { startBalanceSweepTimer } from "./balance-sweep.js";
@@ -23,6 +24,7 @@ import { carrierWebhookRouter } from "./webhooks-carrier.js";
 import { resendWebhookRouter } from "./webhooks-resend.js";
 import { logConfigBootReport, notifyConfig, orderFlowConfig } from "./config.js";
 import { startSweepScheduler } from "./orders-sweep.js";
+import { startOffersSweepTimer } from "./offers-sweep.js";
 import { startNotifyFanoutTimer } from "./notify/fanout.js";
 import { startNotifyDeliveryTimer } from "./notify/delivery.js";
 import { startNotifyDigestTimer } from "./notify/digest.js";
@@ -266,6 +268,10 @@ function runHttp(): void {
     // Order deadline sweeps + webhook reprocessing (spec THI-3 §4.5):
     // boot run + every SWEEP_INTERVAL_MINUTES (10 default), unref'd.
     startSweepScheduler(orderFlowConfig());
+    // Offers deadline sweeps (spec docs/specs/price-offers.md §Time side):
+    // 72h pending expiry, payment-window fall-through, orphan repair —
+    // boot run + same cadence as the order sweeps, unref'd.
+    startOffersSweepTimer();
     // Notification fan-out (THI-760 plan Phase 1 / THI-763): order_events →
     // notifications + email outbox, watermark-driven; boot run + every
     // NOTIFY_SWEEP_INTERVAL_MINUTES (1 default), unref'd.
@@ -291,6 +297,10 @@ function runHttp(): void {
     // shop runs + verify-TTL sweep + click-404 hook, every SYNC_TICK_MINUTES
     // (5 default), unref'd. Dark unless SYNC_ENABLED=true (spec §6 rollout).
     startSyncScheduler();
+    // Login-challenge retention (THI-5295): expired unconsumed rows hold
+    // addresses of people without an account — 24h sweep, boot + hourly,
+    // unref'd. Inert table until AUTH_EMAIL_CODE_ENABLED turns on.
+    startLoginChallengeSweepTimer();
     console.log(`Thingery MCP server listening on http://localhost:${PORT}`);
     console.log(`  MCP endpoint:     http://localhost:${PORT}/mcp`);
     console.log(`  Health check:     http://localhost:${PORT}/healthz`);

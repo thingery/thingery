@@ -26,6 +26,7 @@
         "condition": "Very Good",
         "itemWebUrl": "https://www.ebay.co.uk/itm/987654321098",
         "image": { "imageUrl": "https://i.ebayimg.com/images/g/test2/s-l500.jpg" },
+        "additionalImages": [{ "imageUrl": "https://i.ebayimg.com/images/g/nikon2/s-l1600.jpg" }],
         "itemLocation": { "city": "Manchester", "countryCode": "GB" },
         "itemEndDate": "2026-12-20T19:05:03.000Z"
       },
@@ -37,7 +38,11 @@
         "condition": "Certified Refurbished",
         "itemWebUrl": "https://www.ebay.de/itm/555000111222",
         "itemLocation": { "city": "Wien", "countryCode": "AT" },
-        "brand": "Lenovo"
+        "brand": "Lenovo",
+        "additionalImages": [
+          { "imageUrl": "https://i.ebayimg.com/images/g/thinkpad1/s-l1600.jpg" },
+          { "imageUrl": "https://i.ebayimg.com/images/g/thinkpad2/s-l1600.jpg" }
+        ]
       },
       {
         "itemId": "v1|333444555666|0",

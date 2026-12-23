@@ -1,8 +1,9 @@
 // D3 buyer-protection fee (spec docs/specs/buyer-protection-fee.md).
 //
 // Covers the four spec invariants at unit level:
-//  R-constants — 2% and €0.40 live in exactly one module; the fee function is
-//                the only calculator (round_to_cent(2% × base) + €0.40).
+//  R-constants — 5% and €0.70 live in exactly one module; the fee function is
+//                the only calculator (round_to_cent(5% × item price) + €0.70,
+//                VAT included, shipping excluded).
 //  R1 payout   — seller net = payout base is byte-identical with fee 0 and
 //                with the fee present (fee never touches seller net), both
 //                same-currency and FX settlement.
@@ -35,27 +36,32 @@ import {
 // ---------------------------------------------------------------- constants
 
 describe("fee constants — single source of truth", () => {
-  it("pins the approved amounts (2% + €0.40)", () => {
-    expect(BUYER_PROTECTION_RATE_BPS).toBe(200);
-    expect(BUYER_PROTECTION_FIXED_CENTS).toBe(40);
+  it("pins the approved amounts (5% + €0.70, VAT included, shipping excluded)", () => {
+    expect(BUYER_PROTECTION_RATE_BPS).toBe(500);
+    expect(BUYER_PROTECTION_FIXED_CENTS).toBe(70);
     expect(BUYER_PROTECTION_LINE_NAME).toBe("Buyer protection");
   });
 
-  it("computes round_to_cent(2% × base) + €0.40 — rounding table", () => {
-    expect(buyerProtectionFeeCents(0)).toBe(40); // fixed floor
-    expect(buyerProtectionFeeCents(1)).toBe(40); // 0.02 rounds to 0
-    expect(buyerProtectionFeeCents(10000)).toBe(240); // €100 → 2.00 + 0.40
-    expect(buyerProtectionFeeCents(10500)).toBe(250); // €105 → 2.10 + 0.40
-    expect(buyerProtectionFeeCents(12345)).toBe(287); // €123.45 → 2.469 → 2.47
-    expect(buyerProtectionFeeCents(5075)).toBe(142); // half-cent: 1.015 → 1.02 (round half up)
-    expect(buyerProtectionFeeCents(733)).toBe(55); // quote-only shipping shape
+  it("computes round_to_cent(5% × item price) + €0.70 — rounding table", () => {
+    expect(buyerProtectionFeeCents(0)).toBe(70); // fixed floor
+    expect(buyerProtectionFeeCents(1)).toBe(70); // 0.05 rounds to 0
+    expect(buyerProtectionFeeCents(100)).toBe(75); // €1.00 item → 0.05 + 0.70 = 0.75 (THI-358 re-quote)
+    expect(buyerProtectionFeeCents(10000)).toBe(570); // €100 → 5.00 + 0.70
+    expect(buyerProtectionFeeCents(10500)).toBe(595); // €105 → 5.25 + 0.70
+    expect(buyerProtectionFeeCents(12345)).toBe(687); // €123.45 → 6.1725 → 6.17
+    expect(buyerProtectionFeeCents(5010)).toBe(321); // half-cent: 2.505 → 2.51 (round half up)
   });
 
-  it("fee base = item + shipping across flat / quote / pickup shapes", () => {
-    expect(buyerProtectionBaseCents({ price_cents: 10000, shipping_price_cents: 500 })).toBe(10500);
+  it("fee base = ITEM PRICE ONLY — shipping never enters, flat / quote / pickup alike", () => {
+    expect(buyerProtectionBaseCents({ price_cents: 10000, shipping_price_cents: 500 })).toBe(10000);
     expect(buyerProtectionBaseCents({ price_cents: 10000, shipping_price_cents: 0, label_quote: { amount_cents: 733 } }))
-      .toBe(10733); // quote mode: label line IS the shipping spend
+      .toBe(10000); // quote mode: the label Shipping line is NOT priced either
     expect(buyerProtectionBaseCents({ price_cents: 12000, shipping_price_cents: 0 })).toBe(12000); // pickup
+  });
+
+  it("pinned shipping-excluded case: €10 item + €5 shipping → fee €1.20, not shipping-priced", () => {
+    const fee = buyerProtectionFeeCents(buyerProtectionBaseCents({ price_cents: 1000, shipping_price_cents: 500 }));
+    expect(fee).toBe(120); // 5% × €10 + €0.70 — the shipping €5 is excluded (would be 145 if priced)
   });
 });
 

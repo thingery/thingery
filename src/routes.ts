@@ -44,6 +44,17 @@ import {
   type SignupRow,
 } from "./auth.js";
 import { sendMail, type MailMessage } from "./mailer.js";
+import {
+  LOGIN_CHALLENGE_COOKIE,
+  LOGIN_CHALLENGE_COOKIE_TTL_S,
+  LOGIN_CODE_TTL_S,
+  completeLoginSignup,
+  emailCodeEnabled,
+  parseChallengeCookie,
+  sendLoginCodeEmail,
+  startLoginChallenge,
+  verifyLoginCode,
+} from "./login-codes.js";
 import { screenDisplayName, DISPLAY_NAME_CONTACT_MESSAGE } from "./contact-scrub.js";
 import { renderEmailVerification, renderPasswordReset } from "./notify/templates.js";
 import { parseNotificationPrefs, sanitizePrefsUpdate } from "./notify/prefs.js";
@@ -224,6 +235,15 @@ const emailResendLimiter = new RateLimiter(3, 60 * 60_000); // 3 verification re
 const passwordResetReqIpLimiter = new RateLimiter(10, 60 * 60_000);
 const passwordResetReqEmailLimiter = new RateLimiter(3, 60 * 60_000);
 const passwordResetUseLimiter = new RateLimiter(60, 60 * 60_000);
+
+// THI-5295 (spec docs/specs/passwordless-and-passkeys.md): email-code
+// sign-in limiters. start: 10 per IP per hour (the per-EMAIL caps — 1/min,
+// 5/hour — live in the login_challenges table, so they survive restarts and
+// answer identically for known and unknown addresses). verify: 60 per IP
+// per hour (a wrong code already burns one of the challenge's five
+// attempts, so this only stops IP-level sweeping across challenges).
+const loginCodeStartLimiter = new RateLimiter(10, 60 * 60_000);
+const loginCodeVerifyLimiter = new RateLimiter(60, 60 * 60_000);
 // Saved-address reads for the settings screen (spec docs/specs/saved-addresses.md,
 // rollout step 3): reads share the existing authenticated-limits posture
 // (240/h per seller, same class as notifications). Writes do NOT use this —
@@ -288,6 +308,19 @@ function passwordResetEmailMessage(to: string, token: string): MailMessage {
 
 function clientIp(req: Request): string {
   return req.ip ?? "unknown";
+}
+
+/** Minimal Cookie-header reader (same 8-line posture as auth.ts's private
+ *  readCookie — no cookie-parser dependency; only the challenge cookie is
+ *  read here, the session cookie keeps its own reader in auth.ts). */
+function readCookieHeader(req: Request, name: string): string | undefined {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return rest.join("=");
+  }
+  return undefined;
 }
 
 export const api = express.Router();
@@ -520,6 +553,190 @@ api.post("/reset-password", asyncHandler(async (req: Request, res: Response) => 
   res.json({ ok: true });
 }));
 
+// --- THI-5295: email-code sign-in (spec docs/specs/passwordless-and-passkeys.md)
+// One off-by-default flag (AUTH_EMAIL_CODE_ENABLED, off in this PR's deploy).
+// Anti-enumeration contract (Security-reviewed): start answers the SAME 200
+// body for known, unknown and bounce-suppressed addresses; the email send is
+// fire-and-forget OFF the response path; the wrong-code answer on verify is
+// ONE fixed 400 body. The per-email caps live in the table, so a 429 here can
+// only ever be the per-IP limiter — which fires before any email-specific
+// work. Challenge cookie: narrow Path (only these routes see it), short
+// Max-Age, HttpOnly, SameSite=Lax, Secure in production.
+
+/** Feature gate — bare 404 when off (same posture as manualPayoutsOff: never
+ *  reveal feature existence, self-hosted byte-identical behavior). */
+function emailCodeOff(res: Response): boolean {
+  if (emailCodeEnabled()) return false;
+  res.status(404).json({ error: "Not found." });
+  return true;
+}
+
+function loginChallengeCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax" as const,
+    path: "/api/auth/email",
+    maxAge: LOGIN_CHALLENGE_COOKIE_TTL_S * 1000,
+  };
+}
+
+/** Machine-readable login-method discovery for the web (ungated, tiny). The
+ *  flags answer what THIS deployment will actually accept, so the pages can
+ *  render only real buttons. Passkeys report false until PR 3 lands its
+ *  own flag + backend. */
+api.get("/auth/methods", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ password: true, email_code: emailCodeEnabled(), passkeys: false });
+});
+
+// POST /api/auth/email/start — ask for a code. Uniform {ok:true} 200 always
+// (known, unknown, suppressed, per-email-capped): the send happens after the
+// response and the DB cap outcomes create the same rows either way, so
+// neither body nor timing reveals whether the address has an account.
+api.post("/auth/email/start", asyncHandler(async (req: Request, res: Response) => {
+  if (emailCodeOff(res)) return;
+  if (!loginCodeStartLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/auth/email/start" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const parsed = z.object({ email: z.string().email().max(200) }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "A valid email address is required." });
+    return;
+  }
+  const email = parsed.data.email.toLowerCase();
+  const outcome = await startLoginChallenge(email);
+  if (outcome.status === "started") {
+    // The challenge cookie: `thingery_login_challenge=<id>.<secret>` — the id
+    // addresses the row, the random secret (hashed at rest) proves the same
+    // browser asked. Narrow Path (only these routes), short Max-Age.
+    res.set("Cache-Control", "no-store"); // the cookie below is per-browser state
+    res.cookie(LOGIN_CHALLENGE_COOKIE, `${outcome.challengeId}.${outcome.secret}`, loginChallengeCookieOptions());
+    logSecurityEvent({ type: "login_code_requested", outcome: "sent" }, { ip: clientIp(req) });
+    // Fire-and-forget AFTER the response is written (sendLoginCodeEmail does
+    // its own account lookup — unknown/suppressed addresses just send
+    // nothing; the provider round-trip never enters the response timing).
+    void sendLoginCodeEmail(email, outcome.code, outcome.challengeId).catch((err) => {
+      console.error("login code email send failed (ignored):", err);
+    });
+  } else {
+    logSecurityEvent({ type: "login_code_requested", outcome: "rate_limited" }, { ip: clientIp(req) });
+  }
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true });
+}));
+
+// POST /api/auth/email/verify — check a code. ONE fixed 400 for every
+// failure shape (malformed cookie, unknown challenge, expired, consumed,
+// attempt-cap, wrong code) — no oracle for account existence. The only
+// signal beyond "invalid" is reachable AFTER a correct code, i.e. after
+// mailbox ownership is proven: an existing verified account gets a session;
+// an unknown address gets signup_required (the verified challenge lives on
+// for the 15-minute complete window); an UNVERIFIED account gets a session
+// too — verifyLoginCode has closed every earlier credential in the same
+// transaction (module header: what closes, why it is safe).
+api.post("/auth/email/verify", asyncHandler(async (req: Request, res: Response) => {
+  if (emailCodeOff(res)) return;
+  if (!loginCodeVerifyLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/auth/email/verify" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const body = (req.body ?? {}) as { code?: unknown };
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  if (!/^\d{6}$/.test(code)) {
+    res.status(400).json({ error: "Invalid or expired code." });
+    return;
+  }
+  const presented = parseChallengeCookie(readCookieHeader(req, LOGIN_CHALLENGE_COOKIE));
+  const outcome = presented ? await verifyLoginCode(presented.id, presented.secret, code) : { status: "invalid" as const };
+  if (outcome.status === "invalid") {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid or expired code." }); // one fixed body — no oracle
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  if (outcome.status === "signup_required") {
+    res.json({ ok: true, signup_required: true });
+    return;
+  }
+  // logged_in — mint the session AFTER the closure transaction committed
+  // (post-closure epoch): the new cookie is the only valid session.
+  logSecurityEvent({ type: "email_code_login", outcome: "success", kind: "signin" }, { sellerId: outcome.seller.id, ip: clientIp(req) });
+  res.cookie(SESSION_COOKIE, signSession(outcome.seller.id, outcome.seller.session_epoch), sessionCookieOptions());
+  res.clearCookie(LOGIN_CHALLENGE_COOKIE, { path: "/api/auth/email" });
+  res.json({ seller: { name: outcome.seller.display_name, email: outcome.seller.email } });
+}));
+
+// POST /api/auth/email/complete — finish sign-up for a verified challenge
+// (account-less address, within the 15-minute window, once). Display name is
+// screened BEFORE the challenge is consumed (a rejected name leaves the
+// challenge alive so the user can fix the input). Terms acceptance is
+// required and recorded only as this route's precondition — same as signup's
+// implicit acceptance. No password, NO API key are created (api_key_hash is
+// nullable; the key is born in Settings when wanted, THI-114 contract). The
+// anti-lockout invariant (spec): this account signs in forever via email
+// codes — and THI-5278's password-reset flow already accepts passwordless
+// accounts, so a password can always be set later.
+api.post("/auth/email/complete", asyncHandler(async (req: Request, res: Response) => {
+  if (emailCodeOff(res)) return;
+  const body = (req.body ?? {}) as { name?: unknown; accept_terms?: unknown };
+  if (body.accept_terms !== true) {
+    res.status(400).json({ error: "Terms acceptance is required." });
+    return;
+  }
+  const rawName = typeof body.name === "string" ? body.name.trim() : "";
+  const presented = parseChallengeCookie(readCookieHeader(req, LOGIN_CHALLENGE_COOKIE));
+  if (!presented) {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid or expired sign-in session." });
+    return;
+  }
+  // Resolve the verified challenge's email ONLY to derive the fallback
+  // display name (local-part) for screening — the same composed-value
+  // screening the signup route does (THI-3492). The consumption itself is
+  // re-checked atomically inside completeLoginSignup.
+  // Note: the route cannot read the challenge's email without consuming it
+  // (verifyLoginCode deletes login rows), so screening the LOCAL PART is
+  // impossible here; instead the fallback name is the email local-part
+  // screened at START time — see below.
+  let fallbackName = "";
+  if (!rawName) {
+    const challenge = await pool.query<{ email: string }>(
+      `SELECT email FROM login_challenges WHERE id = $1`,
+      [presented.id],
+    );
+    fallbackName = challenge.rows[0]?.email.split("@")[0] ?? "";
+    if (screenDisplayName(fallbackName) !== null) {
+      res.status(400).json({ error: DISPLAY_NAME_CONTACT_MESSAGE });
+      return;
+    }
+  } else if (screenDisplayName(rawName) !== null) {
+    res.status(400).json({ error: DISPLAY_NAME_CONTACT_MESSAGE });
+    return;
+  }
+  const outcome = await completeLoginSignup(presented.id, presented.secret, rawName || fallbackName);
+  if (outcome.status === "invalid") {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid or expired sign-in session." }); // one fixed body
+    return;
+  }
+  if (outcome.status === "email_taken") {
+    res.set("Cache-Control", "no-store");
+    res.status(409).json({
+      error: "An account with this email already exists. Sign in with your password, or reset it if you've forgotten it.",
+    });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  logSecurityEvent({ type: "email_code_login", outcome: "success", kind: "signup" }, { sellerId: outcome.seller.id, ip: clientIp(req) });
+  res.cookie(SESSION_COOKIE, signSession(outcome.seller.id, outcome.seller.session_epoch), sessionCookieOptions());
+  res.clearCookie(LOGIN_CHALLENGE_COOKIE, { path: "/api/auth/email" });
+  res.json({ seller: { name: outcome.seller.display_name, email: outcome.seller.email } });
+}));
+
 api.get("/me", asyncHandler(async (req: Request, res: Response) => {
   // The .catch stays: a session-lookup fault means anonymous here (intended
   // semantics, spec THI-58 D3), not a 500.
@@ -646,6 +863,16 @@ async function payoutHoldUntil(sellerId: string): Promise<Date | null> {
   return rows[0]?.payout_hold_until ?? null;
 }
 
+/** THI-5295 payout takeover block read (spec: while it is set,
+ *  /api/payouts/account-session refuses). */
+async function payoutTakeoverBlocked(sellerId: string): Promise<boolean> {
+  const { rows } = await pool.query<{ payout_takeover_block: boolean }>(
+    "SELECT payout_takeover_block FROM sellers WHERE id = $1",
+    [sellerId],
+  );
+  return rows[0]?.payout_takeover_block === true;
+}
+
 /** Countries a seller may pick before their payout account exists. Public
  *  deployment configuration, not tied to the payouts flag. */
 api.get("/payouts/countries", (_req: Request, res: Response) => {
@@ -680,6 +907,21 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   const country = typeof body.country === "string" ? body.country : undefined;
   if (set !== "activation" && set !== "balance") {
     res.status(400).json({ error: 'set must be "activation" or "balance".', code: "invalid_set" });
+    return;
+  }
+  // THI-5295 payout takeover block (spec docs/specs/passwordless-and-passkeys.md):
+  // set by an email-code first-login closure of an unverified account. While
+  // set, the WHOLE account-session surface refuses — the activation
+  // components (bank details, contact email, connected apps) would let
+  // whoever proved mailbox ownership redirect payouts, and the component
+  // mint is server-side, so the gate must be too. Unblock: the owner's
+  // explicit reconfirm with fresh credential auth (POST /api/payouts/reconfirm
+  // below) — a 403 payout_takeover_blocked always names that route.
+  if (await payoutTakeoverBlocked(seller.id)) {
+    res.status(403).json({
+      error: "Payout changes are paused — reconfirm your payout account with a fresh password sign-in first.",
+      code: "payout_takeover_blocked",
+    });
     return;
   }
   // RA1 gate: bank-editing components demand fresh credential auth (O1:
@@ -739,6 +981,40 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     }
     throw e;
   }
+}));
+
+// THI-5295 — POST /api/payouts/reconfirm: the unblock for the payout
+// takeover block. Requires BOTH a live session AND fresh credential auth
+// (RA1, same window as the activation mint): whoever clears the block must
+// have proven the password recently — the takeover's mailbox proof alone
+// never clears it (that is the entire point of the block). The clear is a
+// single guarded UPDATE; concurrent reconfirms are naturally idempotent.
+// Self-hosted note: with SELLER_MANUAL_PAYOUTS off the block is never set
+// (login-codes.ts sets it only for sellers with a connected account), so
+// this route rides the same 404 posture as the rest of the payout surface.
+const payoutReconfirmLimiter = new RateLimiter(10, 60 * 60_000);
+api.post("/payouts/reconfirm", asyncHandler(async (req: Request, res: Response) => {
+  if (manualPayoutsOff(res)) return;
+  const seller = await sellerFromCookieOrBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return;
+  }
+  if (!payoutReconfirmLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/payouts/reconfirm" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many attempts — try again later.", code: "rate_limited" });
+    return;
+  }
+  if (!(await hasFreshCredentialAuth(seller.id, orderFlowConfig().payout.reauthWindowMinutes))) {
+    res.status(403).json({
+      error: "This action needs a fresh sign-in — verify your password first.",
+      code: "reauth_required",
+    });
+    return;
+  }
+  await pool.query("UPDATE sellers SET payout_takeover_block = false WHERE id = $1", [seller.id]);
+  logSecurityEvent({ type: "payout_reconfirm", outcome: "success" }, { sellerId: seller.id });
+  res.json({ ok: true });
 }));
 
 /** §S5 — POST /api/payouts/whole-balance

@@ -9,6 +9,7 @@ import { mcpRoutes } from "./mcp-gate.js";
 import { openapiBridgeRoutes } from "./openapi-bridge.js";
 import { asyncHandler, mountOauthRoutes } from "./oauth.js";
 import { startOauthSweepTimer } from "./oauth-sweep.js";
+import { startLoginChallengeSweepTimer } from "./login-codes.js";
 import { startIntentSweepTimer } from "./intent-sweep.js";
 import { startWantedSweepTimer } from "./wanted-sweep.js";
 import { startBalanceSweepTimer } from "./balance-sweep.js";
@@ -303,6 +304,10 @@ function runHttp(): void {
     // shop runs + verify-TTL sweep + click-404 hook, every SYNC_TICK_MINUTES
     // (5 default), unref'd. Dark unless SYNC_ENABLED=true (spec §6 rollout).
     startSyncScheduler();
+    // Login-challenge retention (THI-5295): expired unconsumed rows hold
+    // addresses of people without an account — 24h sweep, boot + hourly,
+    // unref'd. Inert table until AUTH_EMAIL_CODE_ENABLED turns on.
+    startLoginChallengeSweepTimer();
     console.log(`Thingery MCP server listening on http://localhost:${PORT}`);
     console.log(`  MCP endpoint:     http://localhost:${PORT}/mcp`);
     console.log(`  Health check:     http://localhost:${PORT}/healthz`);

@@ -1485,8 +1485,8 @@ confirmed impersonation only.
 **Precautionary pause ≠ confirmation:** Security may order a scoped pause at any
 plausibility bar; a pause is reversible and does not count as a confirmed case.
 Ambiguity pauses; **confirmation is what trips the kill criterion** (pause + report +
-postmortem; whether to continue afterwards is a board decision made with the postmortem
-in hand — not an automatic permanent shutdown).
+postmortem; whether to continue afterwards is a separate governance decision taken with
+the postmortem in hand — not an automatic permanent shutdown).
 
 **Decision authority & timelines:**
 

@@ -1657,6 +1657,9 @@ export function renderOrderEmail(
     case "operator.stale_dispute":
     case "operator.dispute_lost": // THI-1611 A2: lost chargeback — order refunded terminal, release refused
     case "operator.dead_letter":
+    // label-void spec D4 (THI-4123 PR4): unrecovered-postage channel — same
+    // plain renderer as the operator fallthrough group below.
+    case "operator.label_refund_failed":
     case "operator.payout_failed":
     case "operator.suppression_self":
     case "operator.suppression_volume":

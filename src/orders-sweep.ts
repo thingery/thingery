@@ -34,6 +34,15 @@ import { notifyConfig } from "./config.js";
 import { refundLabelLineForOrder } from "./fulfillment.js";
 import { reverseTransferForOrder } from "./reversal.js";
 import { getShippingProvider } from "./shipping/registry.js";
+import { getShippoRefund } from "./shippo.js";
+import {
+  fireLabelRefundHook,
+  retryRefundEntry,
+  strandRefundUnknown,
+  raiseRefundFailureAlert,
+  settleRefundEntry,
+  MAX_REFUND_ATTEMPTS,
+} from "./label-void.js";
 
 const SYSTEM = { type: "system" as const };
 
@@ -307,6 +316,10 @@ async function rule2b(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
         ...(sets ? { sets } : {}),
       });
       await settleNothingDueRefund(next, refund); // B1: nothing-due unwinds complete inline
+      // D4 (label-void spec rev 10): #9c/#9d unwind exits label_issued —
+      // recover the unscanned label's postage best-effort (fail-visible,
+      // never blocks the sweep; the transition is already committed).
+      if (order.status === "label_issued") await fireLabelRefundHook(order, `carrier_refund:${order.id}`);
       tally(report, "2b-stale-label", "acted");
     } catch (err) {
       if (err instanceof IllegalTransitionError) {
@@ -1012,13 +1025,86 @@ async function rule12(report: SweepReport, cfg: OrderFlowConfig) {
   }
 }
 
+// --- Rule 13 (label-void spec rev 10 D4/§10, THI-4123 PR4): label-refund
+// registry reconciliation. Reconciles EVERY non-terminal registry entry on
+// ANY order, regardless of the live label (R7 — an orphaned prior-label
+// record is recovered even after a re-buy; each entry carries its own tid).
+// `claiming` → re-POST within MAX_REFUND_ATTEMPTS (3, all paths), else
+// strand `unknown` + alert; `queued`/`pending` → poll, advance ONLY on a
+// terminal verdict (never on `unknown`); `rejected` under cap → fresh CAS
+// claim + re-POST; budget spent → no further POSTs, one alert (settle-time
+// in label-void.ts; this rule is the safety net via the alerted_at guard).
+// Pacing = the rule-11 curve min(15min·2^attempts, 6h). Reconcile-never-
+// recreate (webhook-idempotency lens): existing entries mutate, never reset.
+async function rule13(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
+  open(report, "13-refund-reconcile");
+  const provider = getShippingProvider(cfg);
+  // No Shippo key (or non-Shippo deployment): nothing to reconcile against —
+  // config drift keeps live claims open exactly like the void guards do.
+  if (provider.id !== "shippo" || !provider.isConfigured()) return;
+  const { rows } = await pool.query<OrderRow>(
+    `SELECT o.* FROM orders o
+      WHERE EXISTS (
+        SELECT 1 FROM jsonb_each(COALESCE(o.label_history->'refunds', '{}'::jsonb)) AS r(tid, e)
+        WHERE r.e->>'status' IN ('claiming', 'queued', 'pending')
+           OR (r.e->>'status' IN ('rejected', 'unknown') AND (r.e->>'alerted_at') IS NULL))
+      ORDER BY o.updated_at LIMIT 100`,
+  );
+  for (const order of rows) {
+    const refunds =
+      (order.label_history as { refunds?: Record<string, { status: string; attempts?: number; refund_id?: string | null; updated_at?: string; claimed_at?: string }> } | null)?.refunds ?? {};
+    for (const [tid, entry] of Object.entries(refunds)) {
+      const attempts = typeof entry.attempts === "number" && Number.isFinite(entry.attempts) ? entry.attempts : 0;
+      // Rule-11 pacing curve on the entry's last touch (updated_at, else claimed_at).
+      const lastAt = Date.parse(entry.updated_at ?? entry.claimed_at ?? "");
+      const backoffMs = Math.min(15 * 60_000 * 2 ** attempts, hours(6));
+      if (Number.isFinite(lastAt) && now.getTime() - lastAt < backoffMs) {
+        tally(report, "13-refund-reconcile", "skipped");
+        continue;
+      }
+      try {
+        if (entry.status === "claiming" || (entry.status === "rejected" && attempts < MAX_REFUND_ATTEMPTS)) {
+          const outcome = await retryRefundEntry(order.id, tid, `rule13:${order.id}`);
+          tally(report, "13-refund-reconcile", outcome ? "acted" : "skipped");
+        } else if (entry.status === "queued" || entry.status === "pending") {
+          if (!entry.refund_id) {
+            // Unpollable — cannot be verified at the carrier, so a fresh POST
+            // risks a double refund: strand `unknown` (reconcile-never-recreate).
+            await strandRefundUnknown(order.id, tid, attempts);
+            tally(report, "13-refund-reconcile", "acted");
+            continue;
+          }
+          const poll = await getShippoRefund(entry.refund_id);
+          if (poll && (poll.status === "accepted" || poll.status === "rejected")) {
+            await settleRefundEntry(order.id, tid, poll); // advance on terminal verdict only
+            if (poll.status === "rejected" && attempts >= MAX_REFUND_ATTEMPTS) {
+              await raiseRefundFailureAlert(order.id, tid, "rejected", attempts);
+            }
+            tally(report, "13-refund-reconcile", "acted");
+          } else {
+            tally(report, "13-refund-reconcile", "skipped"); // degraded poll / still in flight / unrecognized
+          }
+        } else {
+          // rejected/unknown with the budget spent (unalerted): safety-net
+          // alert once — the alerted_at guard makes repeat passes no-ops.
+          await raiseRefundFailureAlert(order.id, tid, entry.status as "rejected" | "unknown", attempts);
+          tally(report, "13-refund-reconcile", "acted");
+        }
+      } catch (err) {
+        console.error(`[sweep:13] order ${order.id} tid ${tid}:`, err);
+        tally(report, "13-refund-reconcile", "errored");
+      }
+    }
+  }
+}
+
 /** One pass of every rule. A rule failure never blocks the others. */
 export async function runSweeps(cfg: OrderFlowConfig = orderFlowConfig(), now: Date = new Date()): Promise<SweepReport> {
   const report: SweepReport = {};
   const rules: Array<[string, (r: SweepReport, c: OrderFlowConfig, n: Date) => Promise<void>]> = [
     ["1", rule1], ["2", rule2], ["2b", rule2b], ["3", rule3], ["4", rule4],
     ["5", rule5], ["6", rule6], ["7", rule7], ["8", rule8], ["9", rule9], ["10", rule10],
-    ["11", rule11], ["12", rule12],
+    ["11", rule11], ["12", rule12], ["13", rule13],
   ];
   for (const [name, fn] of rules) {
     try {

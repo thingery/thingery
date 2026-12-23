@@ -19,6 +19,7 @@ import { getShippingProvider } from "./shipping/registry.js";
 import { resolveLabelProvider } from "./fulfillment.js";
 import { shippoTrackHasScanEvidence } from "./shippo.js";
 import { planAccountNotification } from "./notify/items.js";
+import { planOperatorAlert } from "./notify/operator.js";
 import type { LabelRefund } from "./shipping/provider.js";
 
 /** D3b/R3: a claimable refund slot is retried at most MAX_REFUND_ATTEMPTS
@@ -353,4 +354,244 @@ export async function voidLabel(
     order: next,
     refund: { refund_id: refund?.refundId ?? null, status: refund?.status ?? "claiming" },
   };
+}
+
+// --- D4 (THI-4123 PR4): cancel/refund hook + rule-13 reconciliation -------
+// The registry primitives above are the single namespace (R3/R7); these are
+// the remaining entry points: the label_issued-exit hook (#11/#11b/#9c/#9d +
+// the #6c follow-up, THI-4099) and the sweep's bounded recovery. Fail-visible
+// (R7): the caller's committed transition is never blocked or rolled back —
+// order_event + the rule-13 operator channel make unrecovered postage loud.
+
+const pgTimestamp = `to_char(now() AT TIME ZONE 'utc','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
+async function readRefundEntry(orderId: string, transactionId: string): Promise<LabelRefundEntry | null> {
+  const { rows } = await pool.query<{ entry: LabelRefundEntry | null }>(
+    "SELECT label_history->'refunds'->$2::text AS entry FROM orders WHERE id = $1",
+    [orderId, transactionId],
+  );
+  return rows[0]?.entry ?? null;
+}
+
+/** Rule-13 channel: console floor + deduped operator alert
+ *  (`label_refund_failed`, templates.ts registered). Best-effort — never
+ *  throws into a cancel/confirm/sweep path over an alert. */
+export async function labelRefundAlert(ref: string, subject: string, lines: string[]): Promise<void> {
+  console.error(`[label-refund] ${subject} — ${lines.join(" | ")}`);
+  await planOperatorAlert({
+    kind: "label_refund_failed",
+    ref,
+    subject,
+    payload: { title: subject, lines },
+  }).catch(() => undefined);
+}
+
+/** D4/R7 fail-visible refusal record: order_event `label_refund_refused`
+ *  (dedupe per order+label → at-most-once) + one rule-13 alert per
+ *  (order, label). The cancel/confirm path always proceeds. */
+export async function recordRefundRefusal(
+  orderId: string,
+  transactionId: string | null,
+  reason: string,
+  source: string,
+): Promise<void> {
+  try {
+    await pool.query(
+      `INSERT INTO order_events (order_id, event_type, actor_type, reason, payload, dedupe_key)
+       VALUES ($1, 'label_refund_refused', 'system', $2, $3::jsonb, $4)
+       ON CONFLICT (dedupe_key) DO NOTHING`,
+      [orderId, `label refund refused: ${reason}`,
+        JSON.stringify({ transaction_id: transactionId, source, reason }),
+        `label_refund_refused:${orderId}:${transactionId ?? "none"}`],
+    );
+  } catch {
+    // Event insert raced a lock/truncate — the alert below still fires.
+  }
+  await labelRefundAlert(
+    `labelrefundrefused:${orderId}:${transactionId ?? "none"}`,
+    `Label refund refused on order ${orderId} — postage may be unrecovered`,
+    [`Order: ${orderId}`, `Transaction: ${transactionId ?? "unknown"}`, `Reason: ${reason}`, `Source: ${source}`,
+      "Action: the order transition proceeded untouched; a live registry entry stays rule-13-reconcilable, a terminal one needs a manual carrier refund"],
+  );
+}
+
+/** Terminal-failure alert (D3b point 4 / rule 13): REJECTED with the budget
+ *  spent, or a claim stranded `unknown` — one `label_refund_rejected` event
+ *  + one rule-13 alert per (order, label). The guarded `alerted_at` write
+ *  (first writer wins) keeps the sweep's candidate set clean. */
+export async function raiseRefundFailureAlert(
+  orderId: string,
+  transactionId: string,
+  finalStatus: "rejected" | "unknown",
+  attempts: number,
+): Promise<void> {
+  const marked = await pool.query(
+    `UPDATE orders SET label_history = jsonb_set(COALESCE(label_history,'{}'::jsonb), ARRAY['refunds',$2::text],
+       COALESCE(label_history->'refunds'->$2,'{}'::jsonb) || jsonb_build_object('alerted_at', ${pgTimestamp}), true)
+     WHERE id = $1
+       AND label_history->'refunds'->$2->>'status' IN ('rejected','unknown')
+       AND (label_history->'refunds'->$2->>'alerted_at') IS NULL`,
+    [orderId, transactionId],
+  );
+  if (marked.rowCount === 0) return; // already alerted (or entry moved) — at-most-once
+  await pool.query(
+    `INSERT INTO order_events (order_id, event_type, actor_type, reason, payload, dedupe_key)
+     VALUES ($1, 'label_refund_rejected', 'system', $2, $3::jsonb, $4)
+     ON CONFLICT (dedupe_key) DO NOTHING`,
+    [orderId, `carrier refund not recovered (status ${finalStatus}, ${attempts} POST attempt(s))`,
+      JSON.stringify({ transaction_id: transactionId, final_status: finalStatus, attempts, source: "rule13" }),
+      `label_refund_rejected:${orderId}:${transactionId}`],
+  );
+  await labelRefundAlert(
+    `labelrefund:${orderId}:${transactionId}`,
+    `Carrier refund not recovered on order ${orderId}`,
+    [`Order: ${orderId}`, `Transaction: ${transactionId}`, `Final status: ${finalStatus} after ${attempts} POST attempt(s)`,
+      "Action: reconcile with the carrier manually — the claim predicate refuses further POSTs (MAX_REFUND_ATTEMPTS spent)"],
+  );
+}
+
+/** Rule 13: strand a recovery-exhausted claim as `unknown` — the refund may
+ *  or may not exist at the carrier: never auto-advance, never recreate. */
+export async function strandRefundUnknown(orderId: string, transactionId: string, attempts: number): Promise<void> {
+  await pool.query(
+    `UPDATE orders SET label_history = jsonb_set(COALESCE(label_history,'{}'::jsonb), ARRAY['refunds',$2::text],
+       COALESCE(label_history->'refunds'->$2,'{}'::jsonb) || jsonb_build_object('status','unknown','updated_at', ${pgTimestamp}), true)
+     WHERE id = $1 AND label_history->'refunds'->$2->>'status' = 'claiming'
+       AND (label_history->'refunds'->$2->>'attempts')::int >= $3`,
+    [orderId, transactionId, MAX_REFUND_ATTEMPTS],
+  );
+  await raiseRefundFailureAlert(orderId, transactionId, "unknown", attempts);
+}
+
+/** POST one claimed entry and settle its outcome — shared by claimAndRefund
+ *  (D4 hook) and retryRefundEntry (rule 13). No DB lock held across the call
+ *  (house rule); wire error → stays `claiming` (crash-recoverable, rule 13);
+ *  config drift keeps the claim open until a Shippo key exists again. A
+ *  REJECTED settle with the budget spent raises the terminal alert. */
+async function postAndSettle(
+  orderId: string,
+  transactionId: string,
+  attempts: number,
+): Promise<{ status: string; refund_id: string | null }> {
+  const provider = getShippingProvider(orderFlowConfig());
+  let refund: LabelRefund | null = null;
+  if (provider.id === "shippo" && provider.isConfigured()) {
+    try {
+      refund = await provider.refundLabel(transactionId);
+    } catch {
+      refund = null; // wire error — entry stays claiming, rule 13 recovers
+    }
+  }
+  await settleRefundEntry(orderId, transactionId, refund);
+  const status = refund?.status ?? "claiming";
+  if (status === "rejected" && attempts >= MAX_REFUND_ATTEMPTS) {
+    await raiseRefundFailureAlert(orderId, transactionId, "rejected", attempts);
+  }
+  return { status, refund_id: refund?.refundId ?? null };
+}
+
+/** D3b shared entry point — claim (CAS) → POST → settle for the CURRENT
+ *  label's tid; the D4 hook and #6c call this, D3 void keeps its reviewed
+ *  claim→transition→POST interleaving. Returns null when the claim is not
+ *  granted — a fail-visible refusal (R7), never a blocker of the caller. */
+export async function claimAndRefund(
+  order: OrderRow,
+  source: string,
+): Promise<{ transaction_id: string; refund_id: string | null; status: string } | null> {
+  const tid = (order.label_purchase as { transaction_id?: string } | null)?.transaction_id;
+  if (!tid) return null;
+  const claim = await claimRefundSlot(order.id, tid, source);
+  if (!claim) return null;
+  return { transaction_id: tid, ...(await postAndSettle(order.id, tid, claim.entry.attempts)) };
+}
+
+/** Rule 13 recovery: one bounded re-POST keyed by the entry's OWN tid —
+ *  works for SUPERSEDED labels too (R7: an orphaned prior-label record
+ *  stays recoverable). `claiming` = crash recovery: bump attempts under a
+ *  status guard, then POST; budget spent → strand `unknown` + alert.
+ *  `rejected` under cap = fresh CAS claim, then POST. Returns the new
+ *  status, or null when the entry moved / the guard refused (next pass). */
+export async function retryRefundEntry(
+  orderId: string,
+  transactionId: string,
+  source: string,
+): Promise<{ status: string; refund_id: string | null } | null> {
+  const entry = await readRefundEntry(orderId, transactionId);
+  if (!entry) return null;
+  if (entry.status === "claiming") {
+    if (entry.attempts >= MAX_REFUND_ATTEMPTS) {
+      await strandRefundUnknown(orderId, transactionId, entry.attempts);
+      return { status: "unknown", refund_id: entry.refund_id ?? null };
+    }
+    const bump = await pool.query(
+      `UPDATE orders SET label_history = jsonb_set(COALESCE(label_history,'{}'::jsonb), ARRAY['refunds',$2::text],
+         COALESCE(label_history->'refunds'->$2,'{}'::jsonb) || jsonb_build_object(
+           'attempts', (label_history->'refunds'->$2->>'attempts')::int + 1,
+           'updated_at', ${pgTimestamp}), true)
+       WHERE id = $1 AND label_history->'refunds'->$2->>'status' = 'claiming'`,
+      [orderId, transactionId],
+    );
+    if (bump.rowCount === 0) return null; // raced a concurrent settle — next pass
+  } else if (entry.status === "rejected") {
+    if (entry.attempts >= MAX_REFUND_ATTEMPTS) return null; // terminal — never a 4th POST
+    const claim = await claimRefundSlot(orderId, transactionId, source); // CAS: rejected+under-cap → granted
+    if (!claim) return null;
+  } else {
+    return null; // queued/pending advance by polling (sweep rule 13), not re-POSTing
+  }
+  return await postAndSettle(orderId, transactionId, entry.attempts + 1);
+}
+
+/** D4 — cancel/refund hook: fire claimAndRefund best-effort on every
+ *  label_issued exit to a refunding/cancelled state (#11/#11b, #9c/#9d) and
+ *  on the #6c buyer early-confirm (§10 follow-up, THI-4099 — closes the
+ *  unused-label leak). Guards mirror void 2+3: R8 null gate (manual-tracking
+ *  exit stays silent, zero provider calls), provider classification (legacy
+ *  rows lazy-resolve exactly like void), and the best-effort scan poll (the
+ *  state machine is the carrier oracle; a poll error proceeds). Refusal is
+ *  fail-visible (R7): the caller's transition is never blocked or rolled
+ *  back — `label_refund_refused` + the rule-13 channel instead. `source`
+ *  labels the caller inside the registry record (R3 — source field, not a
+ *  second namespace). */
+export async function fireLabelRefundHook(order: OrderRow, source: string): Promise<void> {
+  let tid: string | null = (order.label_purchase as { transaction_id?: string } | null)?.transaction_id ?? null;
+  try {
+    const snapshot = order.label_purchase as { provider?: string } | null;
+    if (!snapshot) return; // R8 null gate — silent and correct: nothing to recover
+    if (snapshot.provider !== "shippo" && (await resolveLabelProvider(order)) !== "shippo") {
+      await recordRefundRefusal(order.id, tid, "provider_unsupported", source);
+      return;
+    }
+    // Re-read once: lazy resolution (above) may have just cached the tid; the
+    // claim must key on the committed snapshot, not the caller's stale copy.
+    const current = (await pool.query<OrderRow>("SELECT * FROM orders WHERE id = $1", [order.id])).rows[0] ?? order;
+    tid = (current.label_purchase as { transaction_id?: string } | null)?.transaction_id ?? null;
+    if (!tid) {
+      await recordRefundRefusal(order.id, null, "provider_unsupported", source);
+      return;
+    }
+    if (current.carrier && current.tracking_code) {
+      let scanned: boolean | null = null;
+      try {
+        scanned = await shippoTrackHasScanEvidence(current.carrier, current.tracking_code);
+      } catch {
+        scanned = null; // degraded poll — proceed; the webhook remains the oracle
+      }
+      if (scanned) {
+        await recordRefundRefusal(order.id, tid, "label_scanned", source);
+        return;
+      }
+    }
+    const outcome = await claimAndRefund(current, source);
+    if (!outcome) {
+      // Claim not granted — e.g. a void in flight on the same label (its live
+      // entry stays rule-13-reconcilable) or the retry budget is spent.
+      await recordRefundRefusal(order.id, tid, "refund_already_requested", source);
+    }
+  } catch (err) {
+    // The hook never throws into the caller's flow (cancel proceeds);
+    // unexpected faults surface on the rule-13 channel instead.
+    console.error(`[label-void] D4 hook failed for order ${order.id} (non-fatal):`, err);
+    await recordRefundRefusal(order.id, tid, "hook_error", source).catch(() => undefined);
+  }
 }

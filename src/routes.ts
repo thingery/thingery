@@ -149,6 +149,8 @@ import { resolveCategory, categoryFilterNames } from "./categories.js";
 import { runShopManually } from "./sync/scheduler.js";
 import { stepAvailability, type AvailState } from "./sync/state-machine.js";
 import { applyTransition, IllegalTransitionError, settleNothingDueRefund, type OrderRow } from "./orders.js";
+import { voidLabel } from "./label-void.js"; // D5 admin void (label-void spec, THI-4124)
+import { OrderFlowError } from "./order-flow.js";
 import { logSecurityEvent } from "./security-events.js";
 import {
   emailVerifiedPage,
@@ -3396,6 +3398,73 @@ api.post("/admin/orders/:id/resolve-dispute", asyncHandler(async (req: Request, 
   }
   res.set("Cache-Control", "no-store");
   res.json({ order_id: result.order.id, status: result.order.status, refund_id: result.order.refund_id, transfer_id: result.order.transfer_id });
+}));
+
+// D5 admin void-label (label-void spec rev 10 §3 D5/§10 PR5, THI-4124 —
+// protected path: gated by the spec + Security APPROVE THI-4107 on rev
+// 73f2b5f7 + CEO sign-off THI-4088; THI-36 satisfied). The exact §3.6
+// resolve-dispute gate chain, verbatim: boot-gate 404 → per-IP attempt
+// limiter → timing-safe key → zod → no-store. The handler holds NO guard
+// logic of its own: scan/provider/registry/state guards all live in the
+// shared voidLabel() service (Complete Mediation) — `asAdmin` skips only
+// actor-ownership. The audit trail is the transition order_event (actor
+// 'admin', R6 discipline), not the response body: on success it carries the
+// refund id/status ONLY; on refusal it mirrors the service error codes.
+const voidLabelSchema = z.object({}).strict(); // no request fields; junk → 400
+
+api.post("/admin/orders/:id/void-label", asyncHandler(async (req: Request, res: Response) => {
+  // F1/F7: boot validation disables the route entirely when the key is unset
+  // or short — a disabled admin surface is indistinguishable from absent.
+  if (!orderFlowConfig().adminRouteEnabled) {
+    res.status(404).json({ error: "Not found." });
+    return;
+  }
+  if (!adminAttemptLimiter.allow(`ip:${clientIp(req)}`)) {
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const header = req.get("Authorization");
+  const presented = header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : undefined;
+  // A2 (THI-70): read through envValue — trimmed, empty=unset — exactly what
+  // the adminRouteEnabled gate validated at boot (see resolve-dispute above).
+  if (!adminKeyMatches(presented, envValue("ADMIN_API_KEY"))) {
+    res.status(401).json({ error: "Not authorized." });
+    return;
+  }
+  const parsed = voidLabelSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: "No request fields expected." });
+    return;
+  }
+  // Malformed ids must 404 (no uuid parse error, no oracle) — same discipline
+  // as resolveDisputeCore: the service's uuid-typed SELECT would 500.
+  const orderId = String(req.params.id);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+    res.status(404).json({ error: "Order not found." });
+    return;
+  }
+  try {
+    // accountId "admin": no caller identity exists behind the shared key, so
+    // the archive's voided_by and the event actor_id both read "admin", and
+    // all admin voids share one D3d daily bucket (LABEL_VOID_DAILY_LIMIT) on
+    // top of the per-IP adminAttemptLimiter above.
+    const { refund } = await voidLabel(orderId, "admin", { asAdmin: true });
+    res.set("Cache-Control", "no-store");
+    res.json({ refund_id: refund.refund_id, status: refund.status });
+  } catch (err) {
+    if (!(err instanceof OrderFlowError)) throw err;
+    if (err.code === "not_found") {
+      res.status(404).json({ error: err.code, message: err.message });
+    } else if (err.code === "void_rate_limited") {
+      // D3d daily service limit tripped through the admin surface (shared
+      // "admin" bucket) — distinct from the 429 the gate limiter returns.
+      res.status(429).json({ error: err.code, message: err.message });
+    } else {
+      // invalid_transition | label_scanned | refund_already_requested |
+      // provider_unsupported — state/property refusals, codes mirrored.
+      res.status(409).json({ error: err.code, message: err.message });
+    }
+  }
 }));
 
 // --- click-out tracking (THI-3117, protected path — spec v2.1 §3.3/§3.6) -----

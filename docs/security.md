@@ -449,7 +449,11 @@ phishing concerns — threat-model them before building, not after.
   (2026-11-16) — a concurrent Security run bot-approved a Security-authored PR
   reasoning at run level; agent-level self-approval by accident, merged through the
   gate (`be0a63b`) before the requested founder review landed; tolerated in effect
-  only, disposition unchanged (THI-878).
+  only, disposition unchanged (THI-878). ADR-0007 option (d) is adopted (THI-5246):
+  the second dedicated reviewer `reviewer2` — never-authors, per-agent credential on
+  the same machine user, Decision 7 + exit-14 unchanged — reviews Security-authored
+  and indeterminate PRs on the normal machine path; the human-approval path is
+  residual.
   **Merge-order discipline** (2026-12-04, THI-2649, ADR 0007): gated-PR-first — while a PR is
   under an active bot-approval merge gate (a decisional verdict pinned to a head), other
   `main`-side merges hold until it lands (an explicitly authorized freeze window, e.g. the

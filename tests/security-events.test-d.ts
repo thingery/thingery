@@ -74,6 +74,11 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/me/external-identities"
       | "/api/me/external-identities/:id"
       | "/api/ebay-compliance"
+      // THI-4939 PR 3a (price-offer web routes spec): read/write limiter
+      // slugs — one per route shape.
+      | "/api/offers"
+      | "/api/offers/:id/respond"
+      | "/api/me/offer-settings"
   >();
     const routes: SecurityEventRoute[] = [
       "/api/signup",
@@ -105,6 +110,9 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/me/external-identities",
       "/api/me/external-identities/:id",
       "/api/ebay-compliance",
+      "/api/offers",
+      "/api/offers/:id/respond",
+      "/api/me/offer-settings",
   ];
     expectTypeOf(routes).toEqualTypeOf<SecurityEventRoute[]>();
   });

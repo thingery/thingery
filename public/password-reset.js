@@ -85,6 +85,10 @@ if (resetForm) {
         body: JSON.stringify({ token, password }),
       });
       if (res.ok) {
+        // THI-5281 N3: the token is single-use and now consumed — scrub it
+        // from the address bar (and history entry) so it can't linger in
+        // copy/paste, screen-shares, or the back cache.
+        history.replaceState(null, "", location.pathname);
         resetForm.hidden = true;
         $("reset-ok").hidden = false;
       } else if (res.status === 400) {

@@ -85,7 +85,22 @@ export type SecurityEventRoute =
   // one slug per route (request limiter on /api/forgot-password, consumption
   // limiter on /api/reset-password).
   | "/api/forgot-password"
-  | "/api/reset-password";
+  | "/api/reset-password"
+  // THI-5295 email-code sign-in (start limiter on start, verify limiter on
+  // verify) + the payout takeover unblock route.
+  | "/api/auth/email/start"
+  | "/api/auth/email/verify"
+  | "/api/payouts/reconfirm"
+  // THI-5295 passkey sign-in + management (options/verify limiters per
+  // surface, one slug per management route). Bare 404 when the flag is off,
+  // so these only ever 429 with AUTH_PASSKEYS_ENABLED on.
+  | "/api/auth/passkey/options"
+  | "/api/auth/passkey/verify"
+  | "/api/me/passkeys"
+  | "/api/me/passkeys/options"
+  | "/api/me/passkeys/verify"
+  | "/api/me/passkeys/:id"
+  | "/api/me/password";
 /** Fixed rejection reasons for image_upload events (THI-133; extended with
  *  the THI-110 upload-abuse reasons that landed via PR #69 — each is a
  *  reviewed one-line addition, which is the point of this union).
@@ -218,6 +233,37 @@ export type SecurityEvent =
    *  Sessions were revoked and the RA1 credential-auth clock cleared in the
    *  same transaction; no token material ever reaches the event log. */
   | { type: "password_reset"; outcome: "success" }
+  /** THI-5295 (spec docs/specs/passwordless-and-passkeys.md): an email-code
+   *  sign-in request was processed — outcome distinguishes a sent code from
+   *  a per-email-capped silent skip so mail-bombing attempts are visible in
+   *  ops; the address and the code never enter the event (ids/outcomes
+   *  only, no-payload rule §6). */
+  | { type: "login_code_requested"; outcome: "sent" | "rate_limited" }
+  /** THI-5295: an email code was verified successfully — `kind` separates
+   *  an existing-account sign-in from a completed signup (the takeover
+   *  closure only happens on the signin path against an unverified
+   *  account). No code or challenge material in the event. */
+  | { type: "email_code_login"; outcome: "success"; kind: "signin" | "signup" }
+  /** THI-5295 PR 3: a passkey assertion was VERIFIED (discoverable login,
+   *  no email involved). Credential/signature material never in the event. */
+  | { type: "passkey_login"; outcome: "success" }
+  /** THI-5295 PR 3: a passkey flow was refused — wrong origin/RP ID, bad
+   *  or reused challenge, missing user verification, unknown/foreign
+   *  credential, or a signature counter that went BACKWARDS (that one is
+   *  its own reason: cloned-authenticator signal). `surface` says which
+   *  flow. No payload — ids/outcomes only (no-payload rule §6). */
+  | { type: "passkey_rejected"; surface: "login" | "register"; reason: "invalid" | "counter_regression" }
+  /** THI-5295 PR 3: a passkey was registered on, or removed from, an
+   *  account (the same transaction that made the change planned the
+   *  security notice; this is the audit line). ctx.sellerId = owner. */
+  | { type: "passkey_change"; action: "added" | "removed"; passkeyId: string }
+  /** THI-5295 PR 3: the account's password was cleared (passwordless
+   *  end-state; fresh credential auth + ≥1 passkey enforced on the route).
+   *  ctx.sellerId = owner. */
+  | { type: "password_removed"; outcome: "success" }
+  /** THI-5295: the payout takeover block was cleared by the owner's
+   *  reconfirm (fresh credential auth + explicit call). Seller id via ctx. */
+  | { type: "payout_reconfirm"; outcome: "success" }
   /** Saved-address write (spec docs/specs/saved-addresses.md, review note
    *  N3): one line per account_addresses write — action + outcome, account
    *  id via the context, the address uuid when one is in play. Ids only:

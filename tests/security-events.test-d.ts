@@ -78,6 +78,21 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       // limiter slugs (per-IP caps on both endpoints).
       | "/api/forgot-password"
       | "/api/reset-password"
+      // THI-5295 email-code sign-in: start + verify limiter slugs, plus the
+      // payout takeover reconfirm (block-clear is a security-relevant write).
+      | "/api/auth/email/start"
+      | "/api/auth/email/verify"
+      | "/api/payouts/reconfirm"
+      // THI-5295 passkey sign-in + management: two anonymous limiter slugs
+      // (options/verify), the list route, three authenticated management
+      // slugs, and the password-removal write.
+      | "/api/auth/passkey/options"
+      | "/api/auth/passkey/verify"
+      | "/api/me/passkeys"
+      | "/api/me/passkeys/options"
+      | "/api/me/passkeys/verify"
+      | "/api/me/passkeys/:id"
+      | "/api/me/password"
   >();
     const routes: SecurityEventRoute[] = [
       "/api/signup",
@@ -111,7 +126,17 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/ebay-compliance",
       "/api/forgot-password",
       "/api/reset-password",
-  ];
+      "/api/auth/email/start",
+      "/api/auth/email/verify",
+      "/api/payouts/reconfirm",
+      "/api/auth/passkey/options",
+      "/api/auth/passkey/verify",
+      "/api/me/passkeys",
+      "/api/me/passkeys/options",
+      "/api/me/passkeys/verify",
+      "/api/me/passkeys/:id",
+      "/api/me/password",
+    ];
     expectTypeOf(routes).toEqualTypeOf<SecurityEventRoute[]>();
   });
 

@@ -7,6 +7,15 @@
 //   description / images: no source URL and no long third-party text enters
 //   model context. Description matching happens server-side in SQL (the
 //   ILIKE pattern needs no returned column).
+// - THI-4876 (parent ask THI-4875): each row additionally carries
+//   `go_url` — the Thingery /go/{id} click-out. The redirect re-validates
+//   the stored source_url AT CLICK TIME against the registry allow-list
+//   (src/go-redirect.ts, THI-3146 discipline); emitting this URL moves no
+//   validation to response time and carries no source data. And `found_via` —
+//   a fixed provenance literal (EXTERNAL_FOUND_VIA) so an agent can say the
+//   item was found via Thingery without exposing internals.
+// - THI-4876 cap: raised 3 → 8 (proposed; the FINAL bound is set by Security
+//   in THI-4877 — adjust the one named constant below, nothing else).
 // - F2 filter honesty: the caller skips this read entirely when the chat
 //   search carries a condition or price filter — external rows have no
 //   condition grade and no FX-normalized price, so a filtered search is
@@ -22,8 +31,22 @@
 import { pool } from "../db.js";
 import { categoryFilterNames, resolveCategory } from "../categories.js";
 
-export const CHAT_EXTERNAL_LIMIT = 3;
+export const CHAT_EXTERNAL_LIMIT = 8;
 export const CHAT_EXTERNAL_TITLE_MAX = 120;
+
+/** THI-4876 provenance line: a FIXED literal so an agent can say the item was
+ *  found via Thingery. Never derived from source_id/source_url/crawl fields —
+ *  the only link a row carries is our own /go/{id} click-out. */
+export const EXTERNAL_FOUND_VIA = "Thingery";
+
+/** THI-4876 click-out URL: the Thingery /go/{id} redirect (see header —
+ *  click-time re-validation lives in src/go-redirect.ts, untouched). Base URL
+ *  follows the same PUBLIC_BASE_URL convention as the other deep-link
+ *  surfaces (tools.ts publicBaseUrl / chat.ts), trailing slash stripped. */
+export function externalGoUrl(id: string): string {
+  const base = (process.env.PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+  return `${base}/go/${id}`;
+}
 
 /** Web-visible set, identical to the internal endpoint's projection rule. */
 const CHAT_EXTERNAL_VISIBLE = "status IN ('active', 'stale')";
@@ -39,6 +62,10 @@ export interface ChatExternalListing {
   currency: string;
   /** ISO timestamp of our last crawl observation — the "seen" date. */
   observed_at: string;
+  /** THI-4876: Thingery /go/{id} click-out — re-validates at click time. */
+  go_url: string;
+  /** THI-4876 provenance: fixed literal "Thingery" (EXTERNAL_FOUND_VIA). */
+  found_via: string;
   location?: string;
   condition?: string;
 }
@@ -96,6 +123,8 @@ export async function searchExternalForChat(input: {
     price_cents: Number(row.price_cents),
     currency: row.currency,
     observed_at: row.observed_at instanceof Date ? row.observed_at.toISOString() : String(row.observed_at),
+    go_url: externalGoUrl(row.id),
+    found_via: EXTERNAL_FOUND_VIA,
     ...(row.location ? { location: row.location } : {}),
     ...(row.condition ? { condition: row.condition } : {}),
   }));

@@ -122,31 +122,53 @@ export async function claimRefundSlot(
   return { entry, history };
 }
 
+/** Settle-guard status classes (THI-5261 F3 residue): every registry writer
+ *  is status-guarded, and the settle is no exception. POST settles own a
+ *  fresh `claiming` entry (default); the rule-13 poll arm advances a
+ *  `queued`/`pending` entry on a terminal carrier verdict — hence
+ *  settle-only-from-NON-terminal. A terminal entry (`accepted`, `rejected`,
+ *  `unknown`) is never settled-over: under a genuine concurrent retry
+ *  (multi-instance scale-out), the strand loser's `unknown` + terminal alert
+ *  must stay durable instead of being resurrected by a late winner's
+ *  settle. A missing entry also refuses (NULL = ANY → no match): the claim
+ *  always creates it before any POST, so absence means a lost race. */
+export const NON_TERMINAL_REFUND_STATUSES = ["claiming", "queued", "pending"] as const;
+
 /** R3 settle: merge the POST outcome into the claimed entry (atomic concat,
  *  preserves source/claimed_at/attempts; refund_id only written when the
  *  provider returned one). Wire error / degraded null → status stays
- *  `claiming` with updated_at refreshed — crash-recoverable by rule 13. */
+ *  `claiming` with updated_at refreshed — crash-recoverable by rule 13.
+ *  CAS (THI-5261 F3 residue): the UPDATE applies ONLY when the entry's
+ *  current status is in `allowFrom` (default: `claiming`); returns whether
+ *  it applied — false = the entry moved or is terminal, the patch is
+ *  discarded (reconcile-never-recreate), and the caller must not raise
+ *  follow-on alerts from a lost race. */
 export async function settleRefundEntry(
   orderId: string,
   transactionId: string,
   refund: LabelRefund | null,
-): Promise<void> {
+  allowFrom: readonly string[] = ["claiming"],
+): Promise<boolean> {
   const patch: Record<string, unknown> = {
     status: refund?.status ?? "claiming",
     updated_at: new Date().toISOString(),
   };
   if (refund) patch.refund_id = refund.refundId;
   // Two-step nest for the same PG16 jsonb_set parent-creation quirk as the
-  // claim above: materialize the refunds map, then merge the patch in.
-  await pool.query(
+  // claim above: materialize the refunds map, then merge the patch in. The
+  // WHERE clause IS the settle predicate — a concurrent strand/terminal
+  // move between this writer's claim/POST and its settle wins.
+  const { rowCount } = await pool.query(
     `UPDATE orders SET label_history = jsonb_set(
          jsonb_set(COALESCE(label_history, '{}'::jsonb), '{refunds}',
                    COALESCE(label_history->'refunds', '{}'::jsonb), true),
          ARRAY['refunds', $2::text],
          COALESCE(label_history->'refunds'->$2, '{}'::jsonb) || $3::jsonb, true)
-       WHERE id = $1`,
-    [orderId, transactionId, JSON.stringify(patch)],
+       WHERE id = $1
+         AND label_history->'refunds'->$2->>'status' = ANY($4::text[])`,
+    [orderId, transactionId, JSON.stringify(patch), allowFrom],
   );
+  return (rowCount ?? 0) > 0;
 }
 
 /** §5 derived refund status for get_order — seller-only, keyed on the CURRENT
@@ -500,9 +522,14 @@ async function postAndSettle(
       refund = null; // wire error — entry stays claiming, rule 13 recovers
     }
   }
-  await settleRefundEntry(orderId, transactionId, refund);
+  // The settle is status-CAS'd (THI-5261 F3 residue): refused = a concurrent
+  // writer stranded/advanced the entry while this POST was in flight — the
+  // strand (and its terminal alert) is durable, so this loser must NOT
+  // raise the rejected alert from its lost race; rule 13's safety net
+  // (alerted_at guard + candidate set) still owns unalerted terminals.
+  const applied = await settleRefundEntry(orderId, transactionId, refund);
   const status = refund?.status ?? "claiming";
-  if (status === "rejected" && attempts >= MAX_REFUND_ATTEMPTS) {
+  if (applied && status === "rejected" && attempts >= MAX_REFUND_ATTEMPTS) {
     await raiseRefundFailureAlert(orderId, transactionId, "rejected", attempts);
   }
   return { status, refund_id: refund?.refundId ?? null };

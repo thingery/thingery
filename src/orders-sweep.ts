@@ -41,6 +41,7 @@ import {
   strandUnpollableRefund,
   raiseRefundFailureAlert,
   settleRefundEntry,
+  NON_TERMINAL_REFUND_STATUSES,
   MAX_REFUND_ATTEMPTS,
 } from "./label-void.js";
 
@@ -1082,11 +1083,21 @@ async function rule13(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
           }
           const poll = await getShippoRefund(entry.refund_id);
           if (poll && (poll.status === "accepted" || poll.status === "rejected")) {
-            await settleRefundEntry(order.id, tid, poll); // advance on terminal verdict only
-            if (poll.status === "rejected" && attempts >= MAX_REFUND_ATTEMPTS) {
-              await raiseRefundFailureAlert(order.id, tid, "rejected", attempts);
+            // Settle only from non-terminal (THI-5261 F3 residue): a
+            // concurrent writer may have stranded/advanced the entry while
+            // this poll was in flight — a refused settle discards the stale
+            // verdict (reconcile-never-recreate) and must not tally "acted"
+            // nor fire the rejected alert from a lost race; the safety-net
+            // arm below owns any unalerted terminal on a later pass.
+            const applied = await settleRefundEntry(order.id, tid, poll, NON_TERMINAL_REFUND_STATUSES);
+            if (!applied) {
+              tally(report, "13-refund-reconcile", "skipped");
+            } else {
+              if (poll.status === "rejected" && attempts >= MAX_REFUND_ATTEMPTS) {
+                await raiseRefundFailureAlert(order.id, tid, "rejected", attempts);
+              }
+              tally(report, "13-refund-reconcile", "acted");
             }
-            tally(report, "13-refund-reconcile", "acted");
           } else {
             tally(report, "13-refund-reconcile", "skipped"); // degraded poll / still in flight / unrecognized
           }

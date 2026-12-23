@@ -114,6 +114,9 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   "cancel_order",
   "record_tracking",
   "buy_shipping_label",
+  // Label-void spec (docs/specs/label-void-refund.md D3/D5, THI-4122): seller
+  // or buyer voids a platform-bought label pre-scan; refund rides the void.
+  "void_label",
   "confirm_payment",
   "confirm_receipt",
   "open_dispute",

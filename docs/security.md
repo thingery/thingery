@@ -467,7 +467,12 @@ phishing concerns — threat-model them before building, not after.
   after approval) while the approval's verification record still names the older,
   actually-verified SHA, and `require_last_push_approval` checks submission time, not
   verification time — observed live on PR #316, where an approval verifying 0941cc2
-  silently covered c6c5b47. **Verdict-backed approvals** (2026-11-26, THI-1641, ADR 0007
+  silently covered c6c5b47. **Base-sync-before-review** (2026-12-23, THI-5275 D2, ADR
+  0007): for gated PRs, sync the branch to latest `main` (update-merge) *before
+  couriering the Security review request* — not merely before the merge — so the verdict
+  is bought at a head least likely to move during the 30–90 min review-latency window
+  (fewer voided approvals on the review side; complementary to auto-merge, THI-5275 D1 /
+  THI-5282, which mechanizes the merge side). **Verdict-backed approvals** (2026-11-26, THI-1641, ADR 0007
   Decision 7): the reviewer posts the verdict on the review issue first, and the bot
   approval cites it (`Verdict: THI-<n> @ <UTC timestamp>`); review runs are single-flight
   per review issue, and an approval whose review issue carries no verdict at or before the

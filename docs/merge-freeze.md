@@ -20,7 +20,10 @@ pinned to its live head) or an authorized freeze window is open: hold your
 merge until the gated PR lands or the window closes (the window file can
 allow-list your PR by number); `rule2`/`BEHIND` means branch protection will
 refuse the merge — do the update-merge (merge `main` into your branch), wait
-for CI, then re-verify at the refreshed head. Each PR also carries a
+for CI, then re-verify at the refreshed head. The update-merge is not only the BEHIND
+remedy at merge time — run it **before requesting the Security review** too
+(base-sync-before-review, ADR 0007, THI-5275 D2), so the verdict is bought at a head
+least likely to move during review latency. Each PR also carries a
 `merge-freeze / Freeze/gate verdict` check (advisory: green-with-warnings;
 red only after enforcement activates), and the hourly `merge-freeze` announce
 posts state transitions to the **"Merge-freeze state"** tracking issue in

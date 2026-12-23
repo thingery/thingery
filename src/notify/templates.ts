@@ -430,6 +430,98 @@ export function renderEmailVerification(params: {
   return { subject, text, html };
 }
 
+/** `account.password_reset.v1` (THI-5278, spec docs/specs/password-reset.md)
+ * — sent by POST /api/forgot-password when the account exists. `resetUrl` is
+ * server-built (the token is the only secret in it and appears NOWHERE else:
+ * not in logs, not in the idempotency key — routes pin the token hash there).
+ * Bilingual EN + IT in one message: the notification plan keeps per-recipient
+ * locale reserved, so every recipient gets both languages rather than a new
+ * locale-plumbing surface (spec §Decision 5). */
+export function renderPasswordReset(params: {
+  resetUrl: string;
+  ttlMinutes: number;
+}): RenderedEmail {
+  const { resetUrl, ttlMinutes } = params;
+  const subject = "Reset your Thingery password / Reimposta la password di Thingery";
+  const text =
+    `Hello!\n\n` +
+    `We received a request to reset the password for your Thingery account. Use the link below to choose a new one:\n\n` +
+    `${resetUrl}\n\n` +
+    `The link expires in ${ttlMinutes} minutes and can be used once. If you didn't request a reset, ignore this email — your password stays unchanged.\n\n` +
+    `— — —\n\n` +
+    `Ciao!\n\n` +
+    `Abbiamo ricevuto una richiesta di reimpostazione della password del tuo account Thingery. Usa il link qui sotto per sceglierne una nuova:\n\n` +
+    `${resetUrl}\n\n` +
+    `Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email: la password resta invariata.\n\n` +
+    `— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Password reset",
+    tone: "normal",
+    heading: "Reset your password.",
+    paragraph:
+      "We received a request to reset the password for your Thingery account. Use the button below to choose a new one.",
+    origin: safeOrigin(resetUrl),
+    button: { label: "Choose a new password", url: resetUrl },
+    rawPanelHtml:
+      fullWidthTable(
+        `<tr><td class="th-ink" style="${bodyText(16, COLORS.ink)}">Ciao! Abbiamo ricevuto una richiesta di reimpostazione della password del tuo account Thingery.</td></tr>` +
+          `<tr><td style="padding:16px 0 0">${buttonBlock({ label: "Scegli una nuova password", url: resetUrl })}</td></tr>` +
+          `<tr><td class="th-muted" style="padding-top:16px;${bodyText(14, COLORS.muted)}">Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email: la password resta invariata.</td></tr>`,
+        `background-color:${COLORS.panel}`,
+        "th-panel",
+      ),
+    linkFallback: {
+      lead: "Button not working? Paste this link into your browser:",
+      url: resetUrl,
+      note: `The link expires in ${ttlMinutes} minutes and works once. If you didn't request a reset, ignore this email — your password stays unchanged. // Il link scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non hai richiesto la reimpostazione, ignora questa email.`,
+    },
+  });
+  return { subject, text, html };
+}
+
+/** `account.login_code.v1` (THI-5295, spec docs/specs/passwordless-and-passkeys.md)
+ * — sent by POST /api/auth/email/start via sendMail DIRECTLY (never the
+ * outbox: outbox rows would hold the code path's payload and wait for the
+ * delivery sweep). The code appears ONLY in the body — never in the subject
+ * (DryRunMailer logs subjects) and never in the idempotency key. Bilingual
+ * EN + IT in one message, same convention as renderPasswordReset (sibling
+ * auth email; per-recipient locale stays reserved). */
+export function renderLoginCodeEmail(params: {
+  code: string;
+  ttlMinutes: number;
+}): RenderedEmail {
+  const { code, ttlMinutes } = params;
+  const subject = "Your Thingery sign-in code / Codice di accesso a Thingery";
+  const text =
+    `Hello!\n\n` +
+    `Use this code to sign in to Thingery:\n\n` +
+    `${code}\n\n` +
+    `The code expires in ${ttlMinutes} minutes and can be used once. If you didn't request it, ignore this email — your account stays unchanged.\n\n` +
+    `— — —\n\n` +
+    `Ciao!\n\n` +
+    `Usa questo codice per accedere a Thingery:\n\n` +
+    `${code}\n\n` +
+    `Il codice scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non l'hai richiesto, ignora questa email: il tuo account resta invariato.\n\n` +
+    `— ${CANONICAL_SENTENCE}\n`;
+  const codePanel = fullWidthTable(
+    `<tr><td class="th-muted" style="padding:16px 16px 0;${bodyText(14, COLORS.muted)}">Ciao! Usa questo codice per accedere a Thingery: scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non l'hai richiesto, ignora questa email: il tuo account resta invariato.</td></tr>` +
+      `<tr><td align="center" class="th-ink" style="padding:20px 16px;font-size:32px;font-weight:700;letter-spacing:8px;${bodyText(32, COLORS.ink)}">${escapeHtml(code)}</td></tr>`,
+    `background-color:${COLORS.panel}`,
+    "th-panel",
+  );
+  const html = layoutHtml({
+    tag: "Sign-in code",
+    tone: "normal",
+    heading: "Your sign-in code.",
+    paragraph:
+      "Use the code below to sign in to Thingery. It expires in " +
+      `${ttlMinutes} minutes and works once. If you didn't request it, ignore this email — your account stays unchanged.`,
+    origin: "",
+    rawPanelHtml: codePanel,
+  });
+  return { subject, text, html };
+}
+
 // ---------------------------------------------------------------------------
 // Phase 1 order emails (THI-760 plan §1/§6, THI-763 PR 2). One pure function
 // per `{role}.{event}.v1` key — the notifications.event_type carries the key
@@ -1264,6 +1356,33 @@ export function renderSecurityAccountEmailChange(p: { baseUrl?: string }): Rende
   return { subject, text, html };
 }
 
+/** `security.login_takeover.v1` (THI-5295) — a first successful email-code
+ *  sign-in closed an UNVERIFIED account's earlier credentials (password,
+ *  tokens, API key, sessions, OAuth, stored LLM credentials) and blocked
+ *  payout-account changes until the owner reconfirms. Delivered to the
+ *  PROVEN address (the code-holder). Spec copy: what was closed, why, and
+ *  that payouts are blocked pending reconfirm. */
+export function renderSecurityLoginTakeover(p: { baseUrl?: string }): RenderedEmail {
+  const subject = "Security action taken on your Thingery account — Thingery";
+  const paragraph =
+    "You signed in to Thingery with an email code, and the account had never been verified. " +
+    "Because that can happen to an account anyone opened in your name, Thingery closed every earlier way into the account: " +
+    "any password, pending verification or reset links, the API key, connected apps, linked assistants and their stored keys. " +
+    "You are signed in now and can set a new password in Settings. " +
+    "If this account had a payout account connected, payout changes are paused until you confirm them once with your password. " +
+    "If you did NOT just sign in with an email code, reply to this email immediately.";
+  const text = paragraph + `\n\n— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Security notice",
+    tone: "problem",
+    heading: "Earlier account access was closed.",
+    paragraph,
+    origin: p.baseUrl ?? "",
+    button: p.baseUrl ? { label: "Open Thingery", url: p.baseUrl } : undefined,
+  });
+  return { subject, text, html };
+}
+
 /** `security.email_change.v1` — the Thingery sign-in email changed (N4).
  *  The same notice goes to the previous address (the alarm) and the new one
  *  (the confirmation); `perspective` says which copy this row renders. */
@@ -1609,6 +1728,11 @@ export function renderOrderEmail(
       });
     case "security.account_email_change":
       return renderSecurityAccountEmailChange({ baseUrl });
+    // THI-5295: first email-code login closed an unverified account's earlier
+    // credentials + blocked payout changes. Account-less row, delivered to
+    // the proven address (planSecurityEmailRows bypasses account gates).
+    case "security.login_takeover":
+      return renderSecurityLoginTakeover({ baseUrl });
     case "security.email_change":
       return renderSecurityEmailChange({
         baseUrl,
@@ -1684,7 +1808,10 @@ export function renderOrderEmail(
     case "operator.payout_requirements":
     case "operator.payout_bank_change":
     case "operator.payout_account_email_change":
-    case "operator.payout_schedule_not_manual": {
+    case "operator.payout_schedule_not_manual":
+    // THI-5295: takeover left a connected payout account with pending funds —
+    // ops review before release (the takeover block itself holds anyway).
+    case "operator.payout_takeover_review": {
       const lines = Array.isArray(payload.lines)
         ? (payload.lines as unknown[]).map(String)
         : [];

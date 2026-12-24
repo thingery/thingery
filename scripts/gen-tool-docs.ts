@@ -103,6 +103,11 @@ export const TOOL_PAGES: ToolPage[] = [
       "quote_shipping",
       "get_order",
       "my_orders",
+      // Price offers (spec docs/specs/price-offers.md): negotiate, then
+      // order at the agreed price via create_order's offer_id.
+      "make_offer",
+      "respond_to_offer",
+      "my_offers",
       "cancel_order",
       "get_payout_setup",
       "get_seller_balance",

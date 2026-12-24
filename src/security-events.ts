@@ -81,6 +81,12 @@ export type SecurityEventRoute =
   | "/api/payouts/account-session"
   | "/api/payouts/whole-balance"
   | "/api/payouts/balance"
+  // THI-4939 routes spec (price-offers web routes): per-account limiter 429s
+  // on the boards-approved UI's surfaces — inbox reads, offer moves
+  // (create/respond, one bucket), and the settings read/write pair.
+  | "/api/offers"
+  | "/api/offers/:id/respond"
+  | "/api/me/offer-settings"
   // THI-5278 (spec docs/specs/password-reset.md): forgot/reset limiter 429s —
   // one slug per route (request limiter on /api/forgot-password, consumption
   // limiter on /api/reset-password).

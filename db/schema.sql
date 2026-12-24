@@ -784,6 +784,18 @@ CREATE TABLE IF NOT EXISTS webhook_events (
 -- webhook when capabilities.transfers = 'active' (known connected accounts only, F5).
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS stripe_account_id TEXT;           -- Express connected account
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS stripe_onboarded_at TIMESTAMPTZ;  -- transfers capability active
+-- THI-5447 (parent THI-5352; Security THI-5356 C2; CEO sign-off 1924e982):
+-- which entity the seller declared at payout-account creation — the seller's
+-- explicit "private individual / business" choice, made in our activation flow
+-- BEFORE the Stripe account exists. Stripe Accounts v2 `entity_type` is
+-- write-only (never echoed back — THI-5355 sandbox), so our own DB is the only
+-- source of truth (rendered by the "Selling as" row via GET /api/me).
+-- NULL = no choice made yet (account predates the feature, or was created via
+-- the baseline MCP/hosted-link path). Written exactly once, in the same
+-- arbitration UPDATE that stores stripe_account_id. Additive, expand-only,
+-- idempotent; never read back from Stripe.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_entity_type TEXT
+  CHECK (payout_entity_type IN ('individual', 'company'));
 -- THI-1625 B-1 (card-only native listings, thi1611 spec §B2/D4): the seller's
 -- payout country (ISO 3166-1 alpha-2), persisted from account.updated
 -- (account.country) for known connected accounts only — both webhook

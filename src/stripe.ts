@@ -923,6 +923,19 @@ async function syncPayoutCountry(
 // (connection errors, 5xx, rate limits) are NEVER mismatches: the stored id
 // stays and behavior is unchanged.
 
+/** THI-5319 R2 log hygiene (THI-5459): third-party error-message text must
+ *  never carry usable key material into logs or operator alerts — even
+ *  though Stripe's own messages mask keys to prefix+last4 today, that
+ *  masking is the provider's behavior, not our control (defense in depth:
+ *  never rely on third-party redaction). One shared sanitizer for every
+ *  path where a Stripe (or other third-party) error message reaches a log
+ *  line or alert payload. Already-masked shapes (sk_live_****) pass through
+ *  unchanged; over-masking an error string is always safe. */
+const STRIPE_SECRET_TOKEN = /\b(?:sk_live|sk_test|rk|whsec)_\w+/g;
+export function scrubStripeSecrets(text: string): string {
+  return text.replace(STRIPE_SECRET_TOKEN, "***");
+}
+
 /** True when a Stripe error is a DEFINITIVE answer that the active key
  *  cannot use this connected account (not a transient failure). Verified
  *  prod evidence (THI-5319 probe, 2026-12-23, live key → stored TEST-mode
@@ -962,7 +975,11 @@ export async function checkStoredAccountUsable(
     return {
       usable: false,
       mismatch: isDefinitiveAccountMismatch(err),
-      reason: `${e?.type ?? (err instanceof Error ? err.name : "unknown")} code=${e?.code ?? "?"}: ${err instanceof Error ? err.message : String(err)}`,
+      // THI-5319 R2: probe.reason feeds console.error log lines — scrub
+      // Stripe key-shaped tokens before the message leaves this module.
+      reason: scrubStripeSecrets(
+        `${e?.type ?? (err instanceof Error ? err.name : "unknown")} code=${e?.code ?? "?"}: ${err instanceof Error ? err.message : String(err)}`,
+      ),
     };
   }
 }

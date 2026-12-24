@@ -20,9 +20,12 @@ import {
   getOrCreateStripeAccount,
   isDefinitiveAccountMismatch,
   clearUnusableStoredAccount,
+  checkStoredAccountUsable,
+  scrubStripeSecrets,
 } from "../src/stripe.js";
 import { runBalanceSweep } from "../src/balance-sweep.js";
 import { setStripeForTests } from "../src/stripe.js";
+import { registerTools } from "../src/tools.js";
 import type StripeType from "stripe";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,6 +91,30 @@ describe("isDefinitiveAccountMismatch (THI-5319 classifier)", () => {
     expect(isDefinitiveAccountMismatch(new Error("boom"))).toBe(false);
     expect(isDefinitiveAccountMismatch(null)).toBe(false);
     expect(isDefinitiveAccountMismatch(undefined)).toBe(false);
+  });
+});
+
+// THI-5319 R2 (THI-5459) — Stripe-message log hygiene. Stripe's own messages
+// mask keys to prefix+last4 today, but that masking is the provider's
+// behavior, not ours: one shared sanitizer scrubs key-shaped tokens before
+// any third-party error text reaches a log line or an operator alert.
+describe("scrubStripeSecrets (THI-5319 R2 sanitizer)", () => {
+  it("replaces key-shaped tokens (sk_live/sk_test/rk/whsec) with ***", () => {
+    expect(scrubStripeSecrets("key sk_live_abc123DEF leaked")).toBe("key *** leaked");
+    expect(scrubStripeSecrets("key sk_test_5319xyz leaked")).toBe("key *** leaked");
+    expect(scrubStripeSecrets("restricted rk_DEADBEEF99 leaked")).toBe("restricted *** leaked");
+    expect(scrubStripeSecrets("whsec_1a2b3c4d5e leaked")).toBe("*** leaked");
+    expect(scrubStripeSecrets("sk_live_a and sk_test_b")).toBe("*** and ***");
+  });
+
+  it("leaves non-secret text and already-masked shapes untouched", () => {
+    expect(scrubStripeSecrets("The provided key 'sk_live_****' does not have access to account 'acct_x'.")).toBe(
+      "The provided key 'sk_live_****' does not have access to account 'acct_x'.",
+    );
+    expect(scrubStripeSecrets("no tokens here acct_123 rk-safe workaround")).toBe(
+      "no tokens here acct_123 rk-safe workaround",
+    );
+    expect(scrubStripeSecrets("")).toBe("");
   });
 });
 
@@ -236,6 +263,27 @@ describe.skipIf(!available)("stored-account usability fail-safe (THI-5319, DB)",
     expect(row.stripe_account_id).toBe("acct_newer");
     expect(row.stripe_onboarded_at).not.toBeNull();
   });
+
+  it("THI-5319 R2: probe.reason is scrubbed — a key-shaped token in a Stripe message never reaches logs (regression: fails against pre-R2 code)", async () => {
+    const leaking = new Stripe.errors.StripePermissionError({
+      // Hypothetical unmasked-provider shape — the sanitizer must not depend
+      // on Stripe's own redaction (defense in depth).
+      message: "The provided key 'sk_test_SECRETVALUE123' does not have access to account 'acct_x'.",
+      code: "account_invalid",
+      statusCode: 403,
+    });
+    const { client: stripe } = fakeStripe(() => {
+      throw leaking;
+    });
+
+    const probe = await checkStoredAccountUsable("acct_x", stripe);
+
+    expect(probe.usable).toBe(false);
+    expect(probe.mismatch).toBe(true);
+    expect(probe.reason).not.toContain("sk_test_SECRETVALUE123");
+    expect(probe.reason).toContain("***");
+    expect(probe.reason).toContain("account_invalid"); // type/code context preserved
+  });
 });
 
 describe.skipIf(!available)("balance-sweep reconciliation of unusable stored accounts (THI-5319, DB)", () => {
@@ -329,5 +377,190 @@ describe.skipIf(!available)("balance-sweep reconciliation of unusable stored acc
     const row = await rowOf(sellerId);
     expect(row.stripe_account_id).toBe(accountId);
     expect(row.stripe_onboarded_at).not.toBeNull();
+  });
+
+  it("THI-5319 R2: sweep_error detail is scrubbed — a key-shaped token in an error message never reaches the run states/alerts (regression: fails against pre-R2 code)", async () => {
+    const { sellerId, accountId } = await seedCandidate("fs-sweep-scrub@t.dev", "acct_sweep_scrub");
+    const { client } = sweepFake(() =>
+      new Stripe.errors.StripeAPIError({
+        message: "balance retrieve failed with key sk_test_SWEEPSECRET9 — retry",
+        statusCode: 500,
+      }),
+    );
+
+    const states = await runBalanceSweep({ now: NOW, stripe: client, sellerFilter: sellerId });
+
+    const state = states.find((s) => s.accountId === accountId);
+    expect(state?.classification).toBe("sweep_error");
+    expect(state?.detail).not.toContain("sk_test_SWEEPSECRET9");
+    expect(state?.detail).toContain("***");
+  });
+});
+
+// THI-5319 R1 (THI-5459) — probe completeness: the bare accounts.retrieve
+// probe is not a universal liveness oracle. External Stripe-behavior evidence
+// (carbon's connect implementation) shows an account revoked at the deeper
+// platform-grant level can keep answering a bare retrieve while calls needing
+// the deeper grant (account_links) surface the definitive "does not have
+// access to account … (Application access may have been revoked)" error.
+// Regression: get_payout_setup must run the SAME fail-safe on that path
+// (clearUnusableStoredAccount CAS + re-onboard) — this test fails against the
+// pre-R1 code, where the mismatch escaped as a generic tool error and the
+// readiness flag stayed overstated.
+describe.skipIf(!available)("get_payout_setup account-links fail-safe (THI-5319 R1 / THI-5459, DB)", () => {
+  let client: pg.Client;
+
+  beforeAll(async () => {
+    client = new pg.Client({ connectionString });
+    await client.connect();
+    await client.query(readFileSync(schemaPath, "utf8"));
+    await client.query("TRUNCATE order_events, webhook_events, orders, items, sellers RESTART IDENTITY CASCADE");
+  });
+  afterAll(async () => {
+    await client.end();
+  });
+
+  afterEach(() => {
+    setStripeForTests(null);
+    delete process.env.STRIPE_SECRET_KEY;
+    delete process.env.SELLER_MANUAL_PAYOUTS;
+    vi.restoreAllMocks();
+  });
+
+  const seedReadySeller = async (email: string, accountId: string): Promise<string> => {
+    const r = await client.query<{ id: string }>(
+      `INSERT INTO sellers (api_key_hash, display_name, email, stripe_account_id, stripe_onboarded_at)
+       VALUES ($1, 's', $2, $3, now()) RETURNING id`,
+      [email, email, accountId],
+    );
+    const sellerId = r.rows[0].id;
+    await client.query(
+      `INSERT INTO account_addresses (account_id, label, name, line1, city, postal_code, country, is_default)
+       VALUES ($1, 'Home', 'Seller', 'Street 1', 'City', '10111', 'EE', true)`,
+      [sellerId],
+    );
+    return sellerId;
+  };
+
+  const rowOf = async (sellerId: string) =>
+    (
+      await client.query<{
+        stripe_account_id: string | null;
+        stripe_onboarded_at: Date | null;
+        payout_ready: boolean;
+      }>(
+        `SELECT stripe_account_id, stripe_onboarded_at,
+                (stripe_account_id IS NOT NULL AND stripe_onboarded_at IS NOT NULL) AS payout_ready
+           FROM sellers WHERE id = $1`,
+        [sellerId],
+      )
+    ).rows[0];
+
+  /** Fake Stripe: bare retrieve answers usable (the revoked-Express edge),
+   *  account_links.create behaves per `linksFailFor` (deepest-grant surface). */
+  function revokedEdgeStripe(linksFailFor: (accountId: string) => Stripe.StripeError | null): {
+    client: StripeType;
+    creates: string[];
+    linkCalls: string[];
+  } {
+    const creates: string[] = [];
+    const linkCalls: string[] = [];
+    const client = {
+      accounts: {
+        retrieve: (accountId: string) => ({ id: accountId, type: "none", country: "EE", capabilities: {} }),
+      },
+      v2: {
+        core: {
+          accounts: {
+            create: () => {
+              creates.push(`acct_fresh_${creates.length + 1}`);
+              return { id: `acct_fresh_${creates.length}`, type: "none" };
+            },
+            update: () => ({}),
+          },
+          accountLinks: {
+            create: (arg: { account: string }) => {
+              linkCalls.push(arg.account);
+              const err = linksFailFor(arg.account);
+              if (err) throw err;
+              return { url: `https://onboard.test/${linkCalls.length}` };
+            },
+          },
+        },
+      },
+    } as unknown as StripeType;
+    return { client, creates, linkCalls };
+  }
+
+  const callSetup = async (sellerId: string) => {
+    const registered = new Map<
+      string,
+      { handler: (a: Record<string, unknown>) => Promise<{ isError?: boolean; content?: { text?: string }[] }> }
+    >();
+    registerTools(
+      {
+        registerTool(name: string, _config: unknown, handler: never) {
+          registered.set(name, { handler });
+        },
+      } as never,
+      { seller: { id: sellerId, display_name: "r1" } } as never,
+    );
+    const result = await registered.get("get_payout_setup")!.handler({});
+    return {
+      isError: result.isError === true,
+      body: result.content?.[0]?.text ? JSON.parse(result.content[0].text) : null,
+    };
+  };
+
+  it("deep-grant revocation (bare retrieve OK, account_links 403 account_invalid) ⇒ stored id + onboarded flag cleared, fresh account re-onboarded, link minted for the FRESH account", async () => {
+    const sellerId = await seedReadySeller("r1-revoked@t.dev", "acct_revoked_express");
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    process.env.STRIPE_SECRET_KEY = "sk_test_r1";
+    const { client: stripe, creates, linkCalls } = revokedEdgeStripe((accountId) =>
+      accountId === "acct_revoked_express" ? prodShapeMismatchError(accountId) : null,
+    );
+    setStripeForTests(stripe);
+
+    const { isError, body } = await callSetup(sellerId);
+
+    // The tool SUCCEEDS on the fresh account (the seller re-onboards in the
+    // same call) — pre-R1 code surfaced a generic tool error instead.
+    expect(isError).toBe(false);
+    expect(body.stripe_account_id).toMatch(/^acct_fresh_/);
+    expect(body.onboarding_url).toMatch(/^https:\/\/onboard\.test\//);
+    // Exactly one fresh account, and the link was minted for IT — never a
+    // second attempt against the revoked id.
+    expect(creates).toHaveLength(1);
+    expect(linkCalls).toEqual(["acct_revoked_express", creates[0]]);
+    // Stored state repaired: fresh id, onboarded flag NULL ⇒ NOT payout-ready
+    // until the seller finishes onboarding (readiness derivation collapses).
+    const row = await rowOf(sellerId);
+    expect(row.stripe_account_id).toBe(creates[0]);
+    expect(row.stripe_onboarded_at).toBeNull();
+    expect(row.payout_ready).toBe(false);
+    // The fail-safe is loud (never silent).
+    expect(errSpy.mock.calls.some((c) => String(c[0]).includes("DEFINITIVE account mismatch"))).toBe(true);
+  });
+
+  it("transient account_links failure ⇒ NOT a mismatch: generic tool error, stored id + onboarded flag untouched, no new account", async () => {
+    const sellerId = await seedReadySeller("r1-transient@t.dev", "acct_links_transient");
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    process.env.STRIPE_SECRET_KEY = "sk_test_r1t";
+    const { client: stripe, creates, linkCalls } = revokedEdgeStripe(() => transientError());
+    setStripeForTests(stripe);
+
+    const { isError, body } = await callSetup(sellerId);
+
+    // Transient failures propagate as the existing generic error — never
+    // destructive on a Stripe outage.
+    expect(isError).toBe(true);
+    expect(String(body.error)).toMatch(/get_payout_setup failed/);
+    expect(creates).toHaveLength(0);
+    expect(linkCalls).toEqual(["acct_links_transient"]);
+    const row = await rowOf(sellerId);
+    expect(row.stripe_account_id).toBe("acct_links_transient");
+    expect(row.stripe_onboarded_at).not.toBeNull();
+    expect(row.payout_ready).toBe(true);
+    expect(errSpy.mock.calls.some((c) => String(c[0]).includes("DEFINITIVE"))).toBe(false);
   });
 });

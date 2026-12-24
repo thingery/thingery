@@ -42,6 +42,10 @@ while [ $# -gt 0 ]; do
 done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# THI-5019: the compose file hard-fails on an unpinned APP_IMAGE_TAG (:? guard),
+# so resolve the pin (env -> pin file -> running container) before any compose
+# call; aborts loudly when nothing resolves.
+source "$SCRIPT_DIR/app-image-pin.inc.sh"
 PRED="$(sed -e '/^--/d' -e '/^$/d' "$SCRIPT_DIR/synthetic-sellers.sql" | tr '\n' ' ')"
 
 # --- standing exemptions (THI-4066, Security THI-4065 R1/R2) ------------------

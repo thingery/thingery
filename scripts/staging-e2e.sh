@@ -8,6 +8,13 @@
 # signature verification (Stripe + carrier, incl. negative), the payment-
 # expiry sweep, and party-only get_order (F14).
 #
+# Fixture hygiene (THI-5613, ops-smoke-policy rule 2): the run deletes what it
+# created before it reports done — items are soft-deleted via the API, and
+# when STAGING_DATABASE_URL is set, sellers with ZERO order references are
+# guarded-deleted (order-referenced rows always stay, rule 4). A run without
+# cleanup is not done: scripts/check-fixture-leaks.sh would report its rows
+# as a LEAK the same night.
+#
 # Stripe money paths (checkout, transfers, refunds) need real Stripe test
 # keys + `stripe listen` — see https://docs.thingery.dev/guides/orders and the THI-3 §7.2
 # DevOps checklist. This script proves everything that does not require
@@ -202,6 +209,62 @@ if [ -n "$DB_URL" ]; then
   ST=$(psql "$DB_URL" -tA -c "SELECT status FROM items WHERE id = '$ITEM3'" 2>/dev/null)
   assert_eq "item3 active again" "$ST" "active"
 else log "  SKIP  (STAGING_DATABASE_URL not provided — needs SQL access to backdate the deadline)"; fi
+
+section "teardown — fixture hygiene (ops-smoke-policy rule 2, THI-5613)"
+# Same-run cleanup: soft-delete every item this run created via the API
+# (update_listing status:"deleted" is the legal exit from every fixture state:
+# legacy active/reserved/sold → deleted is free-form, stored → deleted is the
+# ADR-0010 legal exit). A non-deleted fixture item left behind is a sweep
+# LEAK (check-fixture-leaks.sh exit 1) — take-down-same-day class.
+td_del_item() { # td_del_item <api-key> <item-id>
+  local out
+  [ -n "${2:-}" ] || return 0
+  out=$(mcp "$1" update_listing "{\"id\":\"$2\",\"status\":\"deleted\"}")
+  assert_eq "item $2 soft-deleted" "$(mcp_get "$out" '.item.status // empty')" "deleted"
+}
+td_del_item "$S_KEY" "$ITEM"
+td_del_item "$S_KEY" "$ITEM2"
+td_del_item "$S_KEY" "${ITEM3:-}"
+
+if [ -n "$DB_URL" ]; then
+  # Guarded seller cleanup — the THI-4845/THI-5544 purge pattern, rule-4
+  # classification honored: exact-email guard, dynamic zero-reference check
+  # across EVERY no-cascade FK on sellers(id), DELETE only when all are zero.
+  # Any guard trip aborts the transaction (ON_ERROR_STOP) → rule-4 leave,
+  # never force. Order-referenced rows always stay (they end the run as
+  # 0-non-deleted-item purge backlog — sweep-reported, not leaks).
+  for TD_EMAIL in "staging-outsider-$STAMP@example.test" \
+                  "staging-seller-$STAMP@example.test" \
+                  "staging-buyer-$STAMP@example.test"; do
+    if psql "$DB_URL" -v ON_ERROR_STOP=1 -q <<SQL >/dev/null 2>&1; then
+BEGIN;
+DO \$g\$ DECLARE n int; r record;
+BEGIN
+  SELECT count(*) INTO n FROM sellers WHERE email = '$TD_EMAIL';
+  IF n <> 1 THEN RAISE EXCEPTION 'guard: expected exactly 1 seller for $TD_EMAIL, got %', n; END IF;
+  FOR r IN
+    SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
+    FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+    JOIN pg_class cl ON cl.oid = c.confrelid
+    WHERE c.contype = 'f' AND cl.relname = 'sellers' AND c.confdeltype <> 'c'
+  LOOP
+    EXECUTE format('SELECT count(*) FROM %s WHERE %I = (SELECT id FROM sellers WHERE email = %L)', r.tbl, r.col, '$TD_EMAIL') INTO n;
+    IF n <> 0 THEN RAISE EXCEPTION 'guard: % reference(s) in % — rule-4 leave (order-referenced rows always stay)', n, r.tbl; END IF;
+  END LOOP;
+END
+\$g\$;
+DELETE FROM sellers WHERE email = '$TD_EMAIL';
+COMMIT;
+SQL
+      ok "seller $TD_EMAIL deleted (0 references)"
+    else
+      log "  SKIP  seller $TD_EMAIL kept — references present (rule-4 leave); 0-item purge backlog, sweep-clean"
+    fi
+  done
+else
+  log "  SKIP  (STAGING_DATABASE_URL not provided — sellers stay as 0-item purge-backlog rows; the sweep reports them and rule 4 governs deletion)"
+fi
 
 log ""
 log "======================================"

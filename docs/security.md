@@ -460,7 +460,11 @@ phishing concerns — threat-model them before building, not after.
   (2026-11-16) — a concurrent Security run bot-approved a Security-authored PR
   reasoning at run level; agent-level self-approval by accident, merged through the
   gate (`be0a63b`) before the requested founder review landed; tolerated in effect
-  only, disposition unchanged (THI-878).
+  only, disposition unchanged (THI-878). ADR-0007 option (d) is adopted (THI-5246):
+  the second dedicated reviewer `reviewer2` — never-authors, per-agent credential on
+  the same machine user, Decision 7 + exit-14 unchanged — reviews Security-authored
+  and indeterminate PRs on the normal machine path; the human-approval path is
+  residual.
   **Merge-order discipline** (2026-12-04, THI-2649, ADR 0007): gated-PR-first — while a PR is
   under an active bot-approval merge gate (a decisional verdict pinned to a head), other
   `main`-side merges hold until it lands (an explicitly authorized freeze window, e.g. the
@@ -1335,9 +1339,10 @@ if it is unset or malformed the feature fails closed (PUT 503, resolution silent
 falls back to the company key).
 
 **Enable BYO (per VPS):** generate `openssl rand -hex 32` → `LLM_CREDENTIALS_MASTER_KEY`
-in the VPS `.env` → `docker compose up -d app`. No schema step is needed at enable time
-(`llm_credentials` already migrated). Optionally `LLM_BYO_ALLOWED_MODELS` narrows the
-tool-calling model gate.
+in the VPS `.env` → `docker compose up -d app` (aborts with the THI-5019 error unless
+`APP_IMAGE_TAG` is set in `.env` or the environment — see deploy-vps.md §5). No schema step
+is needed at enable time (`llm_credentials` already migrated). Optionally `LLM_BYO_ALLOWED_MODELS`
+narrows the tool-calling model gate.
 
 **Rotate the master key (suspected compromise of `.env` or backups):**
 1. Generate the new key and keep both values hand-side.
@@ -1439,6 +1444,164 @@ ChatGPT account; requires the board's client id):
    seller_id='<id>'` → 0), the slot returns to "Continue with ChatGPT",
    and the chat indicator disappears; a chat turn now logs
    `provider=company` (or `user_key`).
+
+## 8c. External seller reputation — impersonation adjudication & badge-pause runbook (THI-5180)
+
+The external-seller badge is a trust signal consumed by agent-buyers: its value is
+precisely that it can be trusted at face value. This section defines the process layer
+that sits above the feature's mechanics ([ADR 0013](adr/0013-external-seller-reputation.md)):
+how a suspected impersonation is adjudicated, how a badge is paused same-day when a case
+is confirmed, and how the weekly fraud-watch review runs. Claim-level containment
+mechanics (ops-initiated revocation and confirmed-fraud identity suppression) are
+specified by the ADR 0013 **T1-containment amendment** (2026-12-22) and are not
+duplicated here. Individual case handling stays platform-side; this document carries the
+generic, public process only.
+
+Lenses: **fail securely** — ambiguity never defaults to badge-live; **complete
+mediation / zero trust** — detection signals and unauthenticated reports can open and
+inform cases, but never adjudicate one and never trigger a production change on their
+own.
+
+### 8c.1 Confirmed-impersonation adjudication standard (v1)
+
+**Baseline — all required before any confirmation:**
+
+- **B1 — live badge:** a verified seller ↔ external-identity mapping was live on the
+  platform (or live within the incident window): identity verified, badge opt-in active,
+  fresh snapshot, display on (or paused mid-case).
+- **B2 — forensics intact:** the verification evidence re-verifies against the stored
+  records. The case adjudicates *consent*, not a parsing or fetch bug. **If forensics
+  fail, this is not an impersonation case** — it is a suspected verification-primitive
+  compromise: a separate, higher-severity incident (notify the CEO immediately; global
+  display pause; kill-criterion counting suspended until the forensics settle).
+
+**Confirmed ⇔ baseline + at least one confirming element:**
+
+1. **Owner attestation + proof of control** (primary route): the true owner of the
+   external identity states the claim was unauthorized (captured in writing, with the
+   channel and timestamp recorded) **and** passes a fresh proof-of-control challenge for
+   that identity (a new verification code they place, or OAuth where available).
+2. **Binding third-party attestation:** the external platform's trust & safety team or
+   law enforcement attests unauthorized operation or compromise of the identity,
+   verifiably.
+3. **First-party admission** by the seller, recorded in the incident ticket.
+4. **Independent forensic proof** of unauthorized control of the external identity's
+   edit channel during the claim window (rare; requires strong artifacts).
+
+**Explicitly insufficient alone** — they open or inform cases; they never confirm: any
+anomaly-detection signal (probabilistic detectors), buyer or agent reports,
+handle/profile similarity, score anomalies, social or press claims.
+
+**Classification boundary:** a willingly sold or resold external account is **not
+impersonation** — consent existed at the transfer. It becomes impersonation only when
+the transfer itself was unauthorized (theft). Sold-account abuse is handled through the
+platform's review/decay/eligibility mechanics; the impersonation kill criterion counts
+confirmed impersonation only.
+
+**Precautionary pause ≠ confirmation:** Security may order a scoped pause at any
+plausibility bar; a pause is reversible and does not count as a confirmed case.
+Ambiguity pauses; **confirmation is what trips the kill criterion** (pause + report +
+postmortem; whether to continue afterwards is a separate governance decision taken with
+the postmortem in hand — not an automatic permanent shutdown).
+
+**Decision authority & timelines:**
+
+- The **Security role adjudicates** (definition owner). The CEO is informed same day of
+  any confirmed case and can widen scope; the ≤48h board report is the accountability
+  loop — there is no separate human approval gate to pull the pause (agent authority per
+  board rule).
+- If Security is unreachable for more than 4 hours on a pending case, the CEO holds
+  interim adjudication (chain of command). Buyer/agent reports open cases through the
+  ops queue — they never trip the pause directly.
+- Adjudication call within **≤24h** of a case being opened; a confirmed case pauses
+  **same day (≤4h)**; board report within **≤48h** of the pause.
+
+**Evidence handling:** identifiers and hashes only in tickets — no handles, URLs, or
+PII; artifacts are hashed into the private incident ticket. No PoC detail in any
+public surface.
+
+### 8c.2 Same-day badge-pause runbook (v1)
+
+**What a pause is:** a configuration change plus redeploy that hides badges and
+external-reputation payloads and removes external identities from trust-tier
+computation. It deletes nothing and stops no capture/decay; it is fully reversible.
+
+**Roles:** **Security triggers** the pause and picks the scope; **DevOps executes**
+production commands; CEO informed same day. **Break-glass:** if DevOps is unreachable
+for more than 30 minutes during an active confirmed case, Security executes the config
+change and redeploy directly — every step logged in the ticket, and DevOps validates on
+return.
+
+**Scope ladder** (Security picks the smallest scope that contains):
+
+| Level | Action | When |
+|---|---|---|
+| 0 | No flag change — ops-revoke the specific fraudulent claim (ADR 0013 T1-containment amendment) | isolated single claim, fast adjudication |
+| 1 | Platform-scoped pause: remove the affected platform from the reputation-display configuration | **default for a confirmed case** |
+| 2 | Global pause: disable reputation display entirely | multi-platform/systemic pattern, or any pipeline-integrity suspicion |
+
+**Steps:**
+
+1. **Case ticket** (private, platform-side): evidence by identifier + hash only.
+2. **Adjudication call** (Security), recorded: confirmed (kill criterion) or
+   precautionary.
+3. **Scope** per the ladder.
+4. **Execute** (DevOps): edit the configuration on the VPS → redeploy → **containment
+   verification**:
+   - health endpoint green;
+   - badge absent on sampled badged profiles;
+   - MCP payloads omit external-reputation fields;
+   - trust tiers computed without imported identities;
+   - configuration boot log clean.
+   Outputs (no secrets) posted to the ticket.
+5. **Claim containment:** the specific fraudulent claim is revoked through the ADR 0013
+   ops-revoke/suppression mechanism.
+6. **Board incident report ≤48h** from the pause.
+7. **Postmortem before resume** (Security): root cause, timeline, spec/process
+   amendments. Resume = reverse the configuration + redeploy (DevOps) with a Security
+   sign-off in the ticket.
+
+**Board report content list (≤48h):** (1) classification + case id; (2) timeline
+flag → confirmation → pause, with elapsed times; (3) evidence summary by hash/id only
+(signals fired, attestation route); (4) blast radius — identities affected, exposure
+window (badge-live → paused), surfaces affected (web/MCP), any linked orders, and a
+trust-tier influence check; (5) actions taken + containment-verification results;
+(6) residual risk, including claim-containment status; (7) postmortem ETA + resume
+criteria; (8) fraud-watch metric impact of the confirmed case. **Report discipline:**
+no secrets, no PoC detail, no PII — evidence by reference.
+
+### 8c.3 Weekly anomaly-review cadence
+
+The weekly fraud-watch digest is compiled from detector and ops-queue data and reviewed
+by Security. Required blocks:
+
+1. **Volume block:** flags by signal (velocity / geo mismatch / repeated confirm
+   failure) — counts + rate per 100 verifications, weekly and 4-week rolling; plus
+   verifications, transfers, refreshes, and unlinks counts.
+2. **Ops-queue outcomes block** (closes the detection loop): opened /
+   closed-false-positive / closed-actioned / still-open with age + median
+   time-to-triage; count escalated to impersonation investigation (counts only, no case
+   detail).
+3. **Kill-criteria watch block:** confirmed impersonations to date; flag rate against
+   the threshold; and a **badge-pause status row present every week** (on/off/scope/
+   since) — the row is never omitted, even when everything is nominal.
+
+**Threshold semantics:**
+
+- Any threshold breach ⇒ flagged row + a Security comment in the digest thread the same
+  week.
+- **Two-week rule:** two consecutive weeks above the 2% flag rate ⇒ Security opens a
+  review case (detector tuning vs abuse investigation).
+- **Spike rule:** any signal exceeding 5× its trailing 4-week median ⇒ same-week ad-hoc
+  Security review — never deferred to the digest.
+- **Small-n suspension:** below the minimum weekly sample, rates are reported but
+  thresholds are not evaluated ("insufficient data").
+- **Privacy constraints:** counts and slugs only — no handles, profile URLs, external
+  ids, or narratives; case detail lives in private incident tickets; the digest stays
+  platform-side.
+
+Cadence note: the confirmation → pause path is event-driven (the runbook above); it
+never waits for the weekly cycle.
 
 ## 9. Accepted residual-risk register
 

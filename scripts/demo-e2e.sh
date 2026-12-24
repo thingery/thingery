@@ -26,8 +26,14 @@
 #   SELLER_API_KEY  reuse an existing thg_ key instead of signing up a fresh
 #                   demo seller (signup is rate-limited 10/h per IP)
 #   DEMO_PHOTO      path to a JPEG/PNG/WebP < 5 MB (default scripts/demo-photo.jpg)
-#   KEEP            set to keep the listing active (default: the script marks
-#                   the demo listing 'reserved' so prod search stays clean)
+#   KEEP            set to keep the listings in place (default: the script
+#                   soft-deletes both demo listings — ops-smoke-policy rule 2;
+#                   a kept/reserved fixture item is a sweep LEAK, THI-5613)
+#   DEMO_DATABASE_URL  postgres URL of the deployment — optional, enables the
+#                   guarded cleanup of the demo SELLER row (zero-reference
+#                   guard, rule-4 classification; order-referenced rows always
+#                   stay). Without it the 0-item demo seller joins the rule-4
+#                   purge backlog: sweep-reported, never silently deleted.
 #
 # Secrets stay in the environment; nothing is logged except the item URL.
 set -u
@@ -169,15 +175,57 @@ FOUND_BACK=$(printf '%s' "$(sse_json "$R")" | jq -r ".result.content[0].text | f
 assert_eq "re-stored item invisible again" "$FOUND_BACK" "0"
 
 if [ -z "${KEEP:-}" ]; then
-  section "cleanup — mark the demo listings reserved/deleted (keeps prod search tidy)"
-  R=$(mcp "$KEY" update_listing "{\"id\":\"$ITEM\",\"status\":\"reserved\"}")
-  assert_eq "status reserved" "$(mcp_get "$R" '.item.status // empty')" "reserved"
+  section "cleanup — soft-delete the demo listings (ops-smoke-policy rule 2, THI-5613)"
+  # status:"deleted" is the legal API exit from every fixture state (legacy
+  # active/reserved → deleted is free-form; stored → active → deleted). A
+  # kept/reserved demo item would leave the demo seller with a non-deleted
+  # item — a nightly check-fixture-leaks.sh LEAK (exit 1) — so the default is
+  # full removal; set KEEP=1 to leave everything in place deliberately.
+  R=$(mcp "$KEY" update_listing "{\"id\":\"$ITEM\",\"status\":\"deleted\"}")
+  assert_eq "demo item soft-deleted" "$(mcp_get "$R" '.item.status // empty')" "deleted"
   if [ -n "${SITEM:-}" ]; then
     R=$(mcp "$KEY" update_listing "{\"id\":\"$SITEM\",\"status\":\"active\"}")
     R=$(mcp "$KEY" update_listing "{\"id\":\"$SITEM\",\"status\":\"deleted\"}")
     assert_eq "stored demo item removed (stored → deleted is the legal exit)" "$(mcp_get "$R" '.item.status // empty')" "deleted"
   fi
   log "        (set KEEP=1 to leave them in place)"
+
+  # Seller cleanup (THI-5613): the API has no account deletion, so the demo
+  # seller row can only be removed with SQL — guarded, rule-4 style: exact-
+  # email guard + dynamic zero-reference check across every no-cascade FK on
+  # sellers(id), DELETE only when all zero (the THI-4845/THI-5544 purge
+  # pattern). Any guard trip aborts → the row stays as 0-item purge backlog.
+  DEMO_DB="${DEMO_DATABASE_URL:-}"
+  DEMO_EMAIL="demo-$STAMP@example.test"
+  if [ -n "$DEMO_DB" ]; then
+    if psql "$DEMO_DB" -v ON_ERROR_STOP=1 -q <<SQL >/dev/null 2>&1; then
+BEGIN;
+DO \$g\$ DECLARE n int; r record;
+BEGIN
+  SELECT count(*) INTO n FROM sellers WHERE email = '$DEMO_EMAIL';
+  IF n <> 1 THEN RAISE EXCEPTION 'guard: expected exactly 1 seller for $DEMO_EMAIL, got %', n; END IF;
+  FOR r IN
+    SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
+    FROM pg_constraint c
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+    JOIN pg_class cl ON cl.oid = c.confrelid
+    WHERE c.contype = 'f' AND cl.relname = 'sellers' AND c.confdeltype <> 'c'
+  LOOP
+    EXECUTE format('SELECT count(*) FROM %s WHERE %I = (SELECT id FROM sellers WHERE email = %L)', r.tbl, r.col, '$DEMO_EMAIL') INTO n;
+    IF n <> 0 THEN RAISE EXCEPTION 'guard: % reference(s) in % — rule-4 leave (order-referenced rows always stay)', n, r.tbl; END IF;
+  END LOOP;
+END
+\$g\$;
+DELETE FROM sellers WHERE email = '$DEMO_EMAIL';
+COMMIT;
+SQL
+      ok "demo seller $DEMO_EMAIL deleted (0 references)"
+    else
+      log "  SKIP  demo seller $DEMO_EMAIL kept — references present (rule-4 leave); 0-item purge backlog, sweep-clean"
+    fi
+  else
+    log "  NOTE  demo seller $DEMO_EMAIL stays as a 0-item purge-backlog row (set DEMO_DATABASE_URL for guarded same-run cleanup; rule 4 governs deletion)"
+  fi
 fi
 
 log ""

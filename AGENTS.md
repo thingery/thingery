@@ -112,6 +112,16 @@ choreography or tracker links, no board verdicts / decision-card quotes, no comp
 or flagship-infrastructure specifics (those go to `platform`). CI scans `docs/` and
 `scripts/` for these markers on every PR and weekly.
 
+**Private-repo name mentions (ruling 2026-12-24, THI-4034):** the private repo's exact
+name may appear only in the three boundary-control surfaces — this policy,
+`.github/workflows/no-private-paths.yml`, and `.github/scripts/check-company-markers.sh` —
+because the controls must name what they enforce against. Everywhere else, including all
+of `docs/**`: write "the private platform repo", never the name, and never private
+tracker refs (`platform#N`). `check-company-markers.sh` enforces this on every PR and
+weekly (marker class 6, PCRE; the negative lookahead keeps `ghcr.io/thingery/platform-web`
+image paths in operational runbooks out of scope — functional text). Codified in
+docs/security.md §4h.
+
 ## Canonical language
 
 External-facing text (README, llms.txt, website, skill files) uses this sentence verbatim

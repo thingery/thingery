@@ -12,6 +12,8 @@
 #   3. LLM provider company-account references
 #   4. real backup/deploy key fingerprints (age public keys, SSH fingerprints)
 #   5. internal program ids inside specs (docs/specs/** only)
+#   6. private-repo name mentions (the exact name string; PCRE lookahead
+#      exempts ghcr.io/.../platform-web image paths — functional runbook text)
 #
 # This file lives under .github/ — deliberately OUTSIDE the scanned scope —
 # so its own pattern strings can never trip a scan.
@@ -20,6 +22,14 @@
 #   check-company-markers.sh tree            # scan all tracked docs/** scripts/**
 #   check-company-markers.sh pr [base_ref]   # scan ADDED lines vs merge base
 set -uo pipefail
+
+# PCRE availability probe — marker class 6 needs grep -P; a missing PCRE
+# engine must fail closed, never scan-nothing-and-pass (same principle as
+# the git failure guards below).
+printf 'probe' | grep -qP 'probe' 2>/dev/null || {
+  echo "::error::grep -P (PCRE) unavailable — private-repo-name marker cannot run; failing closed" >&2
+  exit 1
+}
 
 MODE="${1:-tree}"
 BASE_REF="${2:-origin/main}"
@@ -40,6 +50,15 @@ MARKERS=(
 # choreography.
 SPEC_MARKER='THI-[0-9]+'
 
+# Private-repo name marker (PCRE; ruling 2026-12-24, THI-4034): the private
+# repo's exact name may appear ONLY in the boundary-control surfaces —
+# AGENTS.md (Spec-landing policy), the no-private-paths workflow, and this
+# script — which must name what they enforce against. Everything under
+# docs/** says "the private platform repo" instead; private tracker refs
+# (platform#N) go with it. The (?!-) lookahead keeps ghcr.io image paths
+# (functional runbook text, kept by PR #643) out of scope.
+PRIVATE_REPO_MARKER='thingery/platform(?!-)'
+
 fail=0
 
 scan_lines() {
@@ -54,6 +73,11 @@ scan_lines() {
         break
       fi
     done
+    if printf '%s' "$line" | grep -qP "$PRIVATE_REPO_MARKER"; then
+      echo "::error file=${path}::private-repo name mention — write \"the private platform repo\" (AGENTS.md: Spec-landing policy; docs/security.md §4h)"
+      echo "  MARKER HIT [private-repo-name] $path: ${line:0:160}"
+      fail=1
+    fi
     case "$path" in
       docs/specs/*)
         if printf '%s' "$line" | grep -qE "$SPEC_MARKER"; then

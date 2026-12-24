@@ -145,8 +145,8 @@ it. Under the binding those fixtures would 400 — the fixtures must add
 2. Connect-class discriminator is the strict `acct_` prefix form; bare non-empty
    rejected — see Design.
 3. Forged events are never stored; no dedupe pre-burn vector — see Design.
-4. The rehearsal-step addition (Rollout section) lands in **thingery/platform**
-   (`docs/stripe-live-rehearsal.md` lives in that repo, referenced by deploy-vps.md
+4. The rehearsal-step addition (Rollout section) lands in **the private platform
+   repo** (`docs/stripe-live-rehearsal.md` lives in that repo, referenced by deploy-vps.md
    §5.3). This spec PR creates no company-side docs in the public repo
    (repo-boundary rule); the public-repo rehearsal section above only POINTS there.
 

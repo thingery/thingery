@@ -6,14 +6,14 @@ own detector (`gate-integrity`); this one watches the **deploy path** and the
 
 | Watch                          | Cadence              | Failure mode it catches                                                            | Precedent                |
 | ------------------------------ | -------------------- | ---------------------------------------------------------------------------------- | ------------------------ |
-| Deploy-variable change         | hourly (public)      | A deploy arm switch (`DEPLOY_ENABLED`, `WEB_DEPLOY_ENABLED` on `thingery/platform`) flips silently | 2026-11-29 flip of both switches, no audit trail |
+| Deploy-variable change         | hourly (public)      | A deploy arm switch (`DEPLOY_ENABLED`, `WEB_DEPLOY_ENABLED` on the private platform repo) flips silently | 2026-11-29 flip of both switches, no audit trail |
 | Deployed-SHA ancestry          | hourly (both repos)  | Force-push rewrite of `main`; merges that never deploy                              | THI-640 (2026-11-11)     |
 | Actions liveness canary        | hourly + weekly      | Org-wide Actions outage / startup failures                                          | THI-640                  |
 | Actions billing probe          | weekly (Mon 06:37 UTC) | Minutes overage; failed billing reads                                            | THI-640                  |
 
 Workflows: `.github/workflows/pipeline-watchdog.yml` in **both** repos — the
-public repo covers `DEPLOY_ENABLED` + the org billing probe; `thingery/platform`
-runs the same script on the ThinkPad runner for `WEB_DEPLOY_ENABLED` and the
+public repo covers `DEPLOY_ENABLED` + the org billing probe; the private platform
+repo runs the same script on the ThinkPad runner for `WEB_DEPLOY_ENABLED` and the
 web deploy chain (repo-scoped tokens cannot read across repos; billing is
 org-level, so the API probe lives in the public repo).
 
@@ -104,7 +104,7 @@ response:
    cause and re-run (`gh workflow run deploy.yml`).
 2. If no run exists at all for the drifted SHA: either the switch is off
    (restore it) or Actions was down (see liveness/billing below).
-3. On `thingery/platform`: a gap that touches no `apps/web/**` file is
+3. On the private platform repo: a gap that touches no `apps/web/**` file is
    expected lag — the detector already excludes it; if you see this alert
    there, a web change really did skip deploy.
 

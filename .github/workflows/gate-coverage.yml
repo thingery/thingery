@@ -22,7 +22,9 @@ name: gate-coverage
 #
 # Exit contract (scripts/check-merge-gate.mjs --verify-pr): 0 = coverage
 # proven at the live head (job green); 3 = no approval covers the live head,
-# 5 = PR not open / not to main, 7 = S0 pull-ref desync, 2 = usage/API error
+# 5 = PR not open / not to main, 7 = S0 pull-ref desync, 8 = PR armed for
+# GitHub auto-merge with a non-declared merge method (declared: merge),
+# 2 = usage/API error
 # — any nonzero fails the check, with the script's verdict line (it names the
 # exact missing coverage) emitted as a ::error annotation. --verbose leaves
 # the full per-reviewer audit trail in the job log, displayed with

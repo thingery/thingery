@@ -892,12 +892,13 @@ async function syncPayoutCountry(
   sellerId: string,
   stripe: Stripe,
   chosen?: string,
+  prefetched?: Stripe.Account, // THI-5319: reuse the usability probe's retrieve
 ): Promise<void> {
   // Outside the try: an unsupported pick is the caller's error, not a stale prefill.
   const country = await resolvePayoutCountry(sellerId, chosen);
   if (!country) return;
   try {
-    const acct = await stripe.accounts.retrieve(accountId);
+    const acct = prefetched ?? (await stripe.accounts.retrieve(accountId));
     if (acct.type !== "none") return; // legacy v1 account — hands off
     const active = acct.capabilities?.transfers === "active";
     if (active) return;
@@ -909,6 +910,79 @@ async function syncPayoutCountry(
 }
 
 // ---------------------------------------------------------------------------
+// THI-5319 fail-safe — a stored connected account must be usable by the
+// ACTIVE key. Payout readiness is derived everywhere from
+// `(stripe_account_id IS NOT NULL AND stripe_onboarded_at IS NOT NULL)`, but
+// a stored id the ACTIVE key cannot use (a pre-flip TEST-mode id under the
+// live key — the THI-4940/THI-5317 prod evidence) makes rows that are
+// flagged payout-ready yet no payout can ever succeed against. Every reuse
+// of a stored id below goes through checkStoredAccountUsable; a definitive
+// mismatch clears the stored id + onboarded flag (readiness collapses to
+// NOT payout-ready on every surface) and the caller falls through to fresh
+// account creation — the clean re-onboard path. Transient failures
+// (connection errors, 5xx, rate limits) are NEVER mismatches: the stored id
+// stays and behavior is unchanged.
+
+/** True when a Stripe error is a DEFINITIVE answer that the active key
+ *  cannot use this connected account (not a transient failure). Verified
+ *  prod evidence (THI-5319 probe, 2026-12-23, live key → stored TEST-mode
+ *  id): HTTP 403, type StripePermissionError, code account_invalid —
+ *  "The provided key 'sk_live_…' does not have access to account 'acct_…'
+ *  (or that account does not exist). Application access may have been
+ *  revoked." resource_missing ("No such …account", StripeInvalidRequestError)
+ *  is the same class of definitive answer on other account shapes. */
+export function isDefinitiveAccountMismatch(err: unknown): boolean {
+  const e = err as { type?: string; code?: string; message?: string } | null;
+  if (!e) return false;
+  if (e.type === "StripePermissionError" && e.code === "account_invalid") return true;
+  if (e.type === "StripeInvalidRequestError") {
+    return e.code === "resource_missing" || /no such (connected )?account/i.test(e.message ?? "");
+  }
+  return false;
+}
+
+export type StoredAccountProbe =
+  | { usable: true; account: Stripe.Account }
+  | { usable: false; mismatch: boolean; reason: string };
+
+/** Read-only probe: can the ACTIVE key actually use this stored
+ *  connected-account id? Returns the retrieved account when usable, or why
+ *  not — `mismatch` true only for definitive active-key/account mismatch
+ *  answers (isDefinitiveAccountMismatch); anything else is transient and
+ *  must never clear stored state. */
+export async function checkStoredAccountUsable(
+  accountId: string,
+  stripe: Stripe,
+): Promise<StoredAccountProbe> {
+  try {
+    const account = (await stripe.accounts.retrieve(accountId)) as Stripe.Account;
+    return { usable: true, account };
+  } catch (err) {
+    const e = err as { type?: string; code?: string };
+    return {
+      usable: false,
+      mismatch: isDefinitiveAccountMismatch(err),
+      reason: `${e?.type ?? (err instanceof Error ? err.name : "unknown")} code=${e?.code ?? "?"}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** THI-5319 store repair: drop a stored connected-account id the ACTIVE key
+ *  cannot use (and the onboarded flag with it) so the SQL readiness
+ *  derivation collapses to NOT payout-ready on every surface and re-onboarding
+ *  starts clean. CAS on the stored id: a concurrent get-or-create that already
+ *  stored a NEWER account never loses it. Returns true when this call did
+ *  the clear. */
+export async function clearUnusableStoredAccount(sellerId: string, accountId: string): Promise<boolean> {
+  const r = await pool.query(
+    `UPDATE sellers
+        SET stripe_account_id = NULL, stripe_onboarded_at = NULL
+      WHERE id = $1 AND stripe_account_id = $2`,
+    [sellerId, accountId],
+  );
+  return (r.rowCount ?? 0) === 1;
+}
+
 // THI-5447 — server-side individual preludes (post-create) + shared guards.
 
 /** Maps a Stripe rejection of a prefill call to the typed fail-closed error.
@@ -1031,8 +1105,27 @@ export async function getOrCreateStripeAccount(
   );
   const current = existing.rows[0]?.stripe_account_id;
   if (current) {
-    await syncPayoutCountry(current, sellerId, stripe, chosenCountry);
-    return current;
+    // THI-5319 fail-safe: never trust the stored id alone — the ACTIVE key
+    // must be able to use it (a pre-flip TEST-mode id answers 403
+    // account_invalid under the live key). Definitive mismatch ⇒ clear the
+    // stored id + onboarded flag (payout readiness flips false everywhere)
+    // and fall through to fresh account creation — the clean re-onboard
+    // path. Transient probe failures keep today's behavior unchanged.
+    const probe = await checkStoredAccountUsable(current, stripe);
+    if (!probe.usable && probe.mismatch) {
+      console.error(
+        `[payouts] stored Stripe account ${current} is NOT usable by the active key (${probe.reason}); seller ${sellerId} — clearing stored id + onboarded flag, re-onboarding creates a fresh account (THI-5319 fail-safe)`,
+      );
+      await clearUnusableStoredAccount(sellerId, current);
+    } else {
+      if (!probe.usable) {
+        console.error(
+          `[payouts] stored-account usability probe failed transiently (${probe.reason}) — keeping stored id ${current} for seller ${sellerId}`,
+        );
+      }
+      await syncPayoutCountry(current, sellerId, stripe, chosenCountry, probe.usable ? probe.account : undefined);
+      return current;
+    }
   }
 
   const owner = await pool.query<{ email: string | null }>(

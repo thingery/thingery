@@ -76,10 +76,10 @@ jobs:
               sender: (if $snd == "" then null else $snd end),
               headSha: (if $sha == "" then null else $sha end),
               ts: (now | todateiso8601)}')
-          code=$(curl -s --max-time 20 -o /tmp/pc-pr-wake-resp -w '%{http_code}' \
+          code=$(curl -sS --connect-timeout 5 --max-time 20 -o /tmp/pc-pr-wake-resp -w '%{http_code}' \
             -X POST -H "Authorization: Bearer $PC_HOOK_TOKEN" \
             -H 'Content-Type: application/json' \
-            --data-binary "$payload" "$PC_HOOK_URL") || code=000
+            --data-binary "$payload" "$PC_HOOK_URL") || { echo "curl failed exit=$?"; code=000; }
           echo "paperclip fire http=$code resp=$(head -c 200 /tmp/pc-pr-wake-resp 2>/dev/null || true)"
           # Paperclip's fire endpoint currently answers HTTP 500 AFTER a
           # successful enqueue (response-serialization bug; runs + trigger

@@ -207,9 +207,14 @@ import {
   PayoutSetupEmailRequiredError,
   PayoutSetupCountryRequiredError,
   PayoutSetupCountryNotSupportedError,
+  PayoutPrefillNotAllowedError,
+  isPayoutPrefillRejected,
+  resolvePayoutCountry,
   payoutCountries,
   stripeConfigured,
+  type PayoutAccountPrefill,
 } from "./stripe.js";
+import { normalizeCountryCode } from "./iso3166.js";
 import { reverseTransferForOrder } from "./reversal.js";
 
 const authAttemptLimiter = new RateLimiter(10, 60 * 60_000); // 10 signups/logins per IP per hour
@@ -1007,6 +1012,10 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
   // `started` (a connected account exists) lets the client show setup as in
   // progress before the account.updated webhook sets onboarded. A lookup fault
   // reads as "not started": the setup action stays available.
+  // THI-5447: `entity_type` carries the seller's declared "private individual
+  // / business" choice (our own DB — Stripe never echoes entity_type back) so
+  // the "Selling as" row and the entity-choice step can render without a
+  // second call. Additive field; anonymous shape unchanged.
   const payoutsConfigured = orderFlowConfig().stripePaymentsEnabled;
   const payoutSetup = await getPayoutSetup(seller.id).catch(() => null);
   res.json({
@@ -1019,6 +1028,7 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
         configured: payoutsConfigured,
         started: payoutSetup !== null,
         onboarded: payoutSetup?.onboardedAt != null,
+        entity_type: payoutSetup?.entityType ?? null,
       },
     },
   });
@@ -1125,6 +1135,50 @@ api.get("/payouts/countries", (_req: Request, res: Response) => {
   res.json({ countries: payoutCountries() });
 });
 
+// THI-5447 (Security THI-5356 C2/C3/C4): the seller-confirmed individual
+// prefill slice of the account-session body. Validation mirrors Stripe's own
+// create-time constraints (sandbox-verified shapes on 2026-11-18.endive):
+// legal-name strings, a real calendar DOB (day-in-month checked — Stripe
+// rejects impossible dates with invalid_fields and C1 turns that into a
+// user-facing 422), an https-only business URL (THI-5240 write-path posture),
+// and the address BY ID (ownership + country re-checked server-side below).
+// `selling_as` absent ⇒ baseline create, byte-identical (C2: never inferred).
+const payoutPrefillSchema = z
+  .object({
+    selling_as: z.enum(["individual", "company"]).optional(),
+    profile: z
+      .object({
+        given_name: z.string().trim().min(1).max(200),
+        surname: z.string().trim().min(1).max(200),
+        date_of_birth: z
+          .object({
+            day: z.number().int().min(1).max(31),
+            month: z.number().int().min(1).max(12),
+            year: z.number().int().min(1900).max(new Date().getUTCFullYear()),
+          })
+          .refine(
+            (d) => {
+              const t = Date.UTC(d.year, d.month - 1, d.day);
+              const back = new Date(t);
+              return (
+                back.getUTCFullYear() === d.year &&
+                back.getUTCMonth() === d.month - 1 &&
+                back.getUTCDate() === d.day
+              );
+            },
+            "date_of_birth must be a real calendar date",
+          ),
+        address_id: z.string().uuid(),
+        business_url: z
+          .string()
+          .url()
+          .max(2048)
+          .refine((u) => u.startsWith("https://"), "business_url must be an https URL"),
+      })
+      .optional(),
+  })
+  .passthrough(); // set/country are parsed above; this schema owns its slice only
+
 /** §S2 — POST /api/payouts/account-session
  *  Mints a Stripe v2 account session for the seller's connected account so
  *  the balance page can embed Connect components. Two fixed component sets
@@ -1155,6 +1209,74 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     res.status(400).json({ error: 'set must be "activation" or "balance".', code: "invalid_set" });
     return;
   }
+  // THI-5447 (Security THI-5356 C2/C3, CEO sign-off 1924e982): the explicit
+  // "private individual / business" choice + seller-confirmed prefill fields.
+  // The choice reaches account creation ONLY as this server-side parameter —
+  // it is never inferred from stored data, and absent `selling_as` keeps the
+  // baseline create byte-identical (existing clients unchanged). The address
+  // is referenced BY ID and re-read from the seller's own account_addresses
+  // row (ownership checked here) — the client never ships free-text address
+  // fields, display_name or address-book defaults are never sourced (F1).
+  const prefillParsed = payoutPrefillSchema.safeParse(req.body ?? {});
+  if (!prefillParsed.success) {
+    res.status(400).json({
+      error: prefillParsed.error.issues[0]?.message ?? "Invalid prefill payload.",
+      code: "prefill_invalid",
+    });
+    return;
+  }
+  let prefill: PayoutAccountPrefill | undefined;
+  if (prefillParsed.data.selling_as === "individual") {
+    const p = prefillParsed.data.profile;
+    if (!p) {
+      res.status(400).json({
+        error: "selling_as individual requires the seller-confirmed profile (name, date of birth, address, business URL).",
+        code: "prefill_required",
+      });
+      return;
+    }
+    const addr = await pool.query<{
+      line1: string;
+      city: string;
+      postal_code: string;
+      country: string;
+    }>(
+      "SELECT line1, city, postal_code, country FROM account_addresses WHERE id = $1 AND account_id = $2",
+      [p.address_id, seller.id],
+    );
+    const address = addr.rows[0];
+    if (!address) {
+      // Fail closed: unknown or not-owned address — no account is created.
+      res.status(400).json({ error: "Confirm one of your saved addresses first.", code: "prefill_address_invalid" });
+      return;
+    }
+    // The prefill address must live in the payout country the account will be
+    // created in (Stripe requires individual.address.country = identity.country
+    // — sandbox-verified 400 otherwise). Same resolution the create will use.
+    const resolved = await resolvePayoutCountry(seller.id, country);
+    if (!resolved || normalizeCountryCode(address.country) !== resolved) {
+      res.status(400).json({
+        error: "The chosen address is in a different country than the payout account.",
+        code: "prefill_address_country",
+      });
+      return;
+    }
+    prefill = {
+      entity: "individual",
+      individual: {
+        givenName: p.given_name,
+        surname: p.surname,
+        dateOfBirth: p.date_of_birth,
+        address: { line1: address.line1, city: address.city, postalCode: address.postal_code, country: normalizeCountryCode(address.country) },
+        businessUrl: p.business_url,
+        // Server-derived from the request (clientIp), never client-sent: the
+        // ToS attestation `ip` (C5 posture — the consent fact is ours to record).
+        tosIp: clientIp(req),
+      },
+    };
+  } else if (prefillParsed.data.selling_as === "company") {
+    prefill = { entity: "company" };
+  }
   // THI-5295 payout takeover block (spec docs/specs/passwordless-and-passkeys.md):
   // set by an email-code first-login closure of an unverified account. While
   // set, the WHOLE account-session surface refuses — the activation
@@ -1184,10 +1306,39 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   }
   if (paymentsUnconfigured(res)) return;
   try {
-    const accountId = await getOrCreateStripeAccount(seller.id, getStripe()!, country);
+    const accountId = await getOrCreateStripeAccount(seller.id, getStripe()!, country, prefill);
     const session = await createAccountSession(accountId, set);
     res.json({ client_secret: session.clientSecret, stripe_account_id: session.stripeAccountId });
   } catch (e) {
+    // THI-5447 C1 (fail closed): Stripe rejected the individual declaration or
+    // a server-side prefill write. No undeclared fallback — the seller fixes
+    // the form and retries. The response + audit line carry machine field
+    // PATHS only (never values, never the Stripe body — C5/F2).
+    if (isPayoutPrefillRejected(e)) {
+      logSecurityEvent(
+        { type: "payout_prefill_rejected", route: "/api/payouts/account-session" },
+        { sellerId: seller.id, fields: e.fields },
+      );
+      res.status(422).json({
+        error: "Stripe rejected the details — check the highlighted fields and try again.",
+        code: "prefill_rejected",
+        fields: e.fields,
+      });
+      return;
+    }
+    if (e instanceof PayoutPrefillNotAllowedError) {
+      // C6 guard fired (transfers already active / legacy account): loud, not
+      // user-facing retry — the account is past prefill by definition.
+      logSecurityEvent(
+        { type: "payout_prefill_not_allowed", route: "/api/payouts/account-session" },
+        { sellerId: seller.id },
+      );
+      res.status(409).json({
+        error: "This payout account is already past its setup stage.",
+        code: "prefill_not_allowed",
+      });
+      return;
+    }
     // THI-1681: recoverable seller-side gap (no contact email on the
     // connected account) — same machine code the MCP surface returns.
     if (e instanceof PayoutSetupEmailRequiredError) {

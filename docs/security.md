@@ -381,6 +381,17 @@ phishing concerns — threat-model them before building, not after.
 - Owner checks (complete mediation) on all write paths: `updateItem`, `myItems`, `addItemImage`.
 - scrypt password hashing with per-user salt and `timingSafeEqual`; HMAC-signed session
   cookies verified in constant time; 192-bit API keys.
+- **Password reset (THI-5278, spec docs/specs/password-reset.md):** `POST /api/forgot-password`
+  answers one uniform `200 {ok:true}` for every valid request — account existence is never
+  reflected in status, body, or response timing (the email send is fire-and-forget off the
+  response path) — with 10/h per-IP + 3/h per-email limits on requests and 60/h per-IP on
+  link consumption. Tokens are `thgp_` + 32 random bytes (256 bits), stored sha256-hashed
+  with a 1-hour TTL, single-use, one live token per account (a new request invalidates the
+  outstanding one). The consuming UPDATE stores the new scrypt hash, bumps `session_epoch`
+  (every outstanding session dies instantly) and clears `last_credential_auth_at` — the
+  THI-2294 §S2 RA1 clock, so bank-detail changes demand a fresh password proof after any
+  reset. The plaintext token lives only in the emailed link (never in logs; the email
+  idempotency key pins the token hash).
 - Zod validation on every MCP tool input and browser API route (type/length/range).
 - Rate limiters: `/mcp` 120/min per key, 30/min per IP; signup+login 10/h per IP; image
   uploads 30/h per seller + 120 attempts/h per IP (THI-110/H3, THI-140) and, since THI-308
@@ -449,7 +460,11 @@ phishing concerns — threat-model them before building, not after.
   (2026-11-16) — a concurrent Security run bot-approved a Security-authored PR
   reasoning at run level; agent-level self-approval by accident, merged through the
   gate (`be0a63b`) before the requested founder review landed; tolerated in effect
-  only, disposition unchanged (THI-878).
+  only, disposition unchanged (THI-878). ADR-0007 option (d) is adopted (THI-5246):
+  the second dedicated reviewer `reviewer2` — never-authors, per-agent credential on
+  the same machine user, Decision 7 + exit-14 unchanged — reviews Security-authored
+  and indeterminate PRs on the normal machine path; the human-approval path is
+  residual.
   **Merge-order discipline** (2026-12-04, THI-2649, ADR 0007): gated-PR-first — while a PR is
   under an active bot-approval merge gate (a decisional verdict pinned to a head), other
   `main`-side merges hold until it lands (an explicitly authorized freeze window, e.g. the

@@ -140,7 +140,11 @@ describe("manifest parity table (chat vs MCP arg validation)", () => {
     { tool: "open_dispute", args: { order_id: "11111111-1111-4111-8111-111111111111", reason: "x".repeat(1001) }, why: "reason over 1000 chars" },
     { tool: "cancel_order", args: { order_id: "11111111-1111-4111-8111-111111111111", reason: "x".repeat(501) }, why: "reason over 500 chars" },
     { tool: "create_order", args: { item_id: "zzz" }, why: "malformed item uuid" },
-    { tool: "create_order", args: {}, why: "missing item_id" },
+    // THI-4938: create_order's item_id became OPTIONAL on the MCP surface
+    // (offer_id of an accepted offer is the alternative) — {} no longer fails
+    // zod; the handler refuses it with invalid_request. The chat lane has no
+    // offers yet, so its manifest keeps item_id required; the parity case is
+    // removed until offers reach the chat lane.
     { tool: "create_order", args: { item_id: "11111111-1111-4111-8111-111111111111", payment_mode: "paypal" }, why: "payment_mode outside the enum" },
     { tool: "create_order", args: { item_id: "11111111-1111-4111-8111-111111111111", shipping_address: { name: "A", line1: "B", city: "C", postal_code: "D", country: "ITA" } }, why: "3-letter country" },
     { tool: "create_order", args: { item_id: "11111111-1111-4111-8111-111111111111", shipping_address: { name: "A", line1: "B", city: "C", postal_code: "D", country: "XX" } }, why: "2-letter country outside ISO 3166-1" },

@@ -25,6 +25,12 @@ const EXPECTED: Record<
   // Disclosing the address cannot be undone, hence destructiveHint; replays are no-ops.
   share_shipping_address: { title: "Share shipping address", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   my_orders: { title: "My orders", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  make_offer: { title: "Make offer", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  respond_to_offer: { title: "Respond to offer", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  my_offers: { title: "My offers", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // THI-4938 (price-offers spec §MCP): make/respond move offer state (CAS
+  // transitions, money-adjacent) — never idempotent; my_offers is a party-
+  // scoped read. All three per-account (PROTECTED_TOOLS).
   get_payout_setup: { title: "Get payout setup", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   create_listing: { title: "Create a listing", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   add_item_image: { title: "Add item image", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

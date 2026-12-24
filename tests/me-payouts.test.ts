@@ -30,7 +30,7 @@ async function dbAvailable(): Promise<boolean> {
 
 const available = await dbAvailable();
 
-type MeBody = { seller: null | { payouts?: { configured: boolean; started: boolean; onboarded: boolean } } & Record<string, unknown> };
+type MeBody = { seller: null | { payouts?: { configured: boolean; started: boolean; onboarded: boolean; entity_type?: string | null } } & Record<string, unknown> };
 
 describe.skipIf(!available)("/api/me payouts state", () => {
   let db: pg.Client;
@@ -96,12 +96,14 @@ describe.skipIf(!available)("/api/me payouts state", () => {
   });
 
   it.each([
-    { stripe: false, who: "new", expected: { configured: false, started: false, onboarded: false } },
-    { stripe: false, who: "started", expected: { configured: false, started: true, onboarded: false } },
-    { stripe: false, who: "onboarded", expected: { configured: false, started: true, onboarded: true } },
-    { stripe: true, who: "new", expected: { configured: true, started: false, onboarded: false } },
-    { stripe: true, who: "started", expected: { configured: true, started: true, onboarded: false } },
-    { stripe: true, who: "onboarded", expected: { configured: true, started: true, onboarded: true } },
+    // entity_type (THI-5447): the seller's declared choice — NULL for rows that
+    // predate the feature (started/onboarded fixtures below set no choice).
+    { stripe: false, who: "new", expected: { configured: false, started: false, onboarded: false, entity_type: null } },
+    { stripe: false, who: "started", expected: { configured: false, started: true, onboarded: false, entity_type: null } },
+    { stripe: false, who: "onboarded", expected: { configured: false, started: true, onboarded: true, entity_type: null } },
+    { stripe: true, who: "new", expected: { configured: true, started: false, onboarded: false, entity_type: null } },
+    { stripe: true, who: "started", expected: { configured: true, started: true, onboarded: false, entity_type: null } },
+    { stripe: true, who: "onboarded", expected: { configured: true, started: true, onboarded: true, entity_type: null } },
   ])("payments configured=$stripe, $who seller → $expected", async ({ stripe, who, expected }) => {
     if (stripe) process.env.STRIPE_SECRET_KEY = "sk_test_me_payouts";
     else delete process.env.STRIPE_SECRET_KEY;

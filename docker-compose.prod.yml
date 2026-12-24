@@ -1,6 +1,8 @@
 # Production stack: Postgres (pgvector) + Thingery app + Caddy (automatic HTTPS).
 # See docs/deploy-vps.md for the full runbook.
 #   cp .env.example .env  (edit values)  then:  docker compose -f docker-compose.prod.yml up -d
+# APP_IMAGE_TAG must resolve (THI-5019): .env.example ships APP_IMAGE_TAG=sha-local
+# for the source-build path; set sha-<tag> to pull an exact CI-built pin.
 
 services:
   db:
@@ -24,12 +26,21 @@ services:
     # ghcr.io/thingery/thingery-app:sha-<commit> on every main push, with
     # GIT_COMMIT/BUILD_TIME baked (THI-68), so the deploy wrapper pulls
     # instead of building on-box. APP_IMAGE_TAG is exported by
-    # thingery-deploy.sh (default sha-$(git rev-parse HEAD)); unset here →
-    # "sha-local", so a manual self-hoster `up -d --build` resolves a valid
-    # ref and tags the local build. `build:` stays as the fallback: compose
-    # builds locally when the image is missing everywhere (no registry, or a
-    # registry outage), which keeps the documented on-box path working.
-    image: ghcr.io/thingery/thingery-app:${APP_IMAGE_TAG:-sha-local}
+    # thingery-deploy.sh (default sha-$(git rev-parse HEAD)) and persisted to
+    # the pin file /opt/thingery/.app-image-pin (THI-5019), so non-wrapper
+    # compose callers resolve it too (scripts/app-image-pin.inc.sh).
+    # THI-5019: the old ":${APP_IMAGE_TAG:-sha-local}" default silently built
+    # on-box (THI-3963 pull-only violation) or reused a stale "sha-local"
+    # image (THI-2297) whenever a manual run skipped the export. The :? guard
+    # below fails EVERY compose command (config/pull/up/ps/exec/logs
+    # interpolate the whole file) unless the ref is explicit — set it in .env
+    # (sha-local for a source build) or the environment, or resolve it via
+    # scripts/app-image-pin.inc.sh. Explicit pins (rollback sha-<tag>, §616
+    # recovery exports) are always honored verbatim. `build:` stays as the
+    # fallback: compose builds locally when the image is missing everywhere
+    # (no registry, or a registry outage), which keeps the documented
+    # on-box path working — reachable only with the deliberate sha-local pin.
+    image: "ghcr.io/thingery/thingery-app:${APP_IMAGE_TAG:?THI-5019: set APP_IMAGE_TAG (sha-<tag> to pull a pin, sha-local for a source build) in .env or the environment - refusing to resolve an unpinned app image, which silently builds on-box (THI-3963 pull-only)}"
     build:
       context: .
       # Baked into the image and surfaced on /healthz + site footer (THI-68).

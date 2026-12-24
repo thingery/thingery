@@ -530,6 +530,19 @@ service container and the Docker build) is kept off Docker Hub entirely via the
 org's verbatim ghcr mirrors — see `docs/ci-registry-mirrors.md` (THI-4401). `APP_IMAGE_TAG` in the VPS `.env` pins an arbitrary existing tag (e.g. the
 previous commit's `sha-…`) for an outage-style rollback without a git revert.
 
+**Unpinned compose runs fail closed (THI-5019).** Since the THI-5019 guard, the compose
+file's app image line is `ghcr.io/thingery/thingery-app:${APP_IMAGE_TAG:?…}`: every
+compose command (`config`, `pull`, `up`, `ps`, `exec`, `logs` — all interpolate the whole
+file) aborts non-zero while `APP_IMAGE_TAG` is unset or empty, instead of silently
+resolving `sha-local` (on-box build, THI-3963 pull-only violation) or reusing a stale
+`sha-local` image (THI-2297). Explicit pins keep working verbatim (an `.env` rollback
+pin, a §616 recovery export, or the self-hoster source-build `APP_IMAGE_TAG=sha-local`
+shipped in `.env.example`). The wrapper (which always exports the pin) and the
+`docker compose`-calling scripts (`scripts/daily-metrics.sh`, `metrics-rollup.sh`,
+`weekly-tool-calls.sh`, `check-fixture-leaks.sh` — they resolve env → pin file
+`/opt/thingery/.app-image-pin` → running container via `scripts/app-image-pin.inc.sh`)
+are unaffected.
+
 **Digest-pinned deploys (THI-3442, review finding 8 on THI-3440).** Tags are mutable:
 anything with `packages: write` on the package can re-push `sha-<commit>` with different
 content. So the build job reads back the registry digest of the image it just pushed and
@@ -619,8 +632,12 @@ docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.we
 
 After any manual recreate, verify `/healthz` reports the expected `commit`/`buildTime`
 and the running image tag matches the latest green pipeline deploy (or the intentional
-rollback pin). The `:-sha-local` default itself is a known footgun; replacing it with a
-fail-closed default is a separate tracked decision, not bundled here.
+rollback pin). Since THI-5019 this rule is **enforced by compose**: the `:-sha-local`
+fallback is gone (`${APP_IMAGE_TAG:?…}` hard-fails every unpinned compose command with
+the THI-5019 error), so a skipped export aborts loudly before touching the stack instead
+of silently recreating on a stale `sha-local` build. The `export` line above stays the
+way to run manual recreates; scripts that invoke compose resolve the same pin via
+`scripts/app-image-pin.inc.sh`.
 
 One-time upgrade note (THI-1706): since the compose network went IPv6-enabled
 (see the `networks:` block in `docker-compose.prod.yml`), the first

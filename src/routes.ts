@@ -1753,6 +1753,7 @@ function sendOfferError(res: Response, e: unknown): boolean {
       own_item: 409,
       item_unavailable: 409,
       illegal: 409,
+      offer_expired: 409,
       offer_too_low: 422,
       offer_limit_open: 422,
       offer_limit_listing: 422,

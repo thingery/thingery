@@ -2,8 +2,8 @@
 
 ## Posture
 
-Board decision 2026-12-24 (batch session item 22, THI-5446 rejected with this
-rationale): **no paid GitHub Actions billing is in force.** GitHub-hosted
+No paid GitHub Actions billing is in force (THI-5446 rejection rationale,
+2026-12-24): GitHub-hosted
 minutes are used only within the free monthly quota (2,000 min/mo, private
 repos), and that quota is treated as effectively spent. Since the THI-5654
 migration (December 2026) **every workflow in this repository runs on the
@@ -18,9 +18,9 @@ box without explicit board go (THI-5509 hold).
 ## Runner
 
 - Single self-hosted runner: `thinkpad-x270`, labels `[self-hosted, linux,
-  x64]`, one job at a time (one runner process). It also hosts production
-  support infra and the Paperclip daemon — every CI change must respect its
-  load and disk budget.
+  x64]`, one job at a time (one runner process). It also hosts live
+  production-support infrastructure and agent workloads — every CI change
+  must respect its load and disk budget.
 - Thermal/load reality (THI-5509): 2C/4T, known throttling around 77-78 °C.
   CI is serialized by the runner; workflow-level concurrency shapes the
   queue only.

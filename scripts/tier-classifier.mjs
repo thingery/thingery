@@ -154,6 +154,7 @@ export const T2_NAME_CLASSES = [
  * have fired, for T0. */
 export const T0_PATH_GLOBS = [
   "docs/**", // minus the T2 doc paths — those already fired in step 1
+  "docs-site/**", // docs-site tree (F1, THI-5559 dry-run): pure docs, no T2 name-classes fire
   "README*",
   "CHANGELOG*",
   "LICENSE",

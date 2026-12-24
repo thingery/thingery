@@ -37,6 +37,9 @@ describe("glob engine", () => {
     expect(globToRegExp("**/migrations/**").test("migrations/x.sql")).toBe(true);
     expect(globToRegExp("docs/security*.md").test("docs/security-review.md")).toBe(true);
     expect(globToRegExp("docs/security*.md").test("docs/adr/security-review.md")).toBe(false);
+    expect(globToRegExp("docs-site/**").test("docs-site/guides/share-your-listing.mdx")).toBe(true);
+    expect(globToRegExp("docs-site/**").test("docs-site/docs.json")).toBe(true);
+    expect(globToRegExp("docs-site/**").test("docs/guide.md")).toBe(false);
     expect(globToRegExp("**/*.test.*").test("tests/a.test.ts")).toBe(true);
     expect(globToRegExp("**/*.test.*").test("src/a.ts")).toBe(false);
     expect(globToRegExp("apps/web/src/app/(account)/account/billing/**").test("apps/web/src/app/(account)/account/billing/x.ts")).toBe(true);
@@ -75,6 +78,28 @@ describe("incident replay", () => {
     });
     expect(r.tier).toBe("T0");
     expect(r.s2Audit).toBe(false);
+  });
+
+  test("docs-site docs.json is T0 (F1, THI-5559 dry-run replay of PR #708)", () => {
+    const r = classifyChange({
+      paths: ["docs-site/docs.json"],
+      addedLines: [{ path: "docs-site/docs.json", text: "{ \"title\": \"Guides\" }" }],
+      ...NONE,
+    });
+    expect(r.tier).toBe("T0");
+    expect(r.s2Audit).toBe(false);
+    expect(r.reasons.join(" ")).not.toContain("t2:");
+  });
+
+  test("docs-site guide mdx is T0 (F1, THI-5559 dry-run replay of PR #708)", () => {
+    const r = classifyChange({
+      paths: ["docs-site/guides/share-your-listing.mdx"],
+      addedLines: [{ path: "docs-site/guides/share-your-listing.mdx", text: "Share your listing guide." }],
+      ...NONE,
+    });
+    expect(r.tier).toBe("T0");
+    expect(r.s2Audit).toBe(false);
+    expect(r.reasons.join(" ")).not.toContain("t2:");
   });
 
   test("dependabot manifest+lockfile bump is T0", () => {

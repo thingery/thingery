@@ -647,6 +647,91 @@ export async function retrieveRefund(
 export interface PayoutSetup {
   stripeAccountId: string;
   onboardedAt: Date | null;
+  /** THI-5447: the entity the seller declared at account creation
+   *  ("individual" | "company"); null when the account predates the choice or
+   *  was created without one (baseline/MCP path). Stripe Accounts v2
+   *  `entity_type` is WRITE-ONLY (never echoed back — THI-5355 sandbox), so
+   *  the seller's choice is tracked in our own DB (sellers.payout_entity_type)
+   *  and is never read back from Stripe. */
+  entityType: "individual" | "company" | null;
+}
+
+// ---------------------------------------------------------------------------
+// THI-5447 — individual prefill for payout onboarding (parent THI-5352;
+// Security THI-5356 APPROVE CONDITIONAL C1–C7; CEO sign-off 1924e982). The
+// seller explicitly chooses "private individual or business" in the activation
+// flow BEFORE account creation (C2); choosing individual lets us pre-declare
+// the entity and prefill ONLY the seller-confirmed legal name + the explicitly
+// chosen address (C3), converting 13 user steps into 4 + document verification
+// (THI-5355). Every live-API shape below was re-verified on the production pin
+// 2026-11-18.endive in Stripe test mode (THI-5447 progress comment 2c4ca1a3).
+
+/** The entity a seller declares for their payout account. */
+export type PayoutEntityType = "individual" | "company";
+
+/** Seller-confirmed individual prefill (Security THI-5356 C3/C4). Every field
+ *  is captured explicitly in the activation flow and parameterized through the
+ *  route — never sourced from `display_name`, the profile JSONB, address-book
+ *  defaults, or any other stored guess (F1: no legal-name source exists in the
+ *  DB, so it is always seller-typed). The address arrives as an id referencing
+ *  the seller's OWN account_addresses row (ownership + country validated
+ *  server-side in routes.ts before this struct is built). */
+export interface IndividualPayoutPrefill {
+  givenName: string;
+  surname: string;
+  /** Server-side write after create (CEO resolution 1924e982); validated as a
+   *  real calendar date by the route. */
+  dateOfBirth: { day: number; month: number; year: number };
+  /** The seller-confirmed address. Country equals the account country (route
+   *  enforces); required at create whenever `identity.individual` is keyed
+   *  (sandbox: 400 invalid_fields without it). */
+  address: { line1: string; city: string; postalCode: string; country: string };
+  /** Prefilled with the seller's Thingery profile URL, seller-editable
+   *  (CEO resolution 1924e982); https-only, route-validated. Accepted at
+   *  create — requirements never re-ask it (sandbox-verified). */
+  businessUrl: string;
+  /** The client IP at consent time (server-derived via clientIp(req), never
+   *  client-sent) — the ToS attestation `ip`. */
+  tosIp: string;
+}
+
+/** Explicit prefill options for account creation. Absent ⇒ today's baseline
+ *  create with byte-identical params — every existing caller (MCP
+ *  get_payout_setup, hosted-link mode) is unchanged (API evolution). */
+export interface PayoutAccountPrefill {
+  entity: PayoutEntityType;
+  /** Required when entity is "individual" (C2: never applied silently);
+   *  ignored for "company" — the business path keeps today's baseline shape
+   *  with no individual prefill (CEO resolution 1924e982). */
+  individual?: IndividualPayoutPrefill;
+}
+
+/** THI-5447 C1 (fail closed): Stripe rejected the individual declaration or a
+ *  server-side prefill write. The account is NEVER created undeclared as a
+ *  fallback — the seller fixes the form and retries. `fields` carries machine
+ *  field PATHS only, never values and never the raw Stripe body: the API
+ *  response and the security-event log line stay PII-free (C5/Security F2). */
+export class PayoutPrefillRejectedError extends Error {
+  constructor(
+    readonly fields: string[],
+    detail: string,
+  ) {
+    super(`payout prefill rejected by Stripe (${fields.join(", ") || "unspecified fields"}): ${detail}`);
+    this.name = "PayoutPrefillRejectedError";
+  }
+}
+
+/** THI-5447 C6: a prefill write was refused because the account is past
+ *  pre-onboarding (transfers capability active, or a legacy v1 account).
+ *  Structurally protects in-progress live accounts (THI-358). */
+export class PayoutPrefillNotAllowedError extends Error {
+  constructor(
+    readonly stripeAccountId: string,
+    detail: string,
+  ) {
+    super(`payout prefill not allowed for ${stripeAccountId}: ${detail}`);
+    this.name = "PayoutPrefillNotAllowedError";
+  }
 }
 
 /** v2 recipient accounts require a contact email (sandbox-verified 400
@@ -768,8 +853,11 @@ export function payoutCountries(): string[] {
   return [...(orderFlowConfig().sellerCountryAllowlist ?? ISO3166_ALPHA2)].sort();
 }
 
-/** A saved address wins over the seller's pick; a pick must be supported. */
-async function resolvePayoutCountry(sellerId: string, chosen: string | undefined): Promise<string | null> {
+/** A saved address wins over the seller's pick; a pick must be supported.
+ *  Exported for the THI-5447 account-session route: the seller-confirmed
+ *  prefill address must live in the resolved payout country (fail closed on
+ *  mismatch before any Stripe call). */
+export async function resolvePayoutCountry(sellerId: string, chosen: string | undefined): Promise<string | null> {
   const saved = await payoutCountryFor(sellerId);
   if (saved || !chosen) return saved;
   const country = normalizeCountryCode(chosen);
@@ -820,6 +908,97 @@ async function syncPayoutCountry(
   }
 }
 
+// ---------------------------------------------------------------------------
+// THI-5447 — server-side individual preludes (post-create) + shared guards.
+
+/** Maps a Stripe rejection of a prefill call to the typed fail-closed error.
+ *  The sandbox-probed machine shape (pin 2026-11-18.endive) is
+ *  `error.code: "invalid_fields"` + `error.invalid_fields[]: {field, message}`.
+ *  Only field NAMES survive into the error — never values, never the raw
+ *  message (C5: the API response and log lines stay PII-free). Non-
+ *  invalid_fields rejections (transport, auth, unknown) pass through unchanged
+ *  so the existing transport/5xx mapping keeps handling them. */
+function payoutPrefillRejectedFromStripe(e: unknown): unknown {
+  const raw = (e as { raw?: { code?: unknown; invalid_fields?: unknown } })?.raw;
+  const direct = (e as { code?: unknown })?.code;
+  const code = typeof direct === "string" && direct ? direct : typeof raw?.code === "string" ? raw.code : undefined;
+  if (code !== "invalid_fields") return e;
+  const fieldsRaw = Array.isArray(raw?.invalid_fields) ? raw?.invalid_fields : [];
+  const fields = fieldsRaw
+    .map((f) => (typeof (f as { field?: unknown })?.field === "string" ? ((f as { field: string }).field) : ""))
+    .filter(Boolean);
+  return new PayoutPrefillRejectedError(fields, "stripe invalid_fields rejection");
+}
+
+/** True when the rejection is Stripe's machine `invalid_fields` code (C1). */
+export function isPayoutPrefillRejected(e: unknown): e is PayoutPrefillRejectedError {
+  return e instanceof PayoutPrefillRejectedError;
+}
+
+/** THI-5447 C6: the shared rule for EVERY prefill write — pre-onboarding
+ *  accounts only. Refuses legacy v1 accounts (hands off) and any account whose
+ *  transfers capability is already active, structurally protecting in-progress
+ *  live accounts (THI-358). syncPayoutCountry keeps its own no-op swallow of
+ *  the same rule; this version is fail-closed for the prefill paths. */
+async function assertPrefillAllowed(accountId: string, stripe: Stripe): Promise<void> {
+  const acct = await stripe.accounts.retrieve(accountId);
+  if (acct.type !== "none") throw new PayoutPrefillNotAllowedError(accountId, "legacy v1 account");
+  if (acct.capabilities?.transfers === "active") {
+    throw new PayoutPrefillNotAllowedError(accountId, "transfers capability active — pre-onboarding only");
+  }
+}
+
+/** THI-5447 (CEO resolution 1924e982): the server-side individual preludes —
+ *  DOB (collected in our activation flow) and the ToS attestation (date +
+ *  consent IP) — in ONE update call. Sandbox-verified 200 on pin
+ *  2026-11-18.endive; final state afterwards is exactly one user step (bank
+ *  details), the identity document arriving as the last gate. */
+async function applyIndividualPreludes(
+  accountId: string,
+  prefill: IndividualPayoutPrefill,
+  stripe: Stripe,
+): Promise<void> {
+  await assertPrefillAllowed(accountId, stripe);
+  // RFC 3339 timestamp; Stripe rejects date-only strings and future dates
+  // (sandbox probes). Clock skew is covered by truncating to the second and
+  // letting the server clock be authoritative — it is OUR attestation clock.
+  const tosDate = `${new Date().toISOString().slice(0, 19)}Z`;
+  try {
+    await stripe.v2.core.accounts.update(accountId, {
+      identity: {
+        individual: { date_of_birth: prefill.dateOfBirth },
+        attestations: { terms_of_service: { account: { date: tosDate, ip: prefill.tosIp } } },
+      },
+    });
+  } catch (e) {
+    throw payoutPrefillRejectedFromStripe(e);
+  }
+}
+
+/** THI-5447 C5 (Security F2): the ONLY safe shape for any log or alert line
+ *  that might echo an account create/update response — ids and capability
+ *  state, never identity fields. Anything that wants to log an account body
+ *  must go through this redaction. */
+export function redactStripeAccount(account: unknown): Record<string, unknown> {
+  const a = (account ?? {}) as {
+    id?: unknown;
+    country?: unknown;
+    type?: unknown;
+    closed?: unknown;
+    capabilities?: { transfers?: unknown };
+  };
+  return {
+    id: typeof a.id === "string" ? a.id : undefined,
+    country: typeof a.country === "string" ? a.country : undefined,
+    type: typeof a.type === "string" ? a.type : undefined,
+    closed: a.closed === true,
+    transfers_active: a.capabilities?.transfers === "active",
+    // Deliberately NOTHING else: no identity, no requirements bodies, no
+    // individual person objects — those carry name/address PII once the
+    // prefill ships (Security THI-5356 F2).
+  };
+}
+
 /**
  * The seller's connected-account id, creating a v2 recipient account once
  * (THI-1681: Accounts v2 — marketplace recipient configuration, transfers
@@ -829,6 +1008,13 @@ async function syncPayoutCountry(
  * Concurrent calls can briefly create two accounts; the UPDATE…WHERE NULL
  * arbitration keeps exactly one stored — the loser account stays unused in
  * Stripe (harmless; cleaned up by the seller's own Stripe dashboard).
+ * THI-5447: an explicit `prefill` pre-declares the entity (C2 — never applied
+ *  silently; absent prefill keeps byte-identical baseline params so the MCP
+ *  surface and hosted-link mode are unchanged) and, for individuals, prefills
+ *  ONLY the seller-confirmed legal name + explicitly chosen address (C3) plus
+ *  the profile URL, then writes DOB + ToS attestation server-side. C1: any
+ *  Stripe rejection of the declaration or preludes throws
+ *  PayoutPrefillRejectedError — never a silent undeclared fallback create.
  * Throws PayoutSetupEmailRequiredError when the seller has no email (v2
  * requires contact_email), PayoutSetupCountryRequiredError when neither a
  * saved address nor `chosenCountry` names a country.
@@ -837,6 +1023,7 @@ export async function getOrCreateStripeAccount(
   sellerId: string,
   stripe: Stripe = getStripe() ?? undefined!,
   chosenCountry?: string,
+  prefill?: PayoutAccountPrefill,
 ): Promise<string> {
   const existing = await pool.query<{ stripe_account_id: string | null }>(
     "SELECT stripe_account_id FROM sellers WHERE id = $1",
@@ -857,8 +1044,23 @@ export async function getOrCreateStripeAccount(
 
   // THI-1678 (parent decision 2026-11-26): v2 account creation carries the
   // seller's country (v1 sent none and Stripe defaulted it to the platform's
-  // Estonia), and it is never defaulted. include keeps identity + recipient state in the create response
-  // so the arbitration loser is fully described in logs.
+  // Estonia), and it is never defaulted.
+  // THI-5447 C2: the individual declaration exists ONLY when the route
+  // parameterized it. `entity_type` is write-only in Stripe (never echoed
+  // back, THI-5355), so the choice is stored in sellers.payout_entity_type in
+  // the same arbitration UPDATE that stores the account id.
+  // THI-5447 C4 (exact field list, sandbox-verified on 2026-11-18.endive):
+  //   identity.entity_type = "individual"            — write-only declaration
+  //   identity.individual.given_name / surname       — seller-typed legal name
+  //   identity.individual.address.{line1, city, postal_code, country} — the
+  //     explicitly chosen address; address.country is REQUIRED at create when
+  //     identity.individual is keyed (400 without it) and equals the account
+  //     country, so it adds no seller collection
+  //   defaults.profile.business_url                  — accepted at create; the
+  //     requirements list never re-asks it (sandbox: 6 user entries after)
+  // Nothing else: no phone, no address state/line2, no DOB at create (written
+  // server-side post-create), no ToS at create (written post-create with the
+  // consent IP). See IndividualPayoutPrefill for the source rules (C3).
   // THI-2294 SB-1 (seller-balance spec §S1/§S10): under the deployment flag
   // new accounts are `dashboard: "none"` — no Stripe login, ever; Thingery
   // collects requirements on its own page. The v2 recipient shape is
@@ -869,20 +1071,60 @@ export async function getOrCreateStripeAccount(
   const manualPayouts = orderFlowConfig().sellerManualPayouts;
   const country = await resolvePayoutCountry(sellerId, chosenCountry);
   if (!country) throw new PayoutSetupCountryRequiredError();
-  const account = await stripe.v2.core.accounts.create({
-    dashboard: manualPayouts ? "none" : "express",
-    identity: { country },
+  if (prefill?.entity === "individual" && !prefill.individual) {
+    // C2 fail closed: an individual declaration without seller-confirmed data
+    // is a caller bug, not a baseline-create situation.
+    throw new PayoutPrefillRejectedError([], "individual entity requested without seller-confirmed prefill fields");
+  }
+  const individual = prefill?.entity === "individual" ? prefill.individual : undefined;
+  const createParams: Stripe.V2.Core.AccountCreateParams = {
+    dashboard: manualPayouts ? ("none" as const) : ("express" as const),
+    identity: individual
+      ? {
+          country,
+          entity_type: "individual" as const,
+          individual: {
+            given_name: individual.givenName,
+            surname: individual.surname,
+            address: {
+              line1: individual.address.line1,
+              city: individual.address.city,
+              postal_code: individual.address.postalCode,
+              country: individual.address.country,
+            },
+          },
+        }
+      : { country },
     contact_email: email,
     metadata: { seller_id: sellerId },
-    defaults: { responsibilities: { fees_collector: "application", losses_collector: "application" } },
+    defaults: {
+      responsibilities: { fees_collector: "application" as const, losses_collector: "application" as const },
+      ...(individual ? { profile: { business_url: individual.businessUrl } } : {}),
+    },
     configuration: {
       recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } },
     },
-    include: ["configuration.recipient", "identity"],
-  });
+    // THI-5447 C5 (Security THI-5356 F2): "identity" is DROPPED from include.
+    // It existed "so the arbitration loser is fully described in logs", but no
+    // log line ever consumed the response body — and once identity carries
+    // name/address, any echo would write plaintext PII into nightly-backed
+    // VPS logs. The response can no longer carry identity fields at all; any
+    // future logging goes through redactStripeAccount().
+    include: ["configuration.recipient"],
+  };
+  let account;
+  try {
+    account = await stripe.v2.core.accounts.create(createParams);
+  } catch (e) {
+    // C1 fail closed: a Stripe rejection of the declaration never falls back
+    // to a baseline (undeclared) create — the machine error maps to
+    // PayoutPrefillRejectedError and the seller fixes the form.
+    if (individual) throw payoutPrefillRejectedFromStripe(e);
+    throw e;
+  }
   const won = await pool.query(
-    "UPDATE sellers SET stripe_account_id = $2 WHERE id = $1 AND stripe_account_id IS NULL",
-    [sellerId, account.id],
+    "UPDATE sellers SET stripe_account_id = $2, payout_entity_type = COALESCE($3, payout_entity_type) WHERE id = $1 AND stripe_account_id IS NULL",
+    [sellerId, account.id, prefill?.entity ?? null],
   );
   if (won.rowCount === 1) {
     if (manualPayouts) {
@@ -892,6 +1134,15 @@ export async function getOrCreateStripeAccount(
       // is stored FIRST (no orphan-account churn on retry) and a failure
       // throws the explicit not-activation-ready error — fail closed.
       await setManualPayoutSchedule(account.id, stripe);
+    }
+    if (individual) {
+      // THI-5447 (CEO 1924e982): DOB and the ToS attestation are written
+      // server-side right after create — the sandbox-measured final state
+      // leaves exactly one user step (bank details) before the identity
+      // document. Failure is fail closed (PayoutPrefillRejectedError): the
+      // account exists, so a retry mints the session and Stripe's embedded
+      // form asks the remaining steps — degraded, never silently undeclared.
+      await applyIndividualPreludes(account.id, individual, stripe);
     }
     return account.id;
   }
@@ -958,13 +1209,23 @@ export async function createOnboardingLink(
 
 /** Payout readiness snapshot for tool responses (onboarded_at set by PR-6). */
 export async function getPayoutSetup(sellerId: string): Promise<PayoutSetup | null> {
-  const r = await pool.query<{ stripe_account_id: string | null; stripe_onboarded_at: Date | null }>(
-    "SELECT stripe_account_id, stripe_onboarded_at FROM sellers WHERE id = $1",
+  const r = await pool.query<{
+    stripe_account_id: string | null;
+    stripe_onboarded_at: Date | null;
+    payout_entity_type: string | null;
+  }>(
+    "SELECT stripe_account_id, stripe_onboarded_at, payout_entity_type FROM sellers WHERE id = $1",
     [sellerId],
   );
   const row = r.rows[0];
   if (!row?.stripe_account_id) return null;
-  return { stripeAccountId: row.stripe_account_id, onboardedAt: row.stripe_onboarded_at };
+  return {
+    stripeAccountId: row.stripe_account_id,
+    onboardedAt: row.stripe_onboarded_at,
+    // THI-5447: our own DB is the only source of truth for the declared
+    // entity (Stripe never echoes entity_type back — THI-5355).
+    entityType: row.payout_entity_type === "individual" || row.payout_entity_type === "company" ? row.payout_entity_type : null,
+  };
 }
 
 /** payments_not_configured guard shared by every stripe-mode surface. */

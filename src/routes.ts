@@ -24,8 +24,14 @@ import {
   EMAIL_VERIFICATION_TOKEN_RE,
   EMAIL_VERIFICATION_TTL_S,
   emailVerificationTokenHash,
+  hashPassword,
   issueEmailVerification,
+  passwordResetTokenHash,
+  PASSWORD_RESET_TOKEN_RE,
+  PASSWORD_RESET_TTL_S,
   regenerateApiKey,
+  requestPasswordReset,
+  resetPassword,
   sellerFromSession,
   sellerFromSessionBearer,
   hasFreshCredentialAuth,
@@ -38,8 +44,29 @@ import {
   type SignupRow,
 } from "./auth.js";
 import { sendMail, type MailMessage } from "./mailer.js";
+import {
+  LOGIN_CHALLENGE_COOKIE,
+  LOGIN_CHALLENGE_COOKIE_TTL_S,
+  LOGIN_CODE_TTL_S,
+  completeLoginSignup,
+  emailCodeEnabled,
+  parseChallengeCookie,
+  sendLoginCodeEmail,
+  startLoginChallenge,
+  verifyLoginCode,
+} from "./login-codes.js";
+import {
+  listPasskeys,
+  loginOptions,
+  passkeyEnabled,
+  registerOptionsForSeller,
+  registerPasskeyForSeller,
+  removePassword,
+  deletePasskey,
+  verifyPasskeyLogin,
+} from "./passkeys.js";
 import { screenDisplayName, DISPLAY_NAME_CONTACT_MESSAGE } from "./contact-scrub.js";
-import { renderEmailVerification } from "./notify/templates.js";
+import { renderEmailVerification, renderPasswordReset } from "./notify/templates.js";
 import { parseNotificationPrefs, sanitizePrefsUpdate } from "./notify/prefs.js";
 import { verifyDigestUnsubscribeToken } from "./notify/digest.js";
 import { planAccountNotification } from "./notify/items.js";
@@ -110,6 +137,7 @@ import {
 import { createWantedWithAlert, wantedCreateSchema, wantedEditShape, wantedWriteLimiter } from "./wanted-writes.js";
 import {
   addressWriteLimiter,
+  defaultAddress,
   deleteAddress,
   listAddresses,
   saveAddress,
@@ -119,6 +147,19 @@ import {
   AddressValidationError,
   type AccountAddressRow,
 } from "./addresses.js";
+// Price-offer engine + lifecycle (spec docs/specs/price-offers.md; THI-4939
+// routes spec): the web routes below are thin HTTP wrappers — every rule
+// (bounds, caps, floor/auto-accept, party rights, one-pending invariant)
+// lives in the core modules, never duplicated here.
+import {
+  createOffer,
+  saveOfferSettings,
+  OfferError,
+  MAX_MONEY_CENTS,
+  type OfferRow,
+} from "./offers.js";
+import { acceptOffer, rejectOffer, cancelOffer, counterOffer } from "./offers-lifecycle.js";
+import { partyDisplayName } from "./display-names.js";
 import { CountryCodeError, isIsoCountryCode } from "./countries.js";
 // THI-3706 P2 spec §5.1 (P3-b): the write-time charset check and the readiness
 // predicate both come from the ONE shared definition (src/paypal-direct.ts) —
@@ -149,6 +190,8 @@ import { resolveCategory, categoryFilterNames } from "./categories.js";
 import { runShopManually } from "./sync/scheduler.js";
 import { stepAvailability, type AvailState } from "./sync/state-machine.js";
 import { applyTransition, IllegalTransitionError, settleNothingDueRefund, type OrderRow } from "./orders.js";
+import { voidLabel } from "./label-void.js"; // D5 admin void (label-void spec, THI-4124)
+import { OrderFlowError } from "./order-flow.js";
 import { logSecurityEvent } from "./security-events.js";
 import {
   emailVerifiedPage,
@@ -178,9 +221,14 @@ import {
   PayoutSetupEmailRequiredError,
   PayoutSetupCountryRequiredError,
   PayoutSetupCountryNotSupportedError,
+  PayoutPrefillNotAllowedError,
+  isPayoutPrefillRejected,
+  resolvePayoutCountry,
   payoutCountries,
   stripeConfigured,
+  type PayoutAccountPrefill,
 } from "./stripe.js";
+import { normalizeCountryCode } from "./iso3166.js";
 import { reverseTransferForOrder } from "./reversal.js";
 
 const authAttemptLimiter = new RateLimiter(10, 60 * 60_000); // 10 signups/logins per IP per hour
@@ -207,6 +255,31 @@ export const llmCredentialLimiter = new RateLimiter(10, 60 * 60_000); // 10 BYO 
 export const chatgptConnectLimiter = new RateLimiter(10, 60 * 60_000); // 10 ChatGPT connect starts per seller per hour (THI-193 §3.2)
 const emailVerifyLimiter = new RateLimiter(60, 60 * 60_000); // 60 verify-link attempts per IP per hour (THI-762 — link-consumption surface; tokens are unguessable, the cap protects the DB)
 const emailResendLimiter = new RateLimiter(3, 60 * 60_000); // 3 verification resends per seller per hour (THI-762)
+// THI-5278 (spec docs/specs/password-reset.md): reset-flow limits — the request
+// surface is an unauthenticated email trigger, so it gets the auth-attempt
+// posture (10/h per IP, its own bucket so a reset flood cannot lock login and
+// vice versa) plus a per-address cap (3/h) against targeted spam; the
+// consumption surface mirrors verify-link consumption (60/h per IP — tokens
+// are unguessable, the cap protects the DB).
+const passwordResetReqIpLimiter = new RateLimiter(10, 60 * 60_000);
+const passwordResetReqEmailLimiter = new RateLimiter(3, 60 * 60_000);
+const passwordResetUseLimiter = new RateLimiter(60, 60 * 60_000);
+
+// THI-5295 (spec docs/specs/passwordless-and-passkeys.md): email-code
+// sign-in limiters. start: 10 per IP per hour (the per-EMAIL caps — 1/min,
+// 5/hour — live in the login_challenges table, so they survive restarts and
+// answer identically for known and unknown addresses). verify: 60 per IP
+// per hour (a wrong code already burns one of the challenge's five
+// attempts, so this only stops IP-level sweeping across challenges).
+const loginCodeStartLimiter = new RateLimiter(10, 60 * 60_000);
+const loginCodeVerifyLimiter = new RateLimiter(60, 60 * 60_000);
+// THI-5295 PR 3 passkey limiters. Auth options: 60 per IP per hour (each
+// request inserts one challenge row — the cap bounds row churn; assertions
+// against them additionally draw from authAttemptLimiter like every other
+// sign-in). Management: 30 per seller per hour (options+verify+list+delete
+// share one bucket — settings-page scale with room to spare).
+const passkeyAuthOptionsLimiter = new RateLimiter(60, 60 * 60_000);
+const passkeyManageLimiter = new RateLimiter(30, 60 * 60_000);
 // Saved-address reads for the settings screen (spec docs/specs/saved-addresses.md,
 // rollout step 3): reads share the existing authenticated-limits posture
 // (240/h per seller, same class as notifications). Writes do NOT use this —
@@ -219,6 +292,13 @@ const addressesReadLimiter = new RateLimiter(240, 60 * 60_000);
 // bound scripted churn on a payment-adjacent identity field. One bucket for
 // GET/PUT/DELETE (one slug, one route family).
 const paypalSettingsLimiter = new RateLimiter(60, 60 * 60_000);
+// THI-4939 routes spec: offer inbox reads share the notifications read class
+// (240/h — cheap session-scoped SELECT); offer moves (create/respond) are
+// rare human actions — the payout-transfer class (10/h); settings reads and
+// the PUT share one profile-write bucket (60/h, preferences precedent).
+const offersReadLimiter = new RateLimiter(240, 60 * 60_000);
+const offersWriteLimiter = new RateLimiter(10, 60 * 60_000);
+const offerSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 
 /** Public base for email links (THI-760 plan §3): NOTIFY_PUBLIC_BASE_URL
  * overrides, PUBLIC_BASE_URL next, then the dev default — dry-run bodies need
@@ -250,8 +330,40 @@ function verificationEmailMessage(to: string, token: string): MailMessage {
   };
 }
 
+/** Builds the password-reset email exactly once per send site (THI-5278).
+ * The idempotency key pins the send to this specific token via its HASH — the
+ * plaintext token is never logged anywhere (DryRunMailer logs metadata only,
+ * and this key is what it would log). */
+function passwordResetEmailMessage(to: string, token: string): MailMessage {
+  const resetUrl = `${emailLinkBase()}/reset-password.html?token=${encodeURIComponent(token)}`;
+  const rendered = renderPasswordReset({
+    resetUrl,
+    ttlMinutes: Math.round(PASSWORD_RESET_TTL_S / 60),
+  });
+  return {
+    to,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    idempotencyKey: `password-reset:${passwordResetTokenHash(token)}`,
+  };
+}
+
 function clientIp(req: Request): string {
   return req.ip ?? "unknown";
+}
+
+/** Minimal Cookie-header reader (same 8-line posture as auth.ts's private
+ *  readCookie — no cookie-parser dependency; only the challenge cookie is
+ *  read here, the session cookie keeps its own reader in auth.ts). */
+function readCookieHeader(req: Request, name: string): string | undefined {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return rest.join("=");
+  }
+  return undefined;
 }
 
 export const api = express.Router();
@@ -402,6 +514,501 @@ api.post("/logout", (_req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+// THI-5278 (spec docs/specs/password-reset.md): forgot-password request.
+// UNIFORM response — every syntactically valid request gets the same 200
+// {ok:true} whether or not the account exists: status, body, content-type are
+// identical and the email send is fire-and-forget OFF the response path, so
+// neither body nor timing can leak account existence (the spec's no-enumeration
+// invariant; the test pins the send-in-flight property). For unknown addresses
+// requestPasswordReset does the same indexed SELECT and nothing else.
+api.post("/forgot-password", asyncHandler(async (req: Request, res: Response) => {
+  if (!passwordResetReqIpLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/forgot-password" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const parsed = z.object({ email: z.string().email().max(200) }).safeParse(req.body);
+  if (!parsed.success) {
+    // Generic 400 — no hint about account existence (a malformed body is not
+    // a reset request; the uniform body only applies to valid ones).
+    res.status(400).json({ error: "A valid email address is required." });
+    return;
+  }
+  const email = parsed.data.email.toLowerCase();
+  if (!passwordResetReqEmailLimiter.allow(`email:${email}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/forgot-password" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const outcome = await requestPasswordReset(email);
+  if (outcome.status === "issued") {
+    logSecurityEvent({ type: "password_reset_requested", outcome: "sent" }, { ip: clientIp(req) });
+    // Fire-and-forget by design (spec §Decision 1): the token UPDATE already
+    // committed, so a mailer fault is a delivery problem, not a request
+    // failure — and keeping the send off the response path is what makes the
+    // existing/non-existing timing comparable (no provider round-trip gap).
+    void sendMail(passwordResetEmailMessage(outcome.email, outcome.token)).catch((err) => {
+      console.error("password reset email send failed (ignored):", err);
+    });
+  } else {
+    logSecurityEvent({ type: "password_reset_requested", outcome: "unknown_email" }, { ip: clientIp(req) });
+  }
+  // Show-once dev surfacing (same rule as signup): the plaintext token appears
+  // in a response only outside production, so tests/devs can complete the flow
+  // without a mailer. Production returns exactly { ok: true } — always.
+  if (outcome.status === "issued" && process.env.NODE_ENV !== "production") {
+    res.set("Cache-Control", "no-store"); // the dev body may carry the show-once token
+    res.json({ ok: true, password_reset: { token: outcome.token, expires_in_s: PASSWORD_RESET_TTL_S } });
+    return;
+  }
+  res.json({ ok: true });
+}));
+
+// THI-5278: reset consumption. One atomic conditional UPDATE in resetPassword
+// stores the new password hash, marks the token used, bumps session_epoch
+// (every outstanding session dies) and clears last_credential_auth_at (THI-
+// 2294 §S2 RA1 — bank-detail changes demand a fresh password proof after a
+// reset). Unknown/expired/replayed/malformed tokens get ONE fixed 400 body —
+// no oracle. No session is minted here: the requester logs in with the new
+// password (also closes the session-fixation-via-reset-link door).
+api.post("/reset-password", asyncHandler(async (req: Request, res: Response) => {
+  if (!passwordResetUseLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/reset-password" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const body = (req.body ?? {}) as { token?: unknown; password?: unknown };
+  const token = typeof body.token === "string" ? body.token : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  // Password strength first (same rule as signup): a weak password is
+  // rejected WITHOUT burning the token — the user can fix the input and
+  // resubmit the same link.
+  if (password.length < 8 || password.length > 200) {
+    res.status(400).json({ error: "A password of at least 8 characters is required." });
+    return;
+  }
+  const sellerId = PASSWORD_RESET_TOKEN_RE.test(token) ? await resetPassword(token, hashPassword(password)) : null;
+  if (!sellerId) {
+    res.status(400).json({ error: "Invalid or expired reset link." }); // one fixed body — no oracle
+    return;
+  }
+  logSecurityEvent({ type: "password_reset", outcome: "success" }, { sellerId, ip: clientIp(req) });
+  res.json({ ok: true });
+}));
+
+// --- THI-5295: email-code sign-in (spec docs/specs/passwordless-and-passkeys.md)
+// One off-by-default flag (AUTH_EMAIL_CODE_ENABLED, off in this PR's deploy).
+// Anti-enumeration contract (Security-reviewed): start answers the SAME 200
+// body for known, unknown and bounce-suppressed addresses; the email send is
+// fire-and-forget OFF the response path; the wrong-code answer on verify is
+// ONE fixed 400 body. The per-email caps live in the table, so a 429 here can
+// only ever be the per-IP limiter — which fires before any email-specific
+// work. Challenge cookie: narrow Path (only these routes see it), short
+// Max-Age, HttpOnly, SameSite=Lax, Secure in production.
+
+/** Feature gate — bare 404 when off (same posture as manualPayoutsOff: never
+ *  reveal feature existence, self-hosted byte-identical behavior). */
+function emailCodeOff(res: Response): boolean {
+  if (emailCodeEnabled()) return false;
+  res.status(404).json({ error: "Not found." });
+  return true;
+}
+
+function loginChallengeCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax" as const,
+    path: "/api/auth/email",
+    maxAge: LOGIN_CHALLENGE_COOKIE_TTL_S * 1000,
+  };
+}
+
+/** Machine-readable login-method discovery for the web (ungated, tiny). The
+ *  flags answer what THIS deployment will actually accept, so the pages can
+ *  render only real buttons. Passkeys report false until PR 3 lands its
+ *  own flag + backend. */
+api.get("/auth/methods", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ password: true, email_code: emailCodeEnabled(), passkeys: passkeyEnabled() });
+});
+
+// --- Passkey sign-in + management (THI-5295 PR 3, spec
+// docs/specs/passwordless-and-passkeys.md; Security-reviewed design; ships
+// OFF: AUTH_PASSKEYS_ENABLED=1 to turn on, restart like OAUTH_DISABLED).
+//
+// Flow contract (module header of src/passkeys.ts is the reviewed source of
+// truth): discoverable credentials only — login needs NO email and NO
+// allow-list, the authenticator holds the hint; user verification REQUIRED
+// on registration and assertion; RP id/origin NEVER from request headers;
+// challenges are server-held (webauthn_challenges), five minutes, single
+// use; one fixed 400 for every failure shape (wrong origin, wrong RP ID,
+// reused/unknown challenge, missing UV, unknown credential, bad signature —
+// no oracle); counter regression refused + logged.
+//
+// Step-up (spec "Confirming payout changes"): an ELIGIBLE assertion stamps
+// last_credential_auth_at via markCredentialAuth (RA1 invariant: password
+// and eligible passkeys only); a credential added without fresh payout
+// authority while a payout account is connected is payout-inert for 24 h
+// (step_up_from fixed at insert, never shortened). Payout gates unchanged.
+
+/** Flag gate: bare 404 when AUTH_PASSKEYS_ENABLED is off — the surface is
+ *  indistinguishable from an absent one (emailCodeOff posture, O5). */
+function passkeysOff(res: Response): boolean {
+  if (passkeyEnabled()) return false;
+  res.status(404).json({ error: "Not found." });
+  return true;
+}
+
+/** UUID-shape gate for :id (addressIdRe precedent — malformed ids are 404,
+ *  never a database error). */
+const passkeyIdRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Fresh credential auth for payout-relevant passkey management (delete
+ *  passkey, remove password): the SAME server-side gate as the payout
+ *  bank-edit components (RA1: the gate is server-side). */
+function reauthNeeded(res: Response): boolean {
+  res.status(403).json({
+    error: "This action needs a fresh sign-in — verify your password first.",
+    code: "reauth_required",
+  });
+  return true;
+}
+
+// POST /api/auth/passkey/options — assertion options for discoverable
+// credentials (no email, no allow-list). Anonymous; one challenge row per
+// request (60/h per IP caps the churn).
+api.post("/auth/passkey/options", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  if (!passkeyAuthOptionsLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/auth/passkey/options" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const options = await loginOptions();
+  if (!options) {
+    // Flag on but no usable RP config — boot validation (index.ts) refuses
+    // this state at startup; reaching it here is defensive only.
+    res.status(503).json({ error: "Passkeys are not configured on this deployment.", code: "passkeys_not_configured" });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json(options);
+}));
+
+// POST /api/auth/passkey/verify — verify the assertion and sign in. ONE
+// fixed 400 for every failure shape (no oracle for credential existence);
+// attempt limiter shared with the other sign-in surfaces.
+api.post("/auth/passkey/verify", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  if (!authAttemptLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/auth/passkey/verify" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const outcome = await verifyPasskeyLogin(req.body);
+  if (outcome.status === "invalid") {
+    logSecurityEvent({ type: "passkey_rejected", surface: "login", reason: "invalid" }, { ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Sign-in failed. Try again or use another sign-in method." }); // one fixed body
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  logSecurityEvent({ type: "passkey_login", outcome: "success" }, { sellerId: outcome.seller.id, ip: clientIp(req) });
+  res.cookie(SESSION_COOKIE, signSession(outcome.seller.id, outcome.seller.session_epoch), sessionCookieOptions());
+  res.json({ seller: { name: outcome.seller.display_name, email: outcome.seller.email } });
+}));
+
+// POST /api/me/passkeys/options — credential-creation options for the
+// session owner (resident key + UV required; existing passkeys excluded so
+// an authenticator cannot be re-registered over itself). The challenge row
+// is bound to this seller; another session cannot present it.
+api.post("/me/passkeys/options", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage passkeys." });
+    return;
+  }
+  if (!passkeyManageLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/passkeys/options" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const options = await registerOptionsForSeller(seller);
+  if (!options) {
+    res.status(503).json({ error: "Passkeys are not configured on this deployment.", code: "passkeys_not_configured" });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json(options);
+}));
+
+// POST /api/me/passkeys/verify — verify the registration response and store
+// the credential (+ its security notice, one transaction). Adding a passkey
+// NEVER refreshes last_credential_auth_at (mailbox access must not mint
+// payout authority); the 24 h step-up wait applies when a payout account is
+// connected (the response reports the wait so the UI can explain it).
+api.post("/me/passkeys/verify", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage passkeys." });
+    return;
+  }
+  if (!passkeyManageLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/passkeys/verify" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const outcome = await registerPasskeyForSeller(seller, req.body);
+  if (outcome.status === "invalid") {
+    logSecurityEvent({ type: "passkey_rejected", surface: "register", reason: "invalid" }, { sellerId: seller.id, ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Could not add this passkey. Start again and follow your browser's prompts." });
+    return;
+  }
+  if (outcome.status === "duplicate_credential") {
+    logSecurityEvent({ type: "passkey_rejected", surface: "register", reason: "invalid" }, { sellerId: seller.id, ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "This passkey is already registered on an account." });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  logSecurityEvent({ type: "passkey_change", action: "added", passkeyId: outcome.passkeyId }, { sellerId: seller.id });
+  res.json({
+    ok: true,
+    passkey: { id: outcome.passkeyId, label: outcome.label },
+    step_up_wait_hours: outcome.stepUpWaitHours,
+  });
+}));
+
+// GET /api/me/passkeys — the owner's passkeys for the Settings screen.
+api.get("/me/passkeys", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage passkeys." });
+    return;
+  }
+  const rows = await listPasskeys(seller.id);
+  res.set("Cache-Control", "no-store");
+  res.json({ passkeys: rows.map((row) => ({ id: row.id, label: row.label, created_at: row.created_at, last_used_at: row.last_used_at })) });
+}));
+
+// DELETE /api/me/passkeys/:id — remove one passkey (+ its security notice,
+// one transaction). Needs fresh credential auth (RA1: server-side gate —
+// same window as the payout reconfirm); foreign/nonexistent ids are one
+// fixed 404.
+api.delete("/me/passkeys/:id", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage passkeys." });
+    return;
+  }
+  if (!passkeyManageLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/passkeys/:id" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const id = typeof req.params.id === "string" ? req.params.id : "";
+  if (!passkeyIdRe.test(id)) {
+    res.status(404).json({ error: "Passkey not found." });
+    return;
+  }
+  if (!(await hasFreshCredentialAuth(seller.id, orderFlowConfig().payout.reauthWindowMinutes))) {
+    if (reauthNeeded(res)) return;
+  }
+  const outcome = await deletePasskey(seller, id);
+  if (outcome.status === "not_found") {
+    res.status(404).json({ error: "Passkey not found." });
+    return;
+  }
+  logSecurityEvent({ type: "passkey_change", action: "removed", passkeyId: id }, { sellerId: seller.id });
+  res.json({ ok: true });
+}));
+
+// DELETE /api/me/password — clear the account password (passwordless
+// end-state). Preconditions enforced here: live session, fresh credential
+// auth, and ≥1 passkey so the account keeps a working sign-in (email codes
+// remain the recovery path). Sessions stay: they already belong to this
+// account. last_credential_auth_at is untouched.
+api.delete("/me/password", asyncHandler(async (req: Request, res: Response) => {
+  if (passkeysOff(res)) return;
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage your account." });
+    return;
+  }
+  if (!passkeyManageLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/password" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  if (!(await hasFreshCredentialAuth(seller.id, orderFlowConfig().payout.reauthWindowMinutes))) {
+    if (reauthNeeded(res)) return;
+  }
+  const outcome = await removePassword(seller);
+  if (outcome.status === "passkey_required") {
+    res.status(400).json({ error: "Add a passkey before removing your password, so you keep a way to sign in.", code: "passkey_required" });
+    return;
+  }
+  if (outcome.status === "no_password") {
+    res.status(409).json({ error: "This account has no password to remove.", code: "no_password" });
+    return;
+  }
+  logSecurityEvent({ type: "password_removed", outcome: "success" }, { sellerId: seller.id });
+  res.json({ ok: true });
+}));
+
+// POST /api/auth/email/start — ask for a code. Uniform {ok:true} 200 always
+// (known, unknown, suppressed, per-email-capped): the send happens after the
+// response and the DB cap outcomes create the same rows either way, so
+// neither body nor timing reveals whether the address has an account.
+api.post("/auth/email/start", asyncHandler(async (req: Request, res: Response) => {
+  if (emailCodeOff(res)) return;
+  if (!loginCodeStartLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/auth/email/start" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const parsed = z.object({ email: z.string().email().max(200) }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "A valid email address is required." });
+    return;
+  }
+  const email = parsed.data.email.toLowerCase();
+  const outcome = await startLoginChallenge(email);
+  if (outcome.status === "started") {
+    // The challenge cookie: `thingery_login_challenge=<id>.<secret>` — the id
+    // addresses the row, the random secret (hashed at rest) proves the same
+    // browser asked. Narrow Path (only these routes), short Max-Age.
+    res.set("Cache-Control", "no-store"); // the cookie below is per-browser state
+    res.cookie(LOGIN_CHALLENGE_COOKIE, `${outcome.challengeId}.${outcome.secret}`, loginChallengeCookieOptions());
+    logSecurityEvent({ type: "login_code_requested", outcome: "sent" }, { ip: clientIp(req) });
+    // Fire-and-forget AFTER the response is written (sendLoginCodeEmail does
+    // its own account lookup — unknown/suppressed addresses just send
+    // nothing; the provider round-trip never enters the response timing).
+    void sendLoginCodeEmail(email, outcome.code, outcome.challengeId).catch((err) => {
+      console.error("login code email send failed (ignored):", err);
+    });
+  } else {
+    logSecurityEvent({ type: "login_code_requested", outcome: "rate_limited" }, { ip: clientIp(req) });
+  }
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true });
+}));
+
+// POST /api/auth/email/verify — check a code. ONE fixed 400 for every
+// failure shape (malformed cookie, unknown challenge, expired, consumed,
+// attempt-cap, wrong code) — no oracle for account existence. The only
+// signal beyond "invalid" is reachable AFTER a correct code, i.e. after
+// mailbox ownership is proven: an existing verified account gets a session;
+// an unknown address gets signup_required (the verified challenge lives on
+// for the 15-minute complete window); an UNVERIFIED account gets a session
+// too — verifyLoginCode has closed every earlier credential in the same
+// transaction (module header: what closes, why it is safe).
+api.post("/auth/email/verify", asyncHandler(async (req: Request, res: Response) => {
+  if (emailCodeOff(res)) return;
+  if (!loginCodeVerifyLimiter.allow(`ip:${clientIp(req)}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/auth/email/verify" }, { ip: clientIp(req) });
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const body = (req.body ?? {}) as { code?: unknown };
+  const code = typeof body.code === "string" ? body.code.trim() : "";
+  if (!/^\d{6}$/.test(code)) {
+    res.status(400).json({ error: "Invalid or expired code." });
+    return;
+  }
+  const presented = parseChallengeCookie(readCookieHeader(req, LOGIN_CHALLENGE_COOKIE));
+  const outcome = presented ? await verifyLoginCode(presented.id, presented.secret, code) : { status: "invalid" as const };
+  if (outcome.status === "invalid") {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid or expired code." }); // one fixed body — no oracle
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  if (outcome.status === "signup_required") {
+    res.json({ ok: true, signup_required: true });
+    return;
+  }
+  // logged_in — mint the session AFTER the closure transaction committed
+  // (post-closure epoch): the new cookie is the only valid session.
+  logSecurityEvent({ type: "email_code_login", outcome: "success", kind: "signin" }, { sellerId: outcome.seller.id, ip: clientIp(req) });
+  res.cookie(SESSION_COOKIE, signSession(outcome.seller.id, outcome.seller.session_epoch), sessionCookieOptions());
+  res.clearCookie(LOGIN_CHALLENGE_COOKIE, { path: "/api/auth/email" });
+  res.json({ seller: { name: outcome.seller.display_name, email: outcome.seller.email } });
+}));
+
+// POST /api/auth/email/complete — finish sign-up for a verified challenge
+// (account-less address, within the 15-minute window, once). Display name is
+// screened BEFORE the challenge is consumed (a rejected name leaves the
+// challenge alive so the user can fix the input). Terms acceptance is
+// required and recorded only as this route's precondition — same as signup's
+// implicit acceptance. No password, NO API key are created (api_key_hash is
+// nullable; the key is born in Settings when wanted, THI-114 contract). The
+// anti-lockout invariant (spec): this account signs in forever via email
+// codes — and THI-5278's password-reset flow already accepts passwordless
+// accounts, so a password can always be set later.
+api.post("/auth/email/complete", asyncHandler(async (req: Request, res: Response) => {
+  if (emailCodeOff(res)) return;
+  const body = (req.body ?? {}) as { name?: unknown; accept_terms?: unknown };
+  if (body.accept_terms !== true) {
+    res.status(400).json({ error: "Terms acceptance is required." });
+    return;
+  }
+  const rawName = typeof body.name === "string" ? body.name.trim() : "";
+  const presented = parseChallengeCookie(readCookieHeader(req, LOGIN_CHALLENGE_COOKIE));
+  if (!presented) {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid or expired sign-in session." });
+    return;
+  }
+  // Resolve the verified challenge's email ONLY to derive the fallback
+  // display name (local-part) for screening — the same composed-value
+  // screening the signup route does (THI-3492). The consumption itself is
+  // re-checked atomically inside completeLoginSignup.
+  // Note: the route cannot read the challenge's email without consuming it
+  // (verifyLoginCode deletes login rows), so screening the LOCAL PART is
+  // impossible here; instead the fallback name is the email local-part
+  // screened at START time — see below.
+  let fallbackName = "";
+  if (!rawName) {
+    const challenge = await pool.query<{ email: string }>(
+      `SELECT email FROM login_challenges WHERE id = $1`,
+      [presented.id],
+    );
+    fallbackName = challenge.rows[0]?.email.split("@")[0] ?? "";
+    if (screenDisplayName(fallbackName) !== null) {
+      res.status(400).json({ error: DISPLAY_NAME_CONTACT_MESSAGE });
+      return;
+    }
+  } else if (screenDisplayName(rawName) !== null) {
+    res.status(400).json({ error: DISPLAY_NAME_CONTACT_MESSAGE });
+    return;
+  }
+  const outcome = await completeLoginSignup(presented.id, presented.secret, rawName || fallbackName);
+  if (outcome.status === "invalid") {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid or expired sign-in session." }); // one fixed body
+    return;
+  }
+  if (outcome.status === "email_taken") {
+    res.set("Cache-Control", "no-store");
+    res.status(409).json({
+      error: "An account with this email already exists. Sign in with your password, or reset it if you've forgotten it.",
+    });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  logSecurityEvent({ type: "email_code_login", outcome: "success", kind: "signup" }, { sellerId: outcome.seller.id, ip: clientIp(req) });
+  res.cookie(SESSION_COOKIE, signSession(outcome.seller.id, outcome.seller.session_epoch), sessionCookieOptions());
+  res.clearCookie(LOGIN_CHALLENGE_COOKIE, { path: "/api/auth/email" });
+  res.json({ seller: { name: outcome.seller.display_name, email: outcome.seller.email } });
+}));
+
 api.get("/me", asyncHandler(async (req: Request, res: Response) => {
   // The .catch stays: a session-lookup fault means anonymous here (intended
   // semantics, spec THI-58 D3), not a 500.
@@ -426,6 +1033,10 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
   // `started` (a connected account exists) lets the client show setup as in
   // progress before the account.updated webhook sets onboarded. A lookup fault
   // reads as "not started": the setup action stays available.
+  // THI-5447: `entity_type` carries the seller's declared "private individual
+  // / business" choice (our own DB — Stripe never echoes entity_type back) so
+  // the "Selling as" row and the entity-choice step can render without a
+  // second call. Additive field; anonymous shape unchanged.
   const payoutsConfigured = orderFlowConfig().stripePaymentsEnabled;
   const payoutSetup = await getPayoutSetup(seller.id).catch(() => null);
   res.json({
@@ -438,6 +1049,7 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
         configured: payoutsConfigured,
         started: payoutSetup !== null,
         onboarded: payoutSetup?.onboardedAt != null,
+        entity_type: payoutSetup?.entityType ?? null,
       },
     },
   });
@@ -528,11 +1140,65 @@ async function payoutHoldUntil(sellerId: string): Promise<Date | null> {
   return rows[0]?.payout_hold_until ?? null;
 }
 
+/** THI-5295 payout takeover block read (spec: while it is set,
+ *  /api/payouts/account-session refuses). */
+async function payoutTakeoverBlocked(sellerId: string): Promise<boolean> {
+  const { rows } = await pool.query<{ payout_takeover_block: boolean }>(
+    "SELECT payout_takeover_block FROM sellers WHERE id = $1",
+    [sellerId],
+  );
+  return rows[0]?.payout_takeover_block === true;
+}
+
 /** Countries a seller may pick before their payout account exists. Public
  *  deployment configuration, not tied to the payouts flag. */
 api.get("/payouts/countries", (_req: Request, res: Response) => {
   res.json({ countries: payoutCountries() });
 });
+
+// THI-5447 (Security THI-5356 C2/C3/C4): the seller-confirmed individual
+// prefill slice of the account-session body. Validation mirrors Stripe's own
+// create-time constraints (sandbox-verified shapes on 2026-11-18.endive):
+// legal-name strings, a real calendar DOB (day-in-month checked — Stripe
+// rejects impossible dates with invalid_fields and C1 turns that into a
+// user-facing 422), an https-only business URL (THI-5240 write-path posture),
+// and the address BY ID (ownership + country re-checked server-side below).
+// `selling_as` absent ⇒ baseline create, byte-identical (C2: never inferred).
+const payoutPrefillSchema = z
+  .object({
+    selling_as: z.enum(["individual", "company"]).optional(),
+    profile: z
+      .object({
+        given_name: z.string().trim().min(1).max(200),
+        surname: z.string().trim().min(1).max(200),
+        date_of_birth: z
+          .object({
+            day: z.number().int().min(1).max(31),
+            month: z.number().int().min(1).max(12),
+            year: z.number().int().min(1900).max(new Date().getUTCFullYear()),
+          })
+          .refine(
+            (d) => {
+              const t = Date.UTC(d.year, d.month - 1, d.day);
+              const back = new Date(t);
+              return (
+                back.getUTCFullYear() === d.year &&
+                back.getUTCMonth() === d.month - 1 &&
+                back.getUTCDate() === d.day
+              );
+            },
+            "date_of_birth must be a real calendar date",
+          ),
+        address_id: z.string().uuid(),
+        business_url: z
+          .string()
+          .url()
+          .max(2048)
+          .refine((u) => u.startsWith("https://"), "business_url must be an https URL"),
+      })
+      .optional(),
+  })
+  .passthrough(); // set/country are parsed above; this schema owns its slice only
 
 /** §S2 — POST /api/payouts/account-session
  *  Mints a Stripe v2 account session for the seller's connected account so
@@ -564,6 +1230,89 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     res.status(400).json({ error: 'set must be "activation" or "balance".', code: "invalid_set" });
     return;
   }
+  // THI-5447 (Security THI-5356 C2/C3, CEO sign-off 1924e982): the explicit
+  // "private individual / business" choice + seller-confirmed prefill fields.
+  // The choice reaches account creation ONLY as this server-side parameter —
+  // it is never inferred from stored data, and absent `selling_as` keeps the
+  // baseline create byte-identical (existing clients unchanged). The address
+  // is referenced BY ID and re-read from the seller's own account_addresses
+  // row (ownership checked here) — the client never ships free-text address
+  // fields, display_name or address-book defaults are never sourced (F1).
+  const prefillParsed = payoutPrefillSchema.safeParse(req.body ?? {});
+  if (!prefillParsed.success) {
+    res.status(400).json({
+      error: prefillParsed.error.issues[0]?.message ?? "Invalid prefill payload.",
+      code: "prefill_invalid",
+    });
+    return;
+  }
+  let prefill: PayoutAccountPrefill | undefined;
+  if (prefillParsed.data.selling_as === "individual") {
+    const p = prefillParsed.data.profile;
+    if (!p) {
+      res.status(400).json({
+        error: "selling_as individual requires the seller-confirmed profile (name, date of birth, address, business URL).",
+        code: "prefill_required",
+      });
+      return;
+    }
+    const addr = await pool.query<{
+      line1: string;
+      city: string;
+      postal_code: string;
+      country: string;
+    }>(
+      "SELECT line1, city, postal_code, country FROM account_addresses WHERE id = $1 AND account_id = $2",
+      [p.address_id, seller.id],
+    );
+    const address = addr.rows[0];
+    if (!address) {
+      // Fail closed: unknown or not-owned address — no account is created.
+      res.status(400).json({ error: "Confirm one of your saved addresses first.", code: "prefill_address_invalid" });
+      return;
+    }
+    // The prefill address must live in the payout country the account will be
+    // created in (Stripe requires individual.address.country = identity.country
+    // — sandbox-verified 400 otherwise). Same resolution the create will use.
+    const resolved = await resolvePayoutCountry(seller.id, country);
+    if (!resolved || normalizeCountryCode(address.country) !== resolved) {
+      res.status(400).json({
+        error: "The chosen address is in a different country than the payout account.",
+        code: "prefill_address_country",
+      });
+      return;
+    }
+    prefill = {
+      entity: "individual",
+      individual: {
+        givenName: p.given_name,
+        surname: p.surname,
+        dateOfBirth: p.date_of_birth,
+        address: { line1: address.line1, city: address.city, postalCode: address.postal_code, country: normalizeCountryCode(address.country) },
+        businessUrl: p.business_url,
+        // Server-derived from the request (clientIp), never client-sent: the
+        // ToS attestation `ip` (C5 posture — the consent fact is ours to record).
+        tosIp: clientIp(req),
+      },
+    };
+  } else if (prefillParsed.data.selling_as === "company") {
+    prefill = { entity: "company" };
+  }
+  // THI-5295 payout takeover block (spec docs/specs/passwordless-and-passkeys.md):
+  // set by an email-code first-login closure of an unverified account. While
+  // set, the WHOLE account-session surface refuses — the activation
+  // components (bank details, contact email, connected apps) would let
+  // whoever proved mailbox ownership redirect payouts, and the component
+  // mint is server-side, so the gate must be too. Unblock: the owner's
+  // explicit reconfirm with fresh credential auth (POST /api/payouts/reconfirm
+  // below) — a 403 payout_takeover_blocked always names that route.
+  if (await payoutTakeoverBlocked(seller.id)) {
+    res.status(403).json({
+      error: "Payout changes are paused — reconfirm your payout account with a fresh password sign-in first.",
+      code: "payout_takeover_blocked",
+    });
+    return;
+  }
   // RA1 gate: bank-editing components demand fresh credential auth (O1:
   // the gate is server-side — the component mint itself, not client JS).
   if (
@@ -578,10 +1327,39 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   }
   if (paymentsUnconfigured(res)) return;
   try {
-    const accountId = await getOrCreateStripeAccount(seller.id, getStripe()!, country);
+    const accountId = await getOrCreateStripeAccount(seller.id, getStripe()!, country, prefill);
     const session = await createAccountSession(accountId, set);
     res.json({ client_secret: session.clientSecret, stripe_account_id: session.stripeAccountId });
   } catch (e) {
+    // THI-5447 C1 (fail closed): Stripe rejected the individual declaration or
+    // a server-side prefill write. No undeclared fallback — the seller fixes
+    // the form and retries. The response + audit line carry machine field
+    // PATHS only (never values, never the Stripe body — C5/F2).
+    if (isPayoutPrefillRejected(e)) {
+      logSecurityEvent(
+        { type: "payout_prefill_rejected", route: "/api/payouts/account-session" },
+        { sellerId: seller.id, fields: e.fields },
+      );
+      res.status(422).json({
+        error: "Stripe rejected the details — check the highlighted fields and try again.",
+        code: "prefill_rejected",
+        fields: e.fields,
+      });
+      return;
+    }
+    if (e instanceof PayoutPrefillNotAllowedError) {
+      // C6 guard fired (transfers already active / legacy account): loud, not
+      // user-facing retry — the account is past prefill by definition.
+      logSecurityEvent(
+        { type: "payout_prefill_not_allowed", route: "/api/payouts/account-session" },
+        { sellerId: seller.id },
+      );
+      res.status(409).json({
+        error: "This payout account is already past its setup stage.",
+        code: "prefill_not_allowed",
+      });
+      return;
+    }
     // THI-1681: recoverable seller-side gap (no contact email on the
     // connected account) — same machine code the MCP surface returns.
     if (e instanceof PayoutSetupEmailRequiredError) {
@@ -621,6 +1399,40 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     }
     throw e;
   }
+}));
+
+// THI-5295 — POST /api/payouts/reconfirm: the unblock for the payout
+// takeover block. Requires BOTH a live session AND fresh credential auth
+// (RA1, same window as the activation mint): whoever clears the block must
+// have proven the password recently — the takeover's mailbox proof alone
+// never clears it (that is the entire point of the block). The clear is a
+// single guarded UPDATE; concurrent reconfirms are naturally idempotent.
+// Self-hosted note: with SELLER_MANUAL_PAYOUTS off the block is never set
+// (login-codes.ts sets it only for sellers with a connected account), so
+// this route rides the same 404 posture as the rest of the payout surface.
+const payoutReconfirmLimiter = new RateLimiter(10, 60 * 60_000);
+api.post("/payouts/reconfirm", asyncHandler(async (req: Request, res: Response) => {
+  if (manualPayoutsOff(res)) return;
+  const seller = await sellerFromCookieOrBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return;
+  }
+  if (!payoutReconfirmLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/payouts/reconfirm" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many attempts — try again later.", code: "rate_limited" });
+    return;
+  }
+  if (!(await hasFreshCredentialAuth(seller.id, orderFlowConfig().payout.reauthWindowMinutes))) {
+    res.status(403).json({
+      error: "This action needs a fresh sign-in — verify your password first.",
+      code: "reauth_required",
+    });
+    return;
+  }
+  await pool.query("UPDATE sellers SET payout_takeover_block = false WHERE id = $1", [seller.id]);
+  logSecurityEvent({ type: "payout_reconfirm", outcome: "success" }, { sellerId: seller.id });
+  res.json({ ok: true });
 }));
 
 /** §S5 — POST /api/payouts/whole-balance
@@ -881,6 +1693,401 @@ api.patch("/me/preferences", asyncHandler(async (req: Request, res: Response) =>
     [seller.id, JSON.stringify(prefs)],
   );
   res.json({ preferences: parseNotificationPrefs(updated.rows[0]?.prefs) });
+}));
+
+// -------------------------------------------------------------------------
+// Price-offer web routes (spec docs/specs/price-offers.md + THI-4939 routes
+// spec "offers-web-routes-spec"; protected path). The boards-approved web UI
+// (platform apps/web) calls these cookie/bearer endpoints — MCP offer tools
+// cannot serve web sessions (session profiles register connected-apps tools
+// only). Auth posture mirrors the payouts surface exactly: reads accept the
+// session cookie OR thgs_ session bearer (payout-balance precedent); writes
+// accept the thgs_ session bearer ONLY (F1/§S5 precedent — a cross-site
+// browser cannot attach an Authorization header, so bearer-only is CSRF-safe
+// where a fail-closed origin gate would break the web container's own
+// server-side calls, which carry no Origin header). Error `code`s are PR 2's
+// MCP vocabulary verbatim, so the web UI and agents render the same
+// machine-readable states. Every business rule (bounds, caps, floor,
+// auto-accept, party rights, one-pending invariant) lives in the offers
+// core/lifecycle — these handlers never re-decide it.
+const uuidShape = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+const offerCreateSchema = z.object({
+  item_id: uuidShape,
+  amount_cents: z.number().int().min(0).max(MAX_MONEY_CENTS),
+});
+
+// Exactly one action's arity: counter requires amount_cents; every other
+// action must not carry it (an amount on accept/reject/withdraw is a bug,
+// not ignored input).
+const offerRespondSchema = z
+  .object({
+    action: z.enum(["accept", "reject", "counter", "withdraw"]),
+    amount_cents: z.number().int().min(0).max(MAX_MONEY_CENTS).optional(),
+  })
+  .refine(
+    (v) => (v.action === "counter" ? v.amount_cents !== undefined : v.amount_cents === undefined),
+    { message: "counter requires amount_cents; other actions must not carry it" },
+  );
+
+const offerSettingsWriteSchema = z.object({
+  floor_cents: z.number().int().min(0).max(MAX_MONEY_CENTS).nullable().optional(),
+  auto_accept_cents: z.number().int().min(0).max(MAX_MONEY_CENTS).nullable().optional(),
+});
+
+const offerListQuerySchema = z.object({
+  role: z.enum(["buyer", "seller", "all"]).default("all"),
+  item_id: uuidShape.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+/** OfferError / OrderFlowError → HTTP with the MCP vocabulary's `code`
+ *  preserved (THI-4939 routes spec §error-mapping). Returns false for
+ *  unmapped errors so the handler's asyncHandler chain turns them into a
+ *  bare 500 without internals. */
+function sendOfferError(res: Response, e: unknown): boolean {
+  if (e instanceof OfferError) {
+    const status: Partial<Record<string, number>> = {
+      not_found: 404,
+      not_recipient: 403,
+      own_item: 409,
+      item_unavailable: 409,
+      illegal: 409,
+      offer_too_low: 422,
+      offer_limit_open: 422,
+      offer_limit_listing: 422,
+      offer_limit_daily: 422,
+      bad_amount: 422,
+      bad_settings: 422,
+    };
+    const code = (status as Record<string, number | undefined>)[e.code];
+    if (!code) return false;
+    res.status(code).json({ error: e.message, code: e.code });
+    return true;
+  }
+  if (e instanceof OrderFlowError) {
+    const status: Partial<Record<string, number>> = {
+      not_found: 404,
+      item_unavailable: 409,
+      self_order: 409,
+      invalid_transition: 409,
+      inconsistent_state: 409,
+      not_applicable: 409,
+      shipping_address_required: 422,
+      invalid_cursor: 400,
+      payments_not_configured: 503,
+    };
+    const code = (status as Record<string, number | undefined>)[e.code];
+    if (!code) return false;
+    res.status(code).json({ error: e.message, code: e.code });
+    return true;
+  }
+  return false;
+}
+
+/** Lean public offer shape for mutation responses — the same fields PR 2's
+ *  offerToPublic exposes (codes/fields shared so UI and agents agree). */
+function offerJson(o: OfferRow) {
+  return {
+    id: o.id,
+    item_id: o.item_id,
+    amount_cents: o.amount_cents,
+    currency: o.currency,
+    status: o.status,
+    created_by: o.created_by,
+    parent_offer_id: o.parent_offer_id,
+    order_id: o.order_id,
+    expires_at: o.expires_at,
+    decided_at: o.decided_at,
+    created_at: o.created_at,
+  };
+}
+
+/** Shipping resolution for web accepts (routes spec §3): web v1 offers no
+ *  typed-address inputs (the boards' accept+pay flow completes the address
+ *  on the order pay step), so the BUYER's saved default address is the
+ *  single automatic source — the same rule PR 2's tool surface applies.
+ *  Pickup (local tier) needs none; missing default ⇒ undefined and the
+ *  lifecycle refuses with shipping_address_required (its machinery
+ *  compensates the offer back to pending). */
+async function webAcceptShippingAddress(offer: { buyer_id: string; item_id: string }) {
+  const item = await pool.query<{ shipping_tier: string }>(
+    "SELECT shipping_tier FROM items WHERE id = $1",
+    [offer.item_id],
+  );
+  if (item.rows[0]?.shipping_tier === "local") return undefined;
+  const def = await defaultAddress(offer.buyer_id);
+  return def
+    ? {
+        name: def.name,
+        line1: def.line1,
+        ...(def.line2 ? { line2: def.line2 } : {}),
+        city: def.city,
+        postal_code: def.postal_code,
+        country: def.country,
+      }
+    : undefined;
+}
+
+/** §1 — GET /api/offers — the account's own offers, both roles, newest
+ *  first. Session-scoped by construction (buyer_id = me OR seller_id = me);
+ *  other accounts' offers are unreachable. The projection carries the item
+ *  context and countdown arithmetic the boards render (expires_in_seconds
+ *  for pending rows; payment_window_seconds from the linked order's real
+ *  deadline for accepted rows). no-store: per-account + a live countdown —
+ *  it must never sit in a cache. */
+api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromCookieOrBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return;
+  }
+  if (!offersReadLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offers" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return;
+  }
+  const parsed = offerListQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid query parameters.", code: "invalid_request" });
+    return;
+  }
+  const q = parsed.data;
+  const { rows } = await pool.query<{
+    id: string; item_id: string; buyer_id: string; amount_cents: number; currency: string; status: string;
+    created_by: string; parent_offer_id: string | null; order_id: string | null;
+    expires_at: Date | null; decided_at: Date | null; created_at: Date;
+    item_title: string; item_price_cents: number; item_image: string | null;
+    order_payment_deadline: Date | null;
+    buyer_name: string; buyer_email: string | null;
+    seller_name: string; seller_email: string | null;
+  }>(
+    `SELECT o.id, o.item_id, o.buyer_id, o.amount_cents, o.currency, o.status, o.created_by,
+            o.parent_offer_id, o.order_id, o.expires_at, o.decided_at, o.created_at,
+            i.title AS item_title, i.price_cents AS item_price_cents,
+            i.images[1] AS item_image,
+            ord.payment_deadline AS order_payment_deadline,
+            b.display_name AS buyer_name, b.email AS buyer_email,
+            s.display_name AS seller_name, s.email AS seller_email
+       FROM item_offers o
+       JOIN items i ON i.id = o.item_id
+       LEFT JOIN orders ord ON ord.id = o.order_id
+       JOIN sellers b ON b.id = o.buyer_id
+       JOIN sellers s ON s.id = o.seller_id
+      WHERE (o.buyer_id = $1 OR o.seller_id = $1)
+        AND ($2 = 'all' OR ($2 = 'buyer' AND o.buyer_id = $1) OR ($2 = 'seller' AND o.seller_id = $1))
+        AND ($4::uuid IS NULL OR o.item_id = $4::uuid)
+      ORDER BY o.created_at DESC
+      LIMIT $3`,
+    [seller.id, q.role, q.limit, q.item_id ?? null],
+  );
+  const now = Date.now();
+  res.set("Cache-Control", "no-store");
+  res.json({
+    offers: rows.map((r) => {
+      const viewerIsBuyer = r.buyer_id === seller.id;
+      return {
+        id: r.id,
+        item_id: r.item_id,
+        item_title: r.item_title,
+        item_price_cents: r.item_price_cents,
+        item_image: r.item_image,
+        role: viewerIsBuyer ? ("buyer" as const) : ("seller" as const),
+        amount_cents: r.amount_cents,
+        currency: r.currency,
+        status: r.status,
+        created_by: r.created_by,
+        parent_offer_id: r.parent_offer_id,
+        order_id: r.order_id,
+        counterpart_name: viewerIsBuyer
+          ? partyDisplayName(r.seller_name, r.seller_email)
+          : partyDisplayName(r.buyer_name, r.buyer_email),
+        created_at: r.created_at,
+        expires_at: r.expires_at,
+        decided_at: r.decided_at,
+        expires_in_seconds:
+          r.status === "pending" && r.expires_at
+            ? Math.max(0, Math.floor((r.expires_at.getTime() - now) / 1000))
+            : undefined,
+        payment_window_seconds:
+          r.status === "accepted" && r.order_payment_deadline
+            ? Math.max(0, Math.floor((r.order_payment_deadline.getTime() - now) / 1000))
+            : undefined,
+      };
+    }),
+  });
+}));
+
+// §2 — POST /api/offers — the buyer's opening move (and re-open after a
+// countered/rejected chain). Bearer-only write. The floor's instant decline
+// is an OUTCOME (status rejected, reason "floor" in the buyer's
+// notification), not an HTTP error; everything that refuses at the door
+// (min-offer, caps, own item) is a 4xx with the MCP vocabulary's code.
+api.post("/offers", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSessionBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  if (!offersWriteLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offers" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many offers — try again later.", code: "rate_limited" });
+    return;
+  }
+  const parsed = offerCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  try {
+    const result = await createOffer({
+      itemId: parsed.data.item_id,
+      buyerId: seller.id,
+      amountCents: parsed.data.amount_cents,
+    });
+    res.status(201).json({
+      offer: offerJson(result.offer),
+      auto_rejected: result.autoRejected,
+      ...(result.autoAccepted !== undefined ? { auto_accepted: result.autoAccepted } : {}),
+      ...(result.orderId ? { order_id: result.orderId } : {}),
+    });
+  } catch (e) {
+    if (sendOfferError(res, e)) return;
+    throw e;
+  }
+}));
+
+// §3 — POST /api/offers/:id/respond — one endpoint for the four moves; the
+// lifecycle derives each actor's rights from created_by (recipient decides
+// accept/reject/counter, author withdraws) and the route never asserts a
+// side. Malformed or foreign ids answer a uniform 404 (address-routes
+// precedent). Shipping on accept comes from the buyer's saved default (web
+// v1 — see webAcceptShippingAddress). A counter response carries BOTH the
+// retired parent and the new pending counter row, plus the system-rule
+// outcomes (auto_rejected floor / auto_accepted) the boards render.
+api.post("/offers/:id/respond", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSessionBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  if (!offersWriteLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offers/:id/respond" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many offer moves — try again later.", code: "rate_limited" });
+    return;
+  }
+  const offerId = typeof req.params.id === "string" ? req.params.id : "";
+  if (!uuidShape.safeParse(offerId).success) {
+    res.status(404).json({ error: "Offer not found.", code: "not_found" });
+    return;
+  }
+  const parsed = offerRespondSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  const { action, amount_cents: amountCents } = parsed.data;
+  try {
+    if (action === "accept") {
+      const pre = await pool.query<{ buyer_id: string; item_id: string }>(
+        "SELECT buyer_id, item_id FROM item_offers WHERE id = $1",
+        [offerId],
+      );
+      if (!pre.rows[0]) {
+        res.status(404).json({ error: "Offer not found.", code: "not_found" });
+        return;
+      }
+      const accepted = await acceptOffer(offerId, seller.id, {
+        shippingAddress: await webAcceptShippingAddress(pre.rows[0]),
+      });
+      res.json({ offer: offerJson(accepted.offer), order_id: accepted.orderId });
+      return;
+    }
+    if (action === "reject") {
+      res.json({ offer: offerJson(await rejectOffer(offerId, seller.id)) });
+      return;
+    }
+    if (action === "withdraw") {
+      res.json({ offer: offerJson(await cancelOffer(offerId, seller.id)) });
+      return;
+    }
+    const countered = await counterOffer(offerId, seller.id, amountCents!);
+    res.json({
+      counter: offerJson(countered.counter),
+      auto_rejected: countered.autoRejected,
+      ...(countered.autoAccepted !== undefined ? { auto_accepted: countered.autoAccepted } : {}),
+      ...(countered.orderId ? { order_id: countered.orderId } : {}),
+    });
+  } catch (e) {
+    if (sendOfferError(res, e)) return;
+    throw e;
+  }
+}));
+
+// §4/§5 — GET/PUT /api/me/offer-settings — the seller's floor/auto-accept
+// rules (Y ≥ X validated server-side by saveOfferSettings with the DB CHECK
+// as backstop; the client validates live per the boards). The currency is
+// the account's stored offer_rules_currency (default EUR) — deliberately not
+// client-supplied: the boards' settings UI exposes amounts only. GET accepts
+// cookie or bearer; PUT is bearer-only (write class). Both no-store.
+api.get("/me/offer-settings", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromCookieOrBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return;
+  }
+  if (!offerSettingsLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/offer-settings" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return;
+  }
+  const { rows } = await pool.query<{ offer_floor_cents: number | null; offer_auto_accept_cents: number | null; offer_rules_currency: string | null }>(
+    "SELECT offer_floor_cents, offer_auto_accept_cents, offer_rules_currency FROM sellers WHERE id = $1",
+    [seller.id],
+  );
+  if (!rows[0]) {
+    res.status(404).json({ error: "Account not found.", code: "not_found" });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json({
+    floor_cents: rows[0].offer_floor_cents,
+    auto_accept_cents: rows[0].offer_auto_accept_cents,
+    currency: rows[0].offer_rules_currency ?? "EUR",
+  });
+}));
+
+api.put("/me/offer-settings", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSessionBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  if (!offerSettingsLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/offer-settings" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return;
+  }
+  const parsed = offerSettingsWriteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  const stored = await pool.query<{ offer_rules_currency: string | null }>(
+    "SELECT offer_rules_currency FROM sellers WHERE id = $1",
+    [seller.id],
+  );
+  const currency = stored.rows[0]?.offer_rules_currency ?? "EUR";
+  const floorCents = parsed.data.floor_cents ?? null;
+  const autoAcceptCents = parsed.data.auto_accept_cents ?? null;
+  try {
+    await saveOfferSettings(seller.id, { floorCents, autoAcceptCents, currency });
+  } catch (e) {
+    if (sendOfferError(res, e)) return;
+    throw e;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json({ floor_cents: floorCents, auto_accept_cents: autoAcceptCents, currency });
 }));
 
 // Saved shipping addresses — web settings routes (spec docs/specs/
@@ -3398,6 +4605,73 @@ api.post("/admin/orders/:id/resolve-dispute", asyncHandler(async (req: Request, 
   res.json({ order_id: result.order.id, status: result.order.status, refund_id: result.order.refund_id, transfer_id: result.order.transfer_id });
 }));
 
+// D5 admin void-label (label-void spec rev 10 §3 D5/§10 PR5, THI-4124 —
+// protected path: gated by the spec + Security APPROVE THI-4107 on rev
+// 73f2b5f7 + CEO sign-off THI-4088; THI-36 satisfied). The exact §3.6
+// resolve-dispute gate chain, verbatim: boot-gate 404 → per-IP attempt
+// limiter → timing-safe key → zod → no-store. The handler holds NO guard
+// logic of its own: scan/provider/registry/state guards all live in the
+// shared voidLabel() service (Complete Mediation) — `asAdmin` skips only
+// actor-ownership. The audit trail is the transition order_event (actor
+// 'admin', R6 discipline), not the response body: on success it carries the
+// refund id/status ONLY; on refusal it mirrors the service error codes.
+const voidLabelSchema = z.object({}).strict(); // no request fields; junk → 400
+
+api.post("/admin/orders/:id/void-label", asyncHandler(async (req: Request, res: Response) => {
+  // F1/F7: boot validation disables the route entirely when the key is unset
+  // or short — a disabled admin surface is indistinguishable from absent.
+  if (!orderFlowConfig().adminRouteEnabled) {
+    res.status(404).json({ error: "Not found." });
+    return;
+  }
+  if (!adminAttemptLimiter.allow(`ip:${clientIp(req)}`)) {
+    res.status(429).json({ error: "Too many attempts. Try again later." });
+    return;
+  }
+  const header = req.get("Authorization");
+  const presented = header?.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : undefined;
+  // A2 (THI-70): read through envValue — trimmed, empty=unset — exactly what
+  // the adminRouteEnabled gate validated at boot (see resolve-dispute above).
+  if (!adminKeyMatches(presented, envValue("ADMIN_API_KEY"))) {
+    res.status(401).json({ error: "Not authorized." });
+    return;
+  }
+  const parsed = voidLabelSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: "No request fields expected." });
+    return;
+  }
+  // Malformed ids must 404 (no uuid parse error, no oracle) — same discipline
+  // as resolveDisputeCore: the service's uuid-typed SELECT would 500.
+  const orderId = String(req.params.id);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+    res.status(404).json({ error: "Order not found." });
+    return;
+  }
+  try {
+    // accountId "admin": no caller identity exists behind the shared key, so
+    // the archive's voided_by and the event actor_id both read "admin", and
+    // all admin voids share one D3d daily bucket (LABEL_VOID_DAILY_LIMIT) on
+    // top of the per-IP adminAttemptLimiter above.
+    const { refund } = await voidLabel(orderId, "admin", { asAdmin: true });
+    res.set("Cache-Control", "no-store");
+    res.json({ refund_id: refund.refund_id, status: refund.status });
+  } catch (err) {
+    if (!(err instanceof OrderFlowError)) throw err;
+    if (err.code === "not_found") {
+      res.status(404).json({ error: err.code, message: err.message });
+    } else if (err.code === "void_rate_limited") {
+      // D3d daily service limit tripped through the admin surface (shared
+      // "admin" bucket) — distinct from the 429 the gate limiter returns.
+      res.status(429).json({ error: err.code, message: err.message });
+    } else {
+      // invalid_transition | label_scanned | refund_already_requested |
+      // provider_unsupported — state/property refusals, codes mirrored.
+      res.status(409).json({ error: err.code, message: err.message });
+    }
+  }
+}));
+
 // --- click-out tracking (THI-3117, protected path — spec v2.1 §3.3/§3.6) -----
 
 // Public web tracking endpoint. The web app calls it after a /browse search
@@ -4277,6 +5551,704 @@ api.get("/internal/external-listings/:id", asyncHandler(async (req: Request, res
     return;
   }
   res.json(rows[0]);
+}));
+
+// ============================================================================
+// External seller reputation — core identity routes + eBay compliance relay
+// (THI-859 PR 4/9; spec docs/specs/external-seller-reputation.md rev 3 §4.6,
+// Δ8 routes). Protected path: src/routes.ts.
+//
+// Route surface (§4.6.1–4.6.6):
+//   1. POST /me/external-identities           — platform verdict ingestion
+//      (C2 create / C3 transfer / C4 refresh in ONE serialized transaction)
+//   2. POST /me/external-identities/:id/refresh — snapshot append (C4)
+//   3. POST /me/external-identities/:id/unlink  — verified → unlinked (C5)
+//   4. GET  /me/external-identities           — own rows, all statuses
+//   5. POST /ebay-compliance/purge            — relay; bearer token, no session
+//   6. POST /ebay-compliance/seller-exists    — relay probe (RC6)
+//
+// Posture carried through every route (§4.0): responses and events are
+// hashes + numbers + ids only — raw eBay payloads never reach core, and the
+// no-payload rule (docs/security.md §6) extends to the new event types.
+// ============================================================================
+
+/** RC4 serialization: verdict writes (C2/C3/C4) and the compliance purge take
+ *  the same transaction-scoped advisory lock, so a concurrent connect/refresh
+ *  and a purge either precede or follow each other — never interleave. */
+const REPUTATION_IDENTITY_LOCK_KEY = 859_000_001;
+
+const identityWriteLimiter = new RateLimiter(10, 60 * 60_000); // verdict writes per seller per hour
+const identityReadLimiter = new RateLimiter(60, 60 * 60_000); // own-row reads per seller per hour
+// §4.7 route-1 limiter: > 2 identity-create calls per seller per day ⇒ 429 +
+// external_identity_anomaly(velocity) — §4.8 velocity signal, core-side guard.
+const identityClaimDailyLimiter = new RateLimiter(2, 24 * 60 * 60_000);
+// §4.6.2 pacing mirrored core-side: the platform must observe the 7-day pull
+// interval (±12h jitter) and the platform-side pull budget; these buckets are
+// a defensive backstop against runaway refresh loops, not the authority.
+const identityRefreshDailyLimiter = new RateLimiter(4, 24 * 60 * 60_000);
+// §4.6.5 compliance relay: shared per-caller-token bucket (one hour); sizing
+// leaves headroom for eBay notification redelivery without becoming a free API.
+const complianceRelayLimiter = new RateLimiter(30, 60 * 60_000);
+
+/** RC7 write-path pin (Δ8): external_ids keys restricted to the v1 allowlist
+ *  — eias_token only, per eBay's exact deletion-payload naming (Δ7) — so the
+ *  §4.5.1 purge-resolution key space cannot be polluted at write time.
+ *  Unknown keys rejected; values length-capped. */
+const externalIdentityIdsSchema = z
+  .object({ eias_token: z.string().min(1).max(256).optional() })
+  .strict();
+
+/** Snapshot body (§4.6.1/§4.6.2): the platform's parsed summary. Bounds
+ *  mirror the reputation_snapshots columns (NUMERIC(6,3)/(5,2), DATE,
+ *  INTEGER review_count); nullable mirrors column nullability. The payload
+ *  hash is lowercase sha256 hex — the only payload artifact core keeps. */
+const reputationSnapshotSchema = z.object({
+  score_native: z.number().min(0).max(9999.999).nullable().optional(),
+  score_scale: z.number().min(0).max(9999.999).nullable().optional(),
+  positive_pct: z.number().min(0).max(100).nullable().optional(),
+  review_count: z.number().int().min(0).max(2_147_483_647),
+  member_since: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional(),
+  captured_at: z.string().datetime(),
+  source_payload_hash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+/** Route 1 verdict body (§4.6.1). The platform ⇄ verification-path pairing is
+ *  mirrored in zod (D5) before the DB CHECK ever rejects it. */
+const identityVerdictSchema = z
+  .object({
+    platform: z.enum(["vinted", "ebay"]),
+    verified_via: z.enum(["about_code", "oauth"]),
+    external_user_id: z.string().min(1).max(256),
+    handle: z.string().min(1).max(256),
+    profile_url: z.string().url().max(2048),
+    external_ids: externalIdentityIdsSchema,
+    verified_at: z.string().datetime(),
+    evidence_hash: z.string().regex(/^[0-9a-f]{64}$/),
+    badge_opt_in: z.boolean(),
+    snapshot: reputationSnapshotSchema,
+  })
+  .refine(
+    (v) =>
+      (v.platform === "vinted" && v.verified_via === "about_code") ||
+      (v.platform === "ebay" && v.verified_via === "oauth"),
+    { message: "platform/verification-path pairing not allowed (D5)" },
+  );
+
+/** Route 5 purge body (Δ8): eBay's exact deletion-payload identifiers plus
+ *  the subscription notification id (compliance key). userId is the primary
+ *  §4.5.1 exact key; username/eiasToken are the fallbacks. */
+const compliancePurgeSchema = z.object({
+  userId: z.string().min(1).max(128),
+  username: z.string().min(1).max(256).nullable().optional(),
+  eiasToken: z.string().min(1).max(256).nullable().optional(),
+  notificationId: z.string().min(1).max(256),
+});
+
+/** Route 6 probe body (§4.6.6/RC6): which seller ids still exist in core —
+ *  booleans keyed by caller-supplied ids only, nothing else. */
+const sellerExistsProbeSchema = z.object({
+  seller_ids: z.array(z.string().uuid()).min(1).max(100),
+});
+
+/** RC7: constant-time comparison for the compliance relay bearer token. The
+ *  digest form compares fixed-length sha256s so token length never leaks and
+ *  limiter keys never hold the raw secret. */
+function complianceRelayAuthorized(presented: string | undefined): boolean {
+  const expected = envValue("EBAY_COMPLIANCE_RELAY_TOKEN");
+  if (!expected || !presented) return false;
+  const a = crypto.createHash("sha256").update(expected, "utf8").digest();
+  const b = crypto.createHash("sha256").update(presented, "utf8").digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function complianceRelayTokenFrom(req: Request): string | undefined {
+  const header = req.get("authorization") ?? "";
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  return match?.[1]?.trim() || undefined;
+}
+
+const REPUTATION_SNAPSHOT_INSERT = `INSERT INTO reputation_snapshots
+  (identity_id, score_native, score_scale, positive_pct, review_count,
+   member_since, captured_at, source_payload_hash)
+  VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`;
+
+function reputationSnapshotValues(identityId: string, s: z.infer<typeof reputationSnapshotSchema>): unknown[] {
+  return [
+    identityId,
+    s.score_native ?? null,
+    s.score_scale ?? null,
+    s.positive_pct ?? null,
+    s.review_count,
+    s.member_since ?? null,
+    s.captured_at,
+    s.source_payload_hash,
+  ];
+}
+
+/** §4.7: the loser of a concurrent same-identity claim (or a seller that
+ *  would hold a second live identity on the platform) gets a typed conflict,
+ *  not a 500 — the partial-unique indexes are the race arbiter (S1 §4.7). */
+function reputationClaimConflict(code: string | undefined, constraint: string | undefined): string | null {
+  if (code !== "23505") return null;
+  if (constraint === "seller_external_identities_live_claim_uniq") return "claim_conflict";
+  if (constraint === "seller_external_identities_one_per_seller_platform") return "one_identity_per_platform";
+  return null;
+}
+
+// Route 1 (§4.6.1): ingest a platform verdict. The platform-side connect
+// proves the identity (S3: eBay OAuth), then posts the verdict here; core
+// never scrapes and never receives raw payload material — only the summary
+// plus the payload hash (§4.0). C2/C3/C4 resolve in one serialized
+// transaction (RC4): advisory lock first, then the live-claim read FOR
+// UPDATE; the partial-unique indexes stay as the concurrency backstop.
+api.post("/me/external-identities", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSession(req);
+  if (!seller) {
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "Sign in required." });
+    return;
+  }
+  const parsed = identityVerdictSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid identity verdict payload." });
+    return;
+  }
+  const v = parsed.data;
+  // §4.7 S1 velocity adaptation: > 2 identity-create calls per seller per day
+  // ⇒ 429 + anomaly event (platform/signal only — §4.8 never-log list).
+  if (!identityClaimDailyLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "external_identity_anomaly", signal: "velocity", platform: v.platform }, { sellerId: seller.id });
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/external-identities" }, { sellerId: seller.id });
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many attempts — try again later." });
+    return;
+  }
+  if (!identityWriteLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/external-identities" }, { sellerId: seller.id });
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many attempts — try again later." });
+    return;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [REPUTATION_IDENTITY_LOCK_KEY]);
+    const live = await client.query<{ id: string; seller_id: string }>(
+      `SELECT id, seller_id FROM seller_external_identities
+        WHERE platform = $1 AND external_user_id = $2 AND status = 'verified'
+        FOR UPDATE`,
+      [v.platform, v.external_user_id],
+    );
+    const existing = live.rows[0];
+    // One live identity per (seller, platform) is a hard invariant (S1 §4.7):
+    // reject before any write so ROLLBACK semantics stay trivial.
+    const ownOther = await client.query<{ id: string }>(
+      `SELECT id FROM seller_external_identities
+        WHERE seller_id = $1 AND platform = $2 AND status = 'verified'
+          AND ($3::uuid IS NULL OR id <> $3::uuid)`,
+      [seller.id, v.platform, existing?.id ?? null],
+    );
+    if (ownOther.rows[0]) {
+      await client.query("ROLLBACK");
+      res.set("Cache-Control", "no-store");
+      res.status(409).json({ error: "one_identity_per_platform" });
+      return;
+    }
+    let verdict: "created" | "transferred" | "refreshed";
+    let identityId: string;
+    if (!existing) {
+      // C2 — ∅ → verified: single INSERT + first snapshot + pairing event.
+      const inserted = await client.query<{ id: string; verified_at: string }>(
+        `INSERT INTO seller_external_identities
+           (seller_id, platform, external_user_id, handle, profile_url,
+            verified_via, status, badge_opt_in, verified_at,
+            last_refreshed_at, evidence_hash, external_ids)
+         VALUES ($1,$2,$3,$4,$5,$6,'verified',$7,$8,now(),$9,$10)
+         RETURNING id, verified_at`,
+        [
+          seller.id,
+          v.platform,
+          v.external_user_id,
+          v.handle,
+          v.profile_url,
+          v.verified_via,
+          v.badge_opt_in,
+          v.verified_at,
+          v.evidence_hash,
+          JSON.stringify(v.external_ids),
+        ],
+      );
+      identityId = inserted.rows[0].id;
+      verdict = "created";
+      logSecurityEvent({ type: "external_identity_verified", platform: v.platform }, { sellerId: seller.id });
+    } else if (existing.seller_id === seller.id) {
+      // C4 — same seller re-asserts the same identity: refresh grant-bearing
+      // fields, append the new snapshot (no new event; §4.8 has no refresh type).
+      await client.query(
+        `UPDATE seller_external_identities SET
+            handle = $3, profile_url = $4, external_ids = $5,
+            evidence_hash = $6, verified_at = $7, badge_opt_in = $8,
+            last_refreshed_at = now(), updated_at = now()
+          WHERE id = $1 AND seller_id = $2`,
+        [
+          existing.id,
+          seller.id,
+          v.handle,
+          v.profile_url,
+          JSON.stringify(v.external_ids),
+          v.evidence_hash,
+          v.verified_at,
+          v.badge_opt_in,
+        ],
+      );
+      identityId = existing.id;
+      verdict = "refreshed";
+    } else {
+      // C3 — different seller proves the same external identity: revoke A
+      // FIRST (R4 ordering), then insert B, one transaction (§4.3).
+      const fromSellerId = existing.seller_id;
+      await client.query(
+        `UPDATE seller_external_identities
+            SET status = 'revoked', updated_at = now()
+          WHERE id = $1`,
+        [existing.id],
+      );
+      const inserted = await client.query<{ id: string; verified_at: string }>(
+        `INSERT INTO seller_external_identities
+           (seller_id, platform, external_user_id, handle, profile_url,
+            verified_via, status, badge_opt_in, verified_at,
+            last_refreshed_at, evidence_hash, external_ids)
+         VALUES ($1,$2,$3,$4,$5,$6,'verified',$7,$8,now(),$9,$10)
+         RETURNING id, verified_at`,
+        [
+          seller.id,
+          v.platform,
+          v.external_user_id,
+          v.handle,
+          v.profile_url,
+          v.verified_via,
+          v.badge_opt_in,
+          v.verified_at,
+          v.evidence_hash,
+          JSON.stringify(v.external_ids),
+        ],
+      );
+      identityId = inserted.rows[0].id;
+      verdict = "transferred";
+      // §4.8 R6: ctx.sellerId = the acting seller (= to_seller_id); both
+      // explicit ids kept (two-id label_bought_orphan precedent).
+      logSecurityEvent(
+        { type: "external_identity_transfer", platform: v.platform, from_seller_id: fromSellerId, to_seller_id: seller.id },
+        { sellerId: seller.id },
+      );
+    }
+    await client.query(REPUTATION_SNAPSHOT_INSERT, reputationSnapshotValues(identityId, v.snapshot));
+    await client.query("COMMIT");
+    res.set("Cache-Control", "no-store");
+    res.status(verdict === "created" ? 201 : 200).json({
+      verdict,
+      identity: { id: identityId, platform: v.platform, status: "verified" },
+    });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    const pgErr = err as { code?: string; constraint?: string };
+    const typed = reputationClaimConflict(pgErr.code, pgErr.constraint);
+    if (typed) {
+      res.set("Cache-Control", "no-store");
+      res.status(409).json({ error: typed });
+      return;
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}));
+
+// Route 2 (§4.6.2): platform-side scheduled pull posts the fresh snapshot.
+// Owner-only, verified rows only; 404 uniformly (absent, revoked, unlinked,
+// or another seller's row all look identical from outside).
+api.post("/me/external-identities/:id/refresh", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSession(req);
+  if (!seller) {
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "Sign in required." });
+    return;
+  }
+  const identityId = z.string().uuid().safeParse(req.params.id);
+  if (!identityId.success) {
+    res.set("Cache-Control", "no-store");
+    res.status(404).json({ error: "Not found." });
+    return;
+  }
+  const parsed = reputationSnapshotSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid snapshot payload." });
+    return;
+  }
+  if (!identityRefreshDailyLimiter.allow(`seller:${seller.id}`) || !identityWriteLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/external-identities/:id" }, { sellerId: seller.id });
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many attempts — try again later." });
+    return;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [REPUTATION_IDENTITY_LOCK_KEY]);
+    const found = await client.query<{ id: string }>(
+      `SELECT id FROM seller_external_identities
+        WHERE id = $1 AND seller_id = $2 AND status = 'verified'
+        FOR UPDATE`,
+      [identityId.data, seller.id],
+    );
+    if (!found.rows[0]) {
+      await client.query("ROLLBACK");
+      res.set("Cache-Control", "no-store");
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    await client.query(REPUTATION_SNAPSHOT_INSERT, reputationSnapshotValues(found.rows[0].id, parsed.data));
+    await client.query(
+      `UPDATE seller_external_identities
+          SET last_refreshed_at = now(), updated_at = now()
+        WHERE id = $1`,
+      [found.rows[0].id],
+    );
+    await client.query("COMMIT");
+    res.set("Cache-Control", "no-store");
+    res.json({
+      identity: { id: found.rows[0].id, platform: "ebay", status: "verified" },
+      latest_snapshot: {
+        review_count: parsed.data.review_count,
+        captured_at: parsed.data.captured_at,
+      },
+    });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}));
+
+// Route 3 (§4.6.3): seller-initiated unlink — verified → unlinked, immediate
+// display end. One row, owner-checked, FOR UPDATE under the serialization
+// lock; the revoked/unlinked distinction is kept (C5 vs takeover revocation).
+api.post("/me/external-identities/:id/unlink", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSession(req);
+  if (!seller) {
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "Sign in required." });
+    return;
+  }
+  const identityId = z.string().uuid().safeParse(req.params.id);
+  if (!identityId.success) {
+    res.set("Cache-Control", "no-store");
+    res.status(404).json({ error: "Not found." });
+    return;
+  }
+  if (!identityWriteLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/external-identities/:id" }, { sellerId: seller.id });
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many attempts — try again later." });
+    return;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [REPUTATION_IDENTITY_LOCK_KEY]);
+    const found = await client.query<{ id: string }>(
+      `SELECT id FROM seller_external_identities
+        WHERE id = $1 AND seller_id = $2 AND status = 'verified'
+        FOR UPDATE`,
+      [identityId.data, seller.id],
+    );
+    if (!found.rows[0]) {
+      await client.query("ROLLBACK");
+      res.set("Cache-Control", "no-store");
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    await client.query(
+      `UPDATE seller_external_identities
+          SET status = 'unlinked', updated_at = now()
+        WHERE id = $1`,
+      [found.rows[0].id],
+    );
+    await client.query("COMMIT");
+    res.set("Cache-Control", "no-store");
+    res.json({ identity: { id: found.rows[0].id, status: "unlinked" } });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}));
+
+// Route 4 (§4.6.4): the seller's own rows across every status, each with the
+// latest snapshot summary. Seller-owned display data (handle, external id,
+// profile url) is fine here — this is their data, not an event log.
+api.get("/me/external-identities", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSession(req);
+  if (!seller) {
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "Sign in required." });
+    return;
+  }
+  if (!identityReadLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/external-identities" }, { sellerId: seller.id });
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many attempts — try again later." });
+    return;
+  }
+  const { rows } = await pool.query<{
+    id: string;
+    platform: string;
+    external_user_id: string;
+    handle: string;
+    profile_url: string;
+    verified_via: string;
+    status: string;
+    badge_opt_in: boolean;
+    verified_at: string;
+    last_refreshed_at: string | null;
+    score_native: string | null;
+    score_scale: string | null;
+    positive_pct: string | null;
+    review_count: number;
+    member_since: string | null;
+    captured_at: string | null;
+  }>(
+    `SELECT i.id, i.platform, i.external_user_id, i.handle, i.profile_url,
+            i.verified_via, i.status, i.badge_opt_in, i.verified_at,
+            i.last_refreshed_at,
+            sn.score_native, sn.score_scale, sn.positive_pct, sn.review_count,
+            sn.member_since, sn.captured_at
+       FROM seller_external_identities i
+       LEFT JOIN LATERAL (
+         SELECT s.score_native, s.score_scale, s.positive_pct, s.review_count,
+                s.member_since, s.captured_at
+           FROM reputation_snapshots s
+          WHERE s.identity_id = i.id
+          ORDER BY s.created_at DESC
+          LIMIT 1
+       ) sn ON true
+      WHERE i.seller_id = $1
+      ORDER BY i.created_at DESC`,
+    [seller.id],
+  );
+  res.set("Cache-Control", "no-store");
+  res.json({
+    identities: rows.map((r) => ({
+      id: r.id,
+      platform: r.platform,
+      external_user_id: r.external_user_id,
+      handle: r.handle,
+      profile_url: r.profile_url,
+      verified_via: r.verified_via,
+      status: r.status,
+      badge_opt_in: r.badge_opt_in,
+      verified_at: r.verified_at,
+      last_refreshed_at: r.last_refreshed_at,
+      latest_snapshot: r.captured_at
+        ? {
+            score_native: r.score_native,
+            score_scale: r.score_scale,
+            positive_pct: r.positive_pct,
+            review_count: r.review_count,
+            member_since: r.member_since,
+            captured_at: r.captured_at,
+          }
+        : null,
+    })),
+  });
+}));
+
+// Routes 5+6 (§4.6.5/§4.6.6): the eBay compliance relay. Called by the
+// platform-side deletion sweep (binding Δ §2.5 seam purgeEbayUserData), not
+// by browsers: bearer-token auth (EBAY_COMPLIANCE_RELAY_TOKEN, constant-time
+// compared), no session. 503 fail-closed when the token is not configured.
+// Responses and events carry counters only — resolution identifiers never
+// round-trip out (RC4) and never reach the event log (§4.8).
+api.post("/ebay-compliance/purge", asyncHandler(async (req: Request, res: Response) => {
+  if (!envValue("EBAY_COMPLIANCE_RELAY_TOKEN")) {
+    res.set("Cache-Control", "no-store");
+    res.status(503).json({ error: "Compliance relay is not configured on this server." });
+    return;
+  }
+  const presented = complianceRelayTokenFrom(req);
+  const relayKey = `relay:${crypto.createHash("sha256").update(presented ?? "", "utf8").digest("hex").slice(0, 16)}`;
+  if (!complianceRelayLimiter.allow(relayKey)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/ebay-compliance" }, { ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many attempts — try again later." });
+    return;
+  }
+  if (!complianceRelayAuthorized(presented)) {
+    logSecurityEvent(
+      { type: "ebay_compliance_purge", outcome: "rejected", identities_deleted: 0, snapshots_deleted: 0, ambiguous: false },
+      { ip: clientIp(req) },
+    );
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "Unauthorized." });
+    return;
+  }
+  const parsed = compliancePurgeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    logSecurityEvent(
+      { type: "ebay_compliance_purge", outcome: "rejected", identities_deleted: 0, snapshots_deleted: 0, ambiguous: false },
+      { ip: clientIp(req) },
+    );
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid compliance purge payload." });
+    return;
+  }
+  const { userId, username, eiasToken } = parsed.data;
+  const client = await pool.connect();
+  let outcome: "purged" | "no_identity_linkage" | "purge_failed" = "no_identity_linkage";
+  let identitiesDeleted = 0;
+  let snapshotsDeleted = 0;
+  let ambiguous = false;
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [REPUTATION_IDENTITY_LOCK_KEY]);
+    // §4.5.1 resolution, in order, exact values only — never guesses (RC4).
+    let resolvedExternalUserId: string | undefined;
+    const byId = await client.query<{ external_user_id: string }>(
+      `SELECT DISTINCT external_user_id FROM seller_external_identities
+        WHERE platform = 'ebay' AND external_user_id = $1`,
+      [userId],
+    );
+    if (byId.rows.length > 0) {
+      // Primary exact key — pins one external identity, cannot be ambiguous.
+      resolvedExternalUserId = userId;
+    } else {
+      const byHandle = username
+        ? await client.query<{ external_user_id: string }>(
+            `SELECT DISTINCT external_user_id FROM seller_external_identities
+              WHERE platform = 'ebay' AND handle = $1`,
+            [username],
+          )
+        : { rows: [] as Array<{ external_user_id: string }> };
+      if (byHandle.rows.length === 1) {
+        resolvedExternalUserId = byHandle.rows[0].external_user_id;
+      } else if (byHandle.rows.length > 1) {
+        ambiguous = true;
+      } else {
+        const byEias = eiasToken
+          ? await client.query<{ external_user_id: string }>(
+              `SELECT DISTINCT external_user_id FROM seller_external_identities
+                WHERE platform = 'ebay' AND external_ids->>'eias_token' = $1`,
+              [eiasToken],
+            )
+          : { rows: [] as Array<{ external_user_id: string }> };
+        if (byEias.rows.length === 1) {
+          resolvedExternalUserId = byEias.rows[0].external_user_id;
+        } else if (byEias.rows.length > 1) {
+          ambiguous = true;
+        }
+      }
+    }
+    if (resolvedExternalUserId) {
+      // RC4 all-status delete: C3 leaves a revoked row and a verified row
+      // sharing external_user_id — deleting only the live row would strand
+      // the revoked row. Snapshots go with the cascade (§4.5.2 item 4).
+      const snapCount = await client.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM reputation_snapshots sn
+           JOIN seller_external_identities i ON i.id = sn.identity_id
+          WHERE i.platform = 'ebay' AND i.external_user_id = $1`,
+        [resolvedExternalUserId],
+      );
+      const deleted = await client.query(
+        `DELETE FROM seller_external_identities
+          WHERE platform = 'ebay' AND external_user_id = $1`,
+        [resolvedExternalUserId],
+      );
+      identitiesDeleted = deleted.rowCount ?? 0;
+      snapshotsDeleted = Number(snapCount.rows[0]?.n ?? "0");
+      outcome = "purged";
+      // §4.5.2 items 1/3 + §4.5.3 are platform-seam scope (token record,
+      // eBay-imported item rows, photos, display-provenance overwrites —
+      // binding Δ §2.2–§2.4, PR 6/9): core rows on retained classes (orders,
+      // payouts) carry internal ids only, so there is nothing here to
+      // overwrite. This transaction owns exactly §4.5.2 items 2+4.
+      await client.query("COMMIT");
+    } else {
+      // Nothing written either way; end the read-only transaction cleanly.
+      await client.query("ROLLBACK");
+      if (ambiguous) {
+        outcome = "purge_failed";
+        // RC4: ambiguity ⇒ fail closed — delete nothing, alert ops. The
+        // colliding identifiers themselves are never logged (§4.7).
+        console.error("[compliance] ebay purge: ambiguous resolution — deleted nothing; ops review required");
+      }
+    }
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    outcome = "purge_failed";
+    console.error("[compliance] ebay purge: transaction failed — deleted nothing; ops review required");
+    client.release();
+    logSecurityEvent(
+      { type: "ebay_compliance_purge", outcome, identities_deleted: 0, snapshots_deleted: 0, ambiguous: false },
+      { ip: clientIp(req) },
+    );
+    throw err;
+  }
+  client.release();
+  logSecurityEvent(
+    { type: "ebay_compliance_purge", outcome, identities_deleted: identitiesDeleted, snapshots_deleted: snapshotsDeleted, ambiguous },
+    { ip: clientIp(req) },
+  );
+  res.set("Cache-Control", "no-store");
+  res.json({ outcome, identities_deleted: identitiesDeleted, snapshots_deleted: snapshotsDeleted, ambiguous });
+}));
+
+// Route 6 (§4.6.6/RC6): seller-existence probe for the platform sweep — which
+// of these seller ids still exist in core (C6 account deletion ⇒ erase the
+// token record). Booleans keyed by caller-supplied ids only, nothing else.
+api.post("/ebay-compliance/seller-exists", asyncHandler(async (req: Request, res: Response) => {
+  if (!envValue("EBAY_COMPLIANCE_RELAY_TOKEN")) {
+    res.set("Cache-Control", "no-store");
+    res.status(503).json({ error: "Compliance relay is not configured on this server." });
+    return;
+  }
+  const presented = complianceRelayTokenFrom(req);
+  const relayKey = `relay:${crypto.createHash("sha256").update(presented ?? "", "utf8").digest("hex").slice(0, 16)}`;
+  if (!complianceRelayLimiter.allow(relayKey)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/ebay-compliance" }, { ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many attempts — try again later." });
+    return;
+  }
+  if (!complianceRelayAuthorized(presented)) {
+    logSecurityEvent({ type: "ebay_compliance_probe", outcome: "rejected", matched: 0 }, { ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "Unauthorized." });
+    return;
+  }
+  const parsed = sellerExistsProbeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    logSecurityEvent({ type: "ebay_compliance_probe", outcome: "rejected", matched: 0 }, { ip: clientIp(req) });
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid seller-exists payload." });
+    return;
+  }
+  const { rows } = await pool.query<{ id: string }>(
+    `SELECT id FROM sellers WHERE id = ANY($1::uuid[])`,
+    [parsed.data.seller_ids],
+  );
+  const found = new Set(rows.map((r) => r.id));
+  const exists = Object.fromEntries(parsed.data.seller_ids.map((id) => [id, found.has(id)]));
+  logSecurityEvent({ type: "ebay_compliance_probe", outcome: "ok", matched: rows.length }, { ip: clientIp(req) });
+  res.set("Cache-Control", "no-store");
+  res.json({ exists });
 }));
 
 /**

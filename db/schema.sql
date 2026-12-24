@@ -51,6 +51,17 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS email_bounced_at TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS sellers_email_verification_token_hash_idx
   ON sellers (email_verification_token_hash) WHERE email_verification_token_hash IS NOT NULL;
 
+-- Password reset (THI-5278, spec docs/specs/password-reset.md): same single-use
+-- token contract as email verification — one live token per account (the single
+-- column means a new request invalidates any outstanding one), sha256 hex at
+-- rest, 1h TTL anchor (src/auth.ts PASSWORD_RESET_TTL_S), consumption clears
+-- both columns in the same UPDATE that stores the new password hash. Additive,
+-- expand-only, idempotent; NULL = no outstanding token.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS password_reset_token_hash TEXT;
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS password_reset_expires_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS sellers_password_reset_token_hash_idx
+  ON sellers (password_reset_token_hash) WHERE password_reset_token_hash IS NOT NULL;
+
 -- API key hash at rest (security doc §6 H2 fix 1; THI-114 expand → THI-158
 -- contract). Fresh databases store only the sha256 hash. Legacy databases
 -- are migrated hash-before-drop so no seller key is ever invalidated:
@@ -773,6 +784,18 @@ CREATE TABLE IF NOT EXISTS webhook_events (
 -- webhook when capabilities.transfers = 'active' (known connected accounts only, F5).
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS stripe_account_id TEXT;           -- Express connected account
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS stripe_onboarded_at TIMESTAMPTZ;  -- transfers capability active
+-- THI-5447 (parent THI-5352; Security THI-5356 C2; CEO sign-off 1924e982):
+-- which entity the seller declared at payout-account creation — the seller's
+-- explicit "private individual / business" choice, made in our activation flow
+-- BEFORE the Stripe account exists. Stripe Accounts v2 `entity_type` is
+-- write-only (never echoed back — THI-5355 sandbox), so our own DB is the only
+-- source of truth (rendered by the "Selling as" row via GET /api/me).
+-- NULL = no choice made yet (account predates the feature, or was created via
+-- the baseline MCP/hosted-link path). Written exactly once, in the same
+-- arbitration UPDATE that stores stripe_account_id. Additive, expand-only,
+-- idempotent; never read back from Stripe.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_entity_type TEXT
+  CHECK (payout_entity_type IN ('individual', 'company'));
 -- THI-1625 B-1 (card-only native listings, thi1611 spec §B2/D4): the seller's
 -- payout country (ISO 3166-1 alpha-2), persisted from account.updated
 -- (account.country) for known connected accounts only — both webhook
@@ -804,6 +827,75 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS stripe_account_country CHAR(2);
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS last_credential_auth_at TIMESTAMPTZ;
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_hold_until TIMESTAMPTZ;
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS prev_email TEXT;
+
+-- Payout takeover block (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
+-- set by the email-code first-verified-login takeover (src/login-codes.ts) when
+-- an UNVERIFIED account is closed by its owner. While set,
+-- POST /api/payouts/account-session refuses (activation components would let
+-- whoever proved mailbox ownership redirect payouts). Cleared only by the
+-- owner's explicit reconfirm with fresh credential auth
+-- (POST /api/payouts/reconfirm). Additive, expand-only, idempotent.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_takeover_block BOOLEAN NOT NULL DEFAULT false;
+
+-- Login challenges (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
+-- one row per email-code sign-in attempt. secret_hash = sha256 of the random
+-- challenge-cookie value (the cookie proves the same browser asked); code_hash
+-- = HMAC-SHA256(SESSION_SECRET, challenge id + 6-digit code) — a plain hash of
+-- six digits is reversible by enumeration, the MAC input binding to the
+-- challenge id is not. Five wrong attempts end the challenge; a code works
+-- once; verified rows survive only for the 15-minute complete-signup window.
+-- Expired unconsumed rows (they hold addresses of people without an account)
+-- are deleted by the 24-hour sweep in src/login-codes.ts.
+CREATE TABLE IF NOT EXISTS login_challenges (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  secret_hash  TEXT NOT NULL,          -- sha256 of the challenge cookie value
+  email        TEXT NOT NULL,          -- lower-cased
+  code_hash    TEXT NOT NULL,          -- HMAC, see above
+  attempts     INT NOT NULL DEFAULT 0,
+  expires_at   TIMESTAMPTZ NOT NULL,
+  verified_at  TIMESTAMPTZ,
+  consumed_at  TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS login_challenges_email_idx ON login_challenges (email, created_at DESC);
+
+-- Seller passkeys (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
+-- one row per registered WebAuthn credential. credential_id is the base64url
+-- credential id the authenticator returns on every assertion (UNIQUE — a
+-- credential belongs to exactly one account). counter is the signature
+-- counter: it must never go backwards (checked in src/passkeys.ts; staying
+-- at zero is normal for synced passkeys). step_up_from is fixed at insert
+-- time and is NEVER shortened by later events: a passkey added without fresh
+-- credential auth (or while a payout account is connected — 24 h) cannot
+-- confirm payout changes until then, so mailbox access cannot mint payout
+-- authority (spec "Confirming payout changes"). Additive, expand-only,
+-- idempotent.
+CREATE TABLE IF NOT EXISTS seller_passkeys (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id       UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  credential_id   TEXT UNIQUE NOT NULL,
+  public_key      BYTEA NOT NULL,
+  counter         BIGINT NOT NULL DEFAULT 0,
+  transports      TEXT[] NOT NULL DEFAULT '{}',
+  label           TEXT NOT NULL,
+  step_up_from    TIMESTAMPTZ NOT NULL,  -- when it may confirm payout changes; fixed at insert
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS seller_passkeys_seller_idx ON seller_passkeys (seller_id);
+
+-- WebAuthn challenges (THI-5295): one row per passkey options request,
+-- purpose-bound ('login' anonymous discoverable-credential assertions,
+-- 'register' session-bound credential additions). Looked up by challenge
+-- value and DELETED ON USE (single-use); expired-unconsumed rows are
+-- reclaimed by the 24-hour sweep in src/passkeys.ts.
+CREATE TABLE IF NOT EXISTS webauthn_challenges (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  challenge   TEXT NOT NULL,
+  purpose     TEXT NOT NULL CHECK (purpose IN ('login','register')),
+  seller_id   UUID REFERENCES sellers(id) ON DELETE CASCADE,
+  expires_at  TIMESTAMPTZ NOT NULL
+);
 
 -- PayPal direct payments (THI-3706 P2 spec §5.1): seller-declared PayPal.me
 -- handle for direct buyer payments. Never projected to any public/buyer

@@ -177,11 +177,24 @@ describe("marktplaats adapter — fetchOne revalidation probe", () => {
     expect(calls.find((c) => c.url.includes("/v1/advertisements/"))!.init.headers as Record<string, string>).toMatchObject({ Authorization: "Bearer tok123" });
 
     const impl404: typeof fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
+    // Anonymous tier: tokens is null, so the 404 can only come from the
+    // advertisement probe itself → removed stays correct.
     expect(await adapter({ fetchImpl: impl404 }).fetchOne("m2043998877")).toEqual({ status: "removed" });
+    const impl410: typeof fetch = (async () => new Response("{}", { status: 410 })) as typeof fetch;
+    expect(await adapter({ fetchImpl: impl410 }).fetchOne("m2043998877")).toEqual({ status: "removed" });
 
     const impl500: typeof fetch = (async () => new Response('{"secret":"x"}', { status: 500 })) as typeof fetch;
     const err = await adapter({ fetchImpl: impl500 }).fetchOne("m2043998877").catch((e) => e);
     expect(err).toBeInstanceOf(AdapterHttpError);
     expect((err as AdapterHttpError).message).not.toContain("secret");
+  });
+
+  it("a token-endpoint 404/410 never marks the listing removed (THI-4892, PR #724 fix class)", async () => {
+    const impl: typeof fetch = (async () => new Response("{}", { status: 410 })) as typeof fetch;
+    const err = await adapter({ fetchImpl: impl, env: { MARKTPLAATS_CLIENT_ID: "cid", MARKTPLAATS_CLIENT_SECRET: "sekret" } })
+      .fetchOne("m2043998877")
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toEqual({ status: "removed" });
   });
 });

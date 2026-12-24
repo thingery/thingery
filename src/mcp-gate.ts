@@ -111,9 +111,17 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   "get_order",
   "share_shipping_address",
   "my_orders",
+  // Price offers (spec docs/specs/price-offers.md, THI-4938): the offer
+  // funnel (make → respond → order) joins the tool-call events.
+  "make_offer",
+  "respond_to_offer",
+  "my_offers",
   "cancel_order",
   "record_tracking",
   "buy_shipping_label",
+  // Label-void spec (docs/specs/label-void-refund.md D3/D5, THI-4122): seller
+  // or buyer voids a platform-bought label pre-scan; refund rides the void.
+  "void_label",
   "confirm_payment",
   "confirm_receipt",
   "open_dispute",

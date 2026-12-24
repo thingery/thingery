@@ -25,6 +25,12 @@ const EXPECTED: Record<
   // Disclosing the address cannot be undone, hence destructiveHint; replays are no-ops.
   share_shipping_address: { title: "Share shipping address", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   my_orders: { title: "My orders", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  make_offer: { title: "Make offer", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  respond_to_offer: { title: "Respond to offer", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  my_offers: { title: "My offers", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // THI-4938 (price-offers spec §MCP): make/respond move offer state (CAS
+  // transitions, money-adjacent) — never idempotent; my_offers is a party-
+  // scoped read. All three per-account (PROTECTED_TOOLS).
   get_payout_setup: { title: "Get payout setup", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   create_listing: { title: "Create a listing", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   add_item_image: { title: "Add item image", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -44,6 +50,10 @@ const EXPECTED: Record<
   // a same-args replay on a label_issued order returns the stored label
   // without a second purchase, hence idempotentHint.
   buy_shipping_label: { title: "Buy shipping label", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // THI-4122 (label-void spec D3e): moves the order back (label_issued →
+  // sold), clears the stored label, spends a refund POST — destructive and
+  // not idempotent (a second call refuses invalid_transition).
+  void_label: { title: "Void label", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   // Buyer-paid shipping spec §9 (PR 5): read-only estimate over the quoting
   // core (carrier call → openWorldHint); replays re-quote, binding:false —
   // idempotentHint; nothing is persisted or spent.

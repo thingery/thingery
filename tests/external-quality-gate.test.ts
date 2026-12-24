@@ -36,6 +36,18 @@ const srcWithOwnCtorKey = JSON.parse(`{
   "category_map": { "constructor": "collectibles", "__proto__": "hobbies" }
 }`) as ExternalSource;
 
+// A registry that maps a DIFFERENT subtree: it authors neither the full
+// stated path "guitars / constructor", nor the "guitars" ancestor segment,
+// nor any `constructor`-named category. Only this shape forces the §7.3
+// ancestor-segment fallback to walk ALL the way to the second stated
+// segment — the case PR #714's fallback opened and PR #715's bare read
+// left prototype-reachable (THI-4710 finding).
+const srcOtherSubtree = {
+  condition_default_when_absent: "good",
+  condition_map: { "very good": "good" },
+  category_map: { amplifiers: "amps" },
+} as ExternalSource;
+
 const inheritedKeyNames = ["constructor", "__proto__", "Constructor", " CONSTRUCTOR ", "__PROTO__"];
 
 describe("external quality gate — prototype-chain-safe map lookups (THI-4697)", () => {
@@ -69,6 +81,31 @@ describe("external quality gate — prototype-chain-safe map lookups (THI-4697)"
       expect(gated, `gateListing(sourceCategory=${JSON.stringify(key)})`).toBeNull();
       expect(drops.unmapped_category).toBe(1);
     }
+  });
+
+  it("gateListing: an inherited name reachable ONLY via the §7.3 ancestor-segment fallback DROPS as unmapped_category", () => {
+    // "guitars / constructor": the full stated path is no registry key and
+    // neither is the first segment, so the fallback walks to the SECOND
+    // segment "constructor" — a lowercase-normalized inherited name. The
+    // own-property read must miss it and fail closed (row dropped); the old
+    // bare bracket read resolved Object.prototype.constructor as a truthy
+    // "mapped" value and passed the row through the gate.
+    expect(mapCategory(srcOtherSubtree, "guitars / constructor")).toBeNull();
+    const drops = newDrops();
+    const gated = gateListing(
+      srcOtherSubtree,
+      {
+        externalId: "row-3",
+        title: "Genuine listing title",
+        priceCents: 1000,
+        currency: "EUR",
+        sourceUrl: "https://reverb.com/item/row-3",
+        sourceCategory: "guitars / constructor",
+      },
+      drops,
+    );
+    expect(gated, "gateListing must drop the row, not resolve a category").toBeNull();
+    expect(drops.unmapped_category).toBe(1);
   });
 
   it("gateListing: a source condition normalizing onto an inherited name DROPS as unmapped_condition", () => {

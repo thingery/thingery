@@ -118,6 +118,10 @@
       <button type="submit" id="submit" data-i18n="acct.submitSignup">Sign up</button>
     </form>
     <p class="toggle"><a href="#" id="mode" data-i18n="acct.modeToLogin">I already have an account — log in</a></p>
+    <!-- THI-5278: password recovery entry point. Login mode only — a signup
+         visitor has no password to forget; account.js toggles it in
+         syncAuthMode. -->
+    <p class="toggle"><a href="/forgot-password.html" id="forgot" data-i18n="acct.forgot" hidden>Forgot your password?</a></p>
   </section>
 
   <section id="done" hidden>

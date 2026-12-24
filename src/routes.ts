@@ -121,6 +121,7 @@ import {
   type VerifyLlmCredentialResult,
 } from "./llm-credentials.js";
 import { addItemImage, MAX_IMAGE_BYTES, MAX_IMAGES_PER_ITEM, uploadsDir } from "./images.js";
+import { purgeVariants } from "./image-variants.js";
 import { unlink } from "node:fs/promises";
 import path from "node:path";
 import { asyncHandler } from "./oauth.js";
@@ -3053,6 +3054,9 @@ api.delete("/items/:id/images/:filename", asyncHandler(async (req: Request, res:
     await unlink(path.join(uploadsDir(), "items", stored)).catch((err: unknown) => {
       console.warn(`[images] best-effort unlink of stored photo failed: ${(err as Error).message}`);
     });
+    // Invalidation on delete (Security review, required fix): cached resized
+    // variants of this photo must stop serving once the photo is gone.
+    await purgeVariants(stored);
   }
   const visible = !photo_required || images.length > 0;
   res.set("Cache-Control", "no-store");

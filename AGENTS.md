@@ -71,10 +71,11 @@ these rules.
    (`src/notify/test-domains.ts` — new fixture domains go there, one list). Fixtures must
    self-clean; the owner's inbox is not a rehearsal log.
 6. **Pin before you recreate (THI-4985).** Never run a bare compose `up -d` that can
-   recreate the prod app on the VPS: compose resolves
-   `image: ${APP_IMAGE_TAG:-sha-local}`, and with the pin unset it builds and serves an
-   on-box `sha-local` image (healthz `commit: unknown`) from whatever the working tree
-   holds — an unreviewed build, not what the pipeline deployed. Export the running pin
+   recreate the prod app on the VPS. Since THI-5019 compose fail-closes the fully
+   unpinned case (`${APP_IMAGE_TAG:?…}` aborts), but an explicit stale pin is honored
+   verbatim: a leftover `.env` rollback tag or the self-host `sha-local` value still
+   recreates the app on the wrong image (healthz `commit: unknown`) — an unreviewed or
+   outdated build, not what the pipeline deployed. Export the running pin
    first (`export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')`)
    or go through the deploy wrapper (digest-pinned, THI-3442). This binds runbooks, not
    just hands on keys: the 2026-12-21T19:11Z incident was a documented runbook step, not

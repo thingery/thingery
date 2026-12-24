@@ -37,7 +37,7 @@ import {
   type AccountAddressRow,
 } from "./addresses.js";
 import { CountryCodeError, isIsoCountryCode, normalizeCountryCode } from "./countries.js";
-import { createOnboardingLink, getPayoutSetup, getOrCreateStripeAccount, getStripe, getSellerBalanceSnapshot, payoutSetupLimiter, sellerBalanceLimiter, PayoutSetupEmailRequiredError, PayoutSetupCountryRequiredError, PayoutSetupCountryNotSupportedError, payoutCountries, stripeConfigured } from "./stripe.js";
+import { createOnboardingLink, getPayoutSetup, getOrCreateStripeAccount, getStripe, getSellerBalanceSnapshot, payoutSetupLimiter, sellerBalanceLimiter, PayoutSetupEmailRequiredError, PayoutSetupCountryRequiredError, PayoutSetupCountryNotSupportedError, payoutCountries, stripeConfigured, isDefinitiveAccountMismatch, clearUnusableStoredAccount } from "./stripe.js";
 import { orderFlowConfig } from "./config.js";
 // THI-3706 P3-d (spec §5.2 item 3): the ONE orderability predicate behind the
 // get_item paypal_direct_available flag. Pure module, no I/O (§5.4 single
@@ -2226,7 +2226,9 @@ export function registerTools(
           logSecurityEvent({ type: "rate_limit", route: "/mcp" }, { sellerId: seller.id });
           return err("Payout setup limit reached (10 per hour) — try again later.", "rate_limited");
         }
-        const accountId = await getOrCreateStripeAccount(seller.id, stripe, country);
+        // THI-5319 R1: reassigned by the re-onboard path below when the
+        // account_links call surfaces a definitive mismatch.
+        let accountId = await getOrCreateStripeAccount(seller.id, stripe, country);
         // THI-2294 SB-7 (seller-balance spec §S8): on flag-on deployments NO
         // Stripe-hosted link is minted — the tool returns Thingery's own
         // activation page + the balance page (F2 makes createOnboardingLink
@@ -2236,7 +2238,34 @@ export function registerTools(
         // reads remain real work). email_required and the card-only note are
         // mode-independent. Flag off ⇒ byte-identical hosted-link path (O5).
         const manualPayouts = orderFlowConfig().sellerManualPayouts;
-        const link = manualPayouts ? null : await createOnboardingLink(accountId, publicBaseUrl(), stripe);
+        // THI-5319 R1 (THI-5459): the bare accounts.retrieve probe inside
+        // getOrCreateStripeAccount is not a universal liveness oracle — an
+        // account revoked at the deeper platform-grant level can keep
+        // answering a bare retrieve, while calls that need the deeper grant
+        // (account_links) surface the definitive "does not have access to
+        // account … (Application access may have been revoked)" error. That
+        // failure is the same definitive active-key/account mismatch the
+        // probe path already repairs: classify with
+        // isDefinitiveAccountMismatch and run the identical fail-safe —
+        // clearUnusableStoredAccount CAS (stored id + onboarded flag ⇒
+        // readiness collapses to NOT payout-ready on every surface) then
+        // re-onboard: a fresh account is created under the ACTIVE key and
+        // the link is minted for it. Transient failures propagate unchanged
+        // (never destructive on a Stripe outage — Fail Securely).
+        let link: Awaited<ReturnType<typeof createOnboardingLink>> | null = null;
+        if (!manualPayouts) {
+          try {
+            link = await createOnboardingLink(accountId, publicBaseUrl(), stripe);
+          } catch (e) {
+            if (!isDefinitiveAccountMismatch(e)) throw e;
+            console.error(
+              `[payouts] onboarding link mint failed with a DEFINITIVE account mismatch for ${accountId}, seller ${seller.id} — clearing stored id + onboarded flag, re-onboarding creates a fresh account (THI-5319 R1: the bare-retrieve probe can miss a deeper platform-grant revocation)`,
+            );
+            await clearUnusableStoredAccount(seller.id, accountId);
+            accountId = await getOrCreateStripeAccount(seller.id, stripe, country);
+            link = await createOnboardingLink(accountId, publicBaseUrl(), stripe);
+          }
+        }
         const setup = await getPayoutSetup(seller.id);
         // THI-1625 B-2 (thi1611 spec §B2): under card-only mode the seller is
         // told why card orders may still be blocked after onboarding — the

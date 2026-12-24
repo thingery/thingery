@@ -285,7 +285,9 @@ journalctl -t thingery-app -o cat --since "-168h" 2>/dev/null \
 ```
 
 Deployments still on the json-file driver (no journald override yet) read the
-per-container log instead — history resets on every recreate:
+per-container log instead — history resets on every recreate. Like every
+`docker compose` command, this one aborts with the THI-5019 error unless
+`APP_IMAGE_TAG` is set (see deploy-vps.md §5):
 
 ```bash
 docker compose logs --since 168h app 2>/dev/null \

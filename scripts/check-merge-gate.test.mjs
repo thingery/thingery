@@ -25,13 +25,18 @@ import { describe, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 
 import {
+  DECLARED_MERGE_METHOD,
   HEAD_COVERAGE_EFFECTIVE_MS,
   RETIRED_REVIEWER_LOGINS,
   RETIRED_SINCE,
   RETIRED_SINCE_MS,
+  alertBody,
+  armedMergeMethodViolation,
+  collectMarkers,
   headCoverageViolation,
   isDecisionalReviewer,
   latestDecisional,
+  selectNewFindings,
   validApprovals,
   verdictCitationViolation,
 } from "./check-merge-gate.mjs";
@@ -260,5 +265,91 @@ describe("rule v2 is v2-ONLY (THI-4198 gated 2026-12-15; activated THI-3078 2026
     const merged = Date.parse("2026-12-06T12:30:00Z");
     expect(validApprovals(V2_PR, merged, [freshHuman], CHECK_RUNS)).toHaveLength(1);
     expect(validApprovals(V2_PR, merged, [repainted], CHECK_RUNS)).toHaveLength(0);
+  });
+});
+
+// ------------------------------------------------------------ armed merge method (THI-5581)
+
+describe("armed merge-method control (THI-5581)", () => {
+  // The thingery#761 instance (2026-12-24): the PR was armed for GitHub-
+  // native auto-merge with merge_method 'squash' (enabled_by isaac1972) while
+  // the declared method per THI-2385 / ADR 0007 arming rules is a merge
+  // commit ('merge'); GitHub executed squash at green-checks time.
+  // Regression: the pre-THI-5581 gate had no armed-method check — a
+  // squash-armed PR verified clean (exit 0) and the mismatch landed silently.
+  // These tests fail against that behavior (no helper, no marker family, no
+  // DECLARED_MERGE_METHOD constant).
+  const MERGED_761 = "2026-12-24T16:22:55Z";
+  const PR_761 = {
+    number: 761,
+    merged_at: MERGED_761,
+    merged_by: { login: "isaac1972" },
+    head: { sha: "982f77ed00000000000000000000000000000000" },
+    base: { ref: "main" },
+    auto_merge: { merge_method: "squash", enabled_by: { login: "isaac1972" } },
+  };
+
+  test("armedMergeMethodViolation: the #761 shape (armed squash) is a violation naming method + armed-by", () => {
+    expect(armedMergeMethodViolation(PR_761)).toEqual({ method: "squash", enabled_by: "isaac1972" });
+  });
+
+  test("armedMergeMethodViolation: armed with the declared method (merge) is clean", () => {
+    expect(
+      armedMergeMethodViolation({ ...PR_761, auto_merge: { merge_method: "merge", enabled_by: { login: "thingery-review-machine" } } }),
+    ).toBeNull();
+    expect(DECLARED_MERGE_METHOD).toBe("merge");
+  });
+
+  test("armedMergeMethodViolation: not armed (auto_merge absent/null) is clean", () => {
+    expect(armedMergeMethodViolation({ number: 1, auto_merge: null })).toBeNull();
+    expect(armedMergeMethodViolation({ number: 1 })).toBeNull();
+  });
+
+  test("armedMergeMethodViolation: rebase is also non-declared (fail closed)", () => {
+    expect(armedMergeMethodViolation({ ...PR_761, auto_merge: { merge_method: "rebase", enabled_by: { login: "x" } } })).toEqual({
+      method: "rebase",
+      enabled_by: "x",
+    });
+  });
+
+  test("the declared constant lives in the gate module and the verdict machinery names the marker", () => {
+    const src = readFileSync(new URL("./check-merge-gate.mjs", import.meta.url), "utf8");
+    expect(src).toMatch(/DECLARED_MERGE_METHOD = "merge"/);
+    expect(src).toContain("gate-armed-method pr=");
+    expect(src).toContain("exit 8");
+  });
+
+  test("collectMarkers parses the gate-armed-method family", () => {
+    const m = collectMarkers(["<!-- gate-armed-method pr=761 -->", "irrelevant", "<!-- gate-desync pr=2 -->"]);
+    expect(m.methodMismatch.has(761)).toBe(true);
+    expect(m.methodMismatch.size).toBe(1);
+    expect(m.desync.has(2)).toBe(true);
+  });
+
+  test("selectNewFindings: armed-method findings report once per PR and suppress the same PR from the zero-valid-approval table", () => {
+    const fresh = { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set(), methodMismatch: new Set() };
+    const armed761 = [{ number: 761, method: "squash", enabled_by: "isaac1972", merged_at: MERGED_761, merged_by: "isaac1972" }];
+    let out = selectNewFindings(fresh, [761], [], [], [], armed761);
+    expect(out.methodMismatch).toHaveLength(1);
+    expect(out.violations).toEqual([]); // one alert per PR: armed-method PR suppressed from the zero-approval table
+
+    const reported = { ...fresh, methodMismatch: new Set([761]) };
+    out = selectNewFindings(reported, [761], [], [], [], armed761);
+    expect(out.methodMismatch).toEqual([]); // already reported — deduped
+    expect(out.violations).toEqual([]);
+  });
+
+  test("alertBody carries the armed-method section with the marker, the declared method, and the no-rewrite remediation", () => {
+    const armed = [{ number: 761, method: "squash", enabled_by: "isaac1972", merged_at: MERGED_761, merged_by: "isaac1972" }];
+    const body = alertBody(
+      { from: "2026-12-24T00:00:00Z", to: "2026-12-25T00:00:00Z", source: "explicit" },
+      [], [], [], { state: "unreadable", detail: "403" }, [], "", [], [], [], armed,
+    );
+    expect(body).toContain("non-declared merge method (THI-5581)");
+    expect(body).toContain("gate-armed-method pr=761");
+    expect(body).toContain("--disable-auto");
+    expect(body).toContain("--auto --merge");
+    expect(body).toContain("never rewritten");
+    expect(body).toContain("Merged armed with a non-declared auto-merge method (THI-5581):** 1");
   });
 });

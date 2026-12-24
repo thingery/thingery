@@ -108,6 +108,21 @@
  *      retired set lives only in this file; the gate/freeze ACTIVE sets stay
  *      byte-identical (check-merge-freeze.mjs untouched).
  *
+ *  10. Armed-merge-method control (THI-5581): the declared merge method on
+ *      this repo is a merge commit (THI-2385; ADR 0007 arming rules per the
+ *      THI-5306 verdict: arm only with `gh pr merge <n> --auto --merge`).
+ *      GitHub-native auto-merge executes the method stored in the PR's
+ *      `auto_merge` payload the moment required checks go green — silently
+ *      overriding whatever the task/gate verdict declared (the #761
+ *      instance: armed squash, executed squash). squash/rebase collapse
+ *      per-commit `Author:` attribution on multi-commit attributed branches
+ *      and change the landed topology the approvals were anchored on.
+ *      Pre-merge, `--verify-pr` refuses any PR armed with a non-declared
+ *      method (exit 8) — GitHub cannot complete an armed merge while the
+ *      gate stays red. Post-merge, the scan flags merges that landed under
+ *      one (marker `gate-armed-method pr=<n>`): fail-loud, never rewrite
+ *      history; remediation is verification of the landing attribution.
+ *
  * Uses only the workflow's built-in GITHUB_TOKEN — no secrets, no PATs.
  *
  * Usage:
@@ -118,7 +133,8 @@
  * Exit codes: 0 ok (findings delivered or none, or --verify-pr coverage
  * proven), 1 findings found with --fail-on-findings, 2 operational error
  * (bad args, API failure), and for --verify-pr: 3 no valid coverage, 5 PR
- * not open or not to main, 7 S0 desync (branch ref vs pull ref).
+ * not open or not to main, 7 S0 desync (branch ref vs pull ref), 8 armed
+ * auto-merge method != declared (THI-5581).
  */
 
 import { createHash } from "node:crypto";
@@ -134,6 +150,21 @@ const OVERLAP_MS = 10 * 60 * 1000; // re-scan margin between consecutive runs
 const FALLBACK_WINDOW_H = 24; // used when no prior successful run exists
 const MAX_PAGES = 20;
 const BOT_LOGINS = new Set(["github-actions[bot]"]);
+
+// THI-5581: the declared merge method on this repo is a merge commit
+// (THI-2385 ruling; ADR 0007 arming rules per the THI-5306 verdict: arm
+// only with `gh pr merge <n> --auto --merge`). GitHub-native auto-merge
+// executes the method stored in the PR's `auto_merge` payload when
+// required checks go green, silently overriding whatever the task/gate
+// verdict declared. A squash/rebase collapse loses per-commit `Author:`
+// attribution on multi-commit attributed branches (the thingery#761
+// instance: armed squash by isaac1972, executed squash on a declared
+// merge) and changes the landed topology the approvals were anchored on.
+// The pre-merge gate refuses any PR armed with a non-declared method
+// (--verify-pr exit 8); the retrospective scan flags merges that landed
+// under one (marker `gate-armed-method pr=<n>`). Fail-loud, never rewrite
+// history.
+export const DECLARED_MERGE_METHOD = "merge";
 
 // ADR 0007, Decision 7 (THI-1641): bot approvals submitted at or after this
 // time must cite the verdict on the review issue; the cited timestamp must
@@ -742,6 +773,20 @@ function driftEntries(protection) {
     .map((field) => ({ field, expected: BASELINE[field], actual: protection.actual[field] }));
 }
 
+// ---------------------------------------------------------------- armed merge method (THI-5581)
+
+/** THI-5581 armed-merge-method verdict (pure): null unless the PR carries a
+ * GitHub-native auto-merge payload whose `merge_method` differs from the
+ * declared method — in which case GitHub would execute the wrong method the
+ * moment required checks go green, overriding the declared merge protocol
+ * (squash/rebase: per-commit `Author:` collapse on attributed branches).
+ * Missing payload (not armed) and the declared method itself are clean. */
+export function armedMergeMethodViolation(pr) {
+  const method = pr?.auto_merge?.merge_method;
+  if (!method || method === DECLARED_MERGE_METHOD) return null;
+  return { method, enabled_by: pr.auto_merge.enabled_by?.login ?? "?" };
+}
+
 // ---------------------------------------------------------------- verify-pr
 
 /** --verify-pr <n>: single-PR pre-merge coverage verdict (item 8 of the
@@ -750,7 +795,8 @@ function driftEntries(protection) {
  * branch tip under rule v2 — v2-ONLY since THI-4198 (the watermark and the
  * drill flag are gone; the rule cannot be weakened from the CLI). Exit
  * codes: 0 coverage proven, 3 no valid coverage, 5 PR not open / not to
- * main, 7 S0 desync, 2 usage/API error. */
+ * main, 7 S0 desync, 8 armed auto-merge method != declared (THI-5581),
+ * 2 usage/API error. */
 export async function verifyPullRequest(number, { verbose = false } = {}) {
   const prRes = await api(`/repos/${REPO}/pulls/${number}`);
   if (!prRes.ok) {
@@ -792,6 +838,21 @@ export async function verifyPullRequest(number, { verbose = false } = {}) {
     return 7;
   }
 
+  // Armed-merge-method guard (THI-5581): a PR armed for GitHub-native
+  // auto-merge with a non-declared merge_method refuses — GitHub would
+  // execute the wrong method the moment checks go green (squash/rebase:
+  // authorship collapse), overriding the declared merge protocol. Fail
+  // closed BEFORE coverage: with the gate red, GitHub cannot complete the
+  // armed merge, so the mismatch can never silently execute.
+  const armedMethod = pr.auto_merge?.merge_method ?? null;
+  const armedViolation = armedMergeMethodViolation(pr);
+  if (armedViolation) {
+    console.error(
+      `gate-integrity: REFUSED (armed-merge-method, exit 8) — PR #${number} is armed for GitHub auto-merge with merge_method '${armedViolation.method}' (enabled_by ${armedViolation.enabled_by}), but the declared method is '${DECLARED_MERGE_METHOD}' (THI-2385; ADR 0007 arming rules, THI-5306). GitHub would execute '${armedViolation.method}' the moment required checks go green — squash/rebase collapse per-commit authorship on attributed branches (THI-5581, the #761 signature). Remedy: gh pr merge ${number} --disable-auto, then re-arm with gh pr merge ${number} --auto --merge, then re-run this check.`,
+    );
+    return 8;
+  }
+
   const reviews = await paged(`/repos/${REPO}/pulls/${number}/reviews`, (j) => j);
   // Rule v2 is v2-ONLY (THI-4198): the push evidence is always read; there
   // is no v1 branch and no watermark to override.
@@ -802,7 +863,7 @@ export async function verifyPullRequest(number, { verbose = false } = {}) {
   );
   if (verbose) {
     const earliest = earliestCheckRunAt(checkRuns, tip);
-    console.log(`gate-integrity: verify-pr #${number} — live tip ${tip.slice(0, 12)}, rules rule v2 (v2-only, THI-4198)${earliest ? `, earliest push evidence on tip ${earliest}` : ""}, ${candidates.length} decisional approval(s) on record`);
+    console.log(`gate-integrity: verify-pr #${number} — live tip ${tip.slice(0, 12)}, rules rule v2 (v2-only, THI-4198)${earliest ? `, earliest push evidence on tip ${earliest}` : ""}, ${candidates.length} decisional approval(s) on record, armed auto-merge ${armedMethod ? `method ${armedMethod} (declared)` : "not armed"}`);
   }
   const verdicts = candidates.map((r) => {
     // Rule v2 (v2-ONLY, THI-4198): S1 freshness + S2/body-pin-or-attachment.
@@ -827,7 +888,7 @@ ${v.failures.map((f) => `    ${f}`).join("\n")}`,
     return 3;
   }
   console.log(
-    `gate-integrity: PROVEN (exit 0) — PR #${number} coverage at live head ${tip.slice(0, 12)} by ${valid.map((v) => v.login).join(", ")}. Merge only this head (gh pr merge --merge --match-head-commit ${tip}); any push before merge voids this verdict — re-run.`,
+    `gate-integrity: PROVEN (exit 0) — PR #${number} coverage at live head ${tip.slice(0, 12)} by ${valid.map((v) => v.login).join(", ")}. Merge only this head (gh pr merge --merge --match-head-commit ${tip}); any push before merge voids this verdict — re-run. Armed auto-merge: ${armedMethod ? `method ${armedMethod} (declared — GitHub may complete it)` : "not armed — merge explicitly with the command above"}.`,
   );
   return 0;
 }
@@ -840,7 +901,7 @@ const fingerprint = (drift) =>
 
 // ---------------------------------------------------------------- reporting
 
-function printReport(window_, prs, violations, details, protection, drift, args, citations, headCoverage, desync) {
+function printReport(window_, prs, violations, details, protection, drift, args, citations, headCoverage, desync, methodMismatch = []) {
   const lines = [];
   lines.push(`gate-integrity: window ${window_.from} → ${window_.to} (${window_.source})`);
   lines.push(`gate-integrity: scanned ${prs.length} merged PRs on ${BASE_BRANCH}`);
@@ -872,6 +933,11 @@ function printReport(window_, prs, violations, details, protection, drift, args,
       ? `gate-integrity: FLAGGED ${desync.length} merge(s) with a pull-ref desync signature — merged tip != recorded PR head (rule v2 S0-equivalent): ${desync.map((d) => `#${d.number}`).join(", ")}`
       : "gate-integrity: no desync-signature merges",
   );
+  lines.push(
+    methodMismatch.length
+      ? `gate-integrity: FLAGGED ${methodMismatch.length} merge(s) armed for GitHub auto-merge with a non-declared method (declared: ${DECLARED_MERGE_METHOD}, THI-5581): ${methodMismatch.map((m) => `#${m.number} (${m.method})`).join(", ")}`
+      : "gate-integrity: no non-declared auto-merge arming",
+  );
   if (protection.state === "read") {
     lines.push(drift.length ? `gate-integrity: branch protection DRIFTED from ADR 0007 baseline` : "gate-integrity: branch protection matches ADR 0007 baseline");
   } else if (protection.state === "unprotected") {
@@ -891,7 +957,7 @@ function printReport(window_, prs, violations, details, protection, drift, args,
   }
 }
 
-function alertBody(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, desync) {
+function alertBody(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, desync, methodMismatch = []) {
   const runLink =
     process.env.GITHUB_SERVER_URL && process.env.GITHUB_RUN_ID
       ? `${process.env.GITHUB_SERVER_URL}/${REPO}/actions/runs/${process.env.GITHUB_RUN_ID}`
@@ -905,6 +971,7 @@ function alertBody(window_, prs, violations, details, protection, drift, fp, cit
   out.push(`- **Merged with zero valid approvals:** ${violations.length}`);
   out.push(`- **Merged head not covered by a body-pinned SHA:** ${headCoverage?.length ?? 0}`);
   out.push(`- **Desync-signature merges (merged tip != recorded PR head, rule v2):** ${desync?.length ?? 0}`);
+  out.push(`- **Merged armed with a non-declared auto-merge method (THI-5581):** ${methodMismatch?.length ?? 0}`);
   out.push(
     `- **Branch protection on \`${BASE_BRANCH}\`:** ${
       protection.state === "read"
@@ -1002,6 +1069,31 @@ function alertBody(window_, prs, violations, details, protection, drift, fp, cit
         "suppressed from the zero-valid-approval table (one alert per PR).",
     );
   }
+  if (methodMismatch?.length) {
+    out.push("");
+    out.push("### Merged armed for GitHub auto-merge with a non-declared merge method (THI-5581)");
+    out.push("");
+    out.push("| PR | Merged (UTC) | Armed method | Armed by | Merged by |");
+    out.push("|---|---|---|---|---|");
+    for (const m of methodMismatch) {
+      out.push(`| #${m.number} | ${m.merged_at} | \`${m.method}\` | ${m.enabled_by} | ${m.merged_by} |`);
+      out.push(`<!-- gate-armed-method pr=${m.number} -->`);
+    }
+    out.push("");
+    out.push(
+      "The PR was armed for GitHub-native auto-merge with a `merge_method` other than the declared method (`" + DECLARED_MERGE_METHOD +
+        "`): GitHub executes the armed method the moment required checks go green, silently overriding the merge " +
+        "protocol the task/gate verdict declared (THI-5581; instance: thingery#761, armed squash by isaac1972 on a " +
+        "declared merge). `squash`/`rebase` collapse per-commit `Author:` attribution on multi-commit attributed " +
+        "branches and change the landed topology the approvals were anchored on. This is a finding, NOT a rewrite " +
+        "trigger: merged history is never rewritten. Remediation: verify the landing commit preserved the " +
+        "attribution record (authors/co-authors of the collapsed commits), then fix the arming side — pre-merge, " +
+        "the same condition now refuses the gate (`--verify-pr` exit 8): re-arm with `gh pr merge <n> --disable-auto` " +
+        "then `gh pr merge <n> --auto --merge` (ADR 0007 arming rules, THI-5306; declared method per THI-2385). " +
+        "Alerts deduplicate per PR marker (`gate-armed-method pr=<n>`); PRs flagged here are suppressed from the " +
+        "zero-valid-approval table (one alert per PR).",
+    );
+  }
   if (citations.length) {
     out.push("");
     out.push("### Bot approvals without a valid verdict citation (ADR 0007, Decision 7)");
@@ -1074,15 +1166,17 @@ async function findTrackingIssue() {
  * given texts. `gate-head-coverage pr=<n>` (THI-1989) both dedupes
  * head-coverage alerts and suppresses the same PR from the zero-valid-approval
  * table (one alert per PR — Security-confirmed). `gate-desync pr=<n>` (rule
- * v2) behaves identically for desync findings. */
+ * v2) behaves identically for desync findings. `gate-armed-method pr=<n>`
+ * (THI-5581) behaves identically for armed-merge-method findings. */
 export function collectMarkers(texts) {
-  const markers = { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set() };
+  const markers = { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set(), methodMismatch: new Set() };
   for (const text of texts) {
     for (const m of text.matchAll(/gate-violation pr=(\d+)/g)) markers.prs.add(Number(m[1]));
     for (const m of text.matchAll(/gate-config-drift fingerprint=([0-9a-f]+)/g)) markers.fingerprints.add(m[1]);
     for (const m of text.matchAll(/gate-verdict-citation pr=(\d+)/g)) markers.citations.add(Number(m[1]));
     for (const m of text.matchAll(/gate-head-coverage pr=(\d+)/g)) markers.headCoverage.add(Number(m[1]));
     for (const m of text.matchAll(/gate-desync pr=(\d+)/g)) markers.desync.add(Number(m[1]));
+    for (const m of text.matchAll(/gate-armed-method pr=(\d+)/g)) markers.methodMismatch.add(Number(m[1]));
   }
   return markers;
 }
@@ -1102,18 +1196,26 @@ async function reportedMarkers(issue) {
  * the zero-valid-approval list (THI-1989: one alert per PR; the coverage/
  * desync alert is strictly more informative). Drift is filtered by the
  * caller (fingerprint). */
-export function selectNewFindings(markers, violations, citations, headCoverage, desync = []) {
-  const flaggedNow = new Set([...headCoverage.map((h) => h.number), ...desync.map((d) => d.number)]);
+export function selectNewFindings(markers, violations, citations, headCoverage, desync = [], methodMismatch = []) {
+  const flaggedNow = new Set([
+    ...headCoverage.map((h) => h.number),
+    ...desync.map((d) => d.number),
+    ...methodMismatch.map((m) => m.number),
+  ]);
   const noDesync = markers.desync ?? new Set();
+  const noArmed = markers.methodMismatch ?? new Set();
   return {
-    violations: violations.filter((n) => !markers.prs.has(n) && !markers.headCoverage.has(n) && !noDesync.has(n) && !flaggedNow.has(n)),
+    violations: violations.filter(
+      (n) => !markers.prs.has(n) && !markers.headCoverage.has(n) && !noDesync.has(n) && !noArmed.has(n) && !flaggedNow.has(n),
+    ),
     citations: citations.filter((c) => !markers.citations.has(c.number)),
     headCoverage: headCoverage.filter((h) => !markers.headCoverage.has(h.number)),
     desync: desync.filter((d) => !noDesync.has(d.number)),
+    methodMismatch: methodMismatch.filter((m) => !noArmed.has(m.number)),
   };
 }
 
-async function deliver(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, dryRun, desync) {
+async function deliver(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, dryRun, desync, methodMismatch = []) {
   if (dryRun) {
     console.log("gate-integrity: dry run — no issue writes");
     return { reported: false };
@@ -1121,15 +1223,15 @@ async function deliver(window_, prs, violations, details, protection, drift, fp,
   const issue = await findTrackingIssue();
   const markers = issue
     ? await reportedMarkers(issue)
-    : { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set() };
-  const { violations: newViolations, citations: newCitations, headCoverage: newHeadCoverage, desync: newDesync } =
-    selectNewFindings(markers, violations, citations, headCoverage, desync);
+    : { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set(), methodMismatch: new Set() };
+  const { violations: newViolations, citations: newCitations, headCoverage: newHeadCoverage, desync: newDesync, methodMismatch: newArmed } =
+    selectNewFindings(markers, violations, citations, headCoverage, desync, methodMismatch);
   const newDrift = drift.length && !markers.fingerprints.has(fp) ? drift : [];
-  if (!newViolations.length && !newDrift.length && !newCitations.length && !newHeadCoverage.length && !newDesync.length) {
+  if (!newViolations.length && !newDrift.length && !newCitations.length && !newHeadCoverage.length && !newDesync.length && !newArmed.length) {
     console.log(issue ? `gate-integrity: findings already reported on #${issue.number} — nothing to do` : "gate-integrity: nothing to report");
     return { reported: false };
   }
-  const body = alertBody(window_, prs, newViolations, details, protection, newDrift, fp, newCitations, newHeadCoverage, newDesync);
+  const body = alertBody(window_, prs, newViolations, details, protection, newDrift, fp, newCitations, newHeadCoverage, newDesync, newArmed);
   if (!issue) {
     const res = await fetch(`${API}/repos/${REPO}/issues`, {
       method: "POST",
@@ -1183,6 +1285,7 @@ export async function main(argv = process.argv.slice(2)) {
     const citations = [];
     const headCoverage = [];
     const desync = [];
+    const methodMismatch = [];
     const details = [];
     for (const pr of prs) {
       const mergedMs = Date.parse(pr.merged_at);
@@ -1198,6 +1301,11 @@ export async function main(argv = process.argv.slice(2)) {
       const mc = await api(`/repos/${REPO}/commits/${pr.merge_commit_sha}`);
       const d = desyncFinding(pr, mc.ok ? mc.json : null);
       if (d) desync.push({ number: pr.number, merged_at: pr.merged_at, ...d });
+      // THI-5581: a merge that landed armed with a non-declared auto-merge
+      // method — the declared-vs-executed mismatch, detected from the same
+      // pulls-list payload (the list endpoint carries `auto_merge`).
+      const armed = armedMergeMethodViolation(pr);
+      if (armed) methodMismatch.push({ number: pr.number, merged_at: pr.merged_at, merged_by: pr.merged_by?.login ?? "?", ...armed });
       const citeFindings = valid
         .map((r) => (verdictCitationExempt(pr.number, r) ? null : verdictCitationViolation(r, mergedMs)))
         .filter(Boolean);
@@ -1233,18 +1341,19 @@ export async function main(argv = process.argv.slice(2)) {
     citations.sort((a, b) => a.number - b.number);
     headCoverage.sort((a, b) => a.number - b.number);
     desync.sort((a, b) => a.number - b.number);
+    methodMismatch.sort((a, b) => a.number - b.number);
 
     const protection = await readProtection();
     const drift = driftEntries(protection);
     const fp = drift.length ? fingerprint(drift) : "";
 
-    printReport(window_, prs, violations, details, protection, drift, args, citations, headCoverage, desync);
+    printReport(window_, prs, violations, details, protection, drift, args, citations, headCoverage, desync, methodMismatch);
 
-    await deliver(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, args.dryRun, desync);
+    await deliver(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, args.dryRun, desync, methodMismatch);
 
     if (
       args.failOnFindings &&
-      (violations.length || drift.length || citations.length || headCoverage.length || desync.length || protection.state !== "read")
+      (violations.length || drift.length || citations.length || headCoverage.length || desync.length || methodMismatch.length || protection.state !== "read")
     )
       return 1;
     return 0;

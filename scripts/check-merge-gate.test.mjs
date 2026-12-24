@@ -262,3 +262,42 @@ describe("rule v2 is v2-ONLY (THI-4198 gated 2026-12-15; activated THI-3078 2026
     expect(validApprovals(V2_PR, merged, [repainted], CHECK_RUNS)).toHaveLength(0);
   });
 });
+
+// --------------------------------------------------------------------------
+// Change-risk tier recording in --verify-pr (THI-5519, ADR 0007 tier
+// amendment; canonical table = scripts/tier-classifier.mjs, which carries
+// the full incident-replay fixture suite). Only the verify-pr INPUT
+// shaping is exercised here.
+// --------------------------------------------------------------------------
+describe("tierFromPrFiles (verify-pr tier recording, THI-5519)", () => {
+  const PR = { user: { login: "isaac1972" } };
+
+  test("paths, renames (old path), new files and added lines shape the classification", () => {
+    const files = [
+      { filename: "src/parse.ts", status: "modified", additions: 1, patch: "+const x = 1;" },
+      { previous_filename: "src/auth.ts", filename: "src/identity.ts", status: "renamed", additions: 0 },
+      { filename: "src/newmod.ts", status: "added", additions: 2, patch: "+a\n+b" },
+    ];
+    const tier = gate.tierFromPrFiles(files, PR);
+    expect(tier.tier).toBe("T2"); // old path src/auth.ts is T2 (rename-safe)
+  });
+
+  test("dependabot consistency needs the bot login", () => {
+    const files = [
+      { filename: "package.json", status: "modified", additions: 1, patch: "+  "},
+      { filename: "package-lock.json", status: "modified", additions: 3, patch: "+\"v2\"\n+\"v3\"\n+\"v4\"" },
+    ];
+    expect(gate.tierFromPrFiles(files, { user: { login: "dependabot[bot]" } }).tier).toBe("T0");
+    expect(gate.tierFromPrFiles(files, PR).tier).toBe("T1");
+  });
+
+  test("pagination/patch ambiguity degrades conservatively to T2", () => {
+    const noPatch = [{ filename: "docs/guide.md", status: "modified", additions: 5 }];
+    expect(gate.tierFromPrFiles(noPatch, PR).tier).toBe("T2");
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({
+      filename: `docs/guide-${i}.md`, status: "modified", additions: 1, patch: "+x",
+    }));
+    expect(gate.tierFromPrFiles(fullPage, PR).tier).toBe("T2");
+    expect(gate.tierFromPrFiles([], PR).tier).toBe("T1"); // empty listing, unambiguous
+  });
+});

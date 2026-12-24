@@ -5,3 +5,10 @@
 # the content-marker-scan workflow). docs/ changes route to the boundary-aware
 # owner for review.
 /docs/ @isaac1972
+
+# GitHub Actions workflows own the CI merge gates and carry elevated token
+# scopes (pull-requests: write; docs/security.md §4g). Changes here always
+# pull a dedicated security-aware reviewer in addition to the maintainer set
+# (THI-4544 follow-up / THI-4606), so gate or scope edits cannot ride the
+# generic review path unnoticed.
+/.github/workflows/ @isaac1972 @thingery-review-machine

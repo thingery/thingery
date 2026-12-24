@@ -81,6 +81,12 @@ export type SecurityEventRoute =
   | "/api/payouts/account-session"
   | "/api/payouts/whole-balance"
   | "/api/payouts/balance"
+  // THI-4939 routes spec (price-offers web routes): per-account limiter 429s
+  // on the boards-approved UI's surfaces — inbox reads, offer moves
+  // (create/respond, one bucket), and the settings read/write pair.
+  | "/api/offers"
+  | "/api/offers/:id/respond"
+  | "/api/me/offer-settings"
   // THI-5278 (spec docs/specs/password-reset.md): forgot/reset limiter 429s —
   // one slug per route (request limiter on /api/forgot-password, consumption
   // limiter on /api/reset-password).
@@ -353,10 +359,24 @@ export type SecurityEvent =
    *  happened again (THI-3966 class). Route slug only; the seller id rides
    *  the context — never the Stripe error body, message or request ids
    *  (no-payload rule, §6). */
-  | { type: "stripe_mint_failed"; route: "/api/payouts/account-session" };
+  | { type: "stripe_mint_failed"; route: "/api/payouts/account-session" }
+  /** THI-5447 C1/C5: Stripe rejected the seller-confirmed individual prefill
+   *  (declaration or server-side DOB/ToS preludes) — the fail-closed signal
+   *  (no undeclared fallback create). Machine field PATHS ride the context;
+   *  never values, never the Stripe body (no-payload rule, §6 — Security
+   *  THI-5356 F2). */
+  | { type: "payout_prefill_rejected"; route: "/api/payouts/account-session" }
+  /** THI-5447 C6: the pre-onboarding guard refused a prefill write (transfers
+   *  capability already active, or a legacy v1 account). Route slug only;
+   *  seller id in the context — never account bodies (no-payload rule, §6). */
+  | { type: "payout_prefill_not_allowed"; route: "/api/payouts/account-session" };
 export interface SecurityEventContext {
   sellerId?: string;
   ip?: string;
+  /** THI-5447 C5 (Security F2): Stripe machine field paths for the prefill
+   *  rejection line — names/paths ONLY, never values and never the Stripe
+   *  error body (no-payload rule, §6). */
+  fields?: string[];
 }
 
 /**

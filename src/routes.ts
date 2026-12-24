@@ -121,6 +121,7 @@ import {
   type VerifyLlmCredentialResult,
 } from "./llm-credentials.js";
 import { addItemImage, MAX_IMAGE_BYTES, MAX_IMAGES_PER_ITEM, uploadsDir } from "./images.js";
+import { purgeVariants } from "./image-variants.js";
 import { unlink } from "node:fs/promises";
 import path from "node:path";
 import { asyncHandler } from "./oauth.js";
@@ -137,6 +138,7 @@ import {
 import { createWantedWithAlert, wantedCreateSchema, wantedEditShape, wantedWriteLimiter } from "./wanted-writes.js";
 import {
   addressWriteLimiter,
+  defaultAddress,
   deleteAddress,
   listAddresses,
   saveAddress,
@@ -146,6 +148,19 @@ import {
   AddressValidationError,
   type AccountAddressRow,
 } from "./addresses.js";
+// Price-offer engine + lifecycle (spec docs/specs/price-offers.md; THI-4939
+// routes spec): the web routes below are thin HTTP wrappers — every rule
+// (bounds, caps, floor/auto-accept, party rights, one-pending invariant)
+// lives in the core modules, never duplicated here.
+import {
+  createOffer,
+  saveOfferSettings,
+  OfferError,
+  MAX_MONEY_CENTS,
+  type OfferRow,
+} from "./offers.js";
+import { acceptOffer, rejectOffer, cancelOffer, counterOffer } from "./offers-lifecycle.js";
+import { partyDisplayName } from "./display-names.js";
 import { CountryCodeError, isIsoCountryCode } from "./countries.js";
 // THI-3706 P2 spec §5.1 (P3-b): the write-time charset check and the readiness
 // predicate both come from the ONE shared definition (src/paypal-direct.ts) —
@@ -207,9 +222,14 @@ import {
   PayoutSetupEmailRequiredError,
   PayoutSetupCountryRequiredError,
   PayoutSetupCountryNotSupportedError,
+  PayoutPrefillNotAllowedError,
+  isPayoutPrefillRejected,
+  resolvePayoutCountry,
   payoutCountries,
   stripeConfigured,
+  type PayoutAccountPrefill,
 } from "./stripe.js";
+import { normalizeCountryCode } from "./iso3166.js";
 import { reverseTransferForOrder } from "./reversal.js";
 
 const authAttemptLimiter = new RateLimiter(10, 60 * 60_000); // 10 signups/logins per IP per hour
@@ -273,6 +293,13 @@ const addressesReadLimiter = new RateLimiter(240, 60 * 60_000);
 // bound scripted churn on a payment-adjacent identity field. One bucket for
 // GET/PUT/DELETE (one slug, one route family).
 const paypalSettingsLimiter = new RateLimiter(60, 60 * 60_000);
+// THI-4939 routes spec: offer inbox reads share the notifications read class
+// (240/h — cheap session-scoped SELECT); offer moves (create/respond) are
+// rare human actions — the payout-transfer class (10/h); settings reads and
+// the PUT share one profile-write bucket (60/h, preferences precedent).
+const offersReadLimiter = new RateLimiter(240, 60 * 60_000);
+const offersWriteLimiter = new RateLimiter(10, 60 * 60_000);
+const offerSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 
 /** Public base for email links (THI-760 plan §3): NOTIFY_PUBLIC_BASE_URL
  * overrides, PUBLIC_BASE_URL next, then the dev default — dry-run bodies need
@@ -1007,6 +1034,10 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
   // `started` (a connected account exists) lets the client show setup as in
   // progress before the account.updated webhook sets onboarded. A lookup fault
   // reads as "not started": the setup action stays available.
+  // THI-5447: `entity_type` carries the seller's declared "private individual
+  // / business" choice (our own DB — Stripe never echoes entity_type back) so
+  // the "Selling as" row and the entity-choice step can render without a
+  // second call. Additive field; anonymous shape unchanged.
   const payoutsConfigured = orderFlowConfig().stripePaymentsEnabled;
   const payoutSetup = await getPayoutSetup(seller.id).catch(() => null);
   res.json({
@@ -1019,6 +1050,7 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
         configured: payoutsConfigured,
         started: payoutSetup !== null,
         onboarded: payoutSetup?.onboardedAt != null,
+        entity_type: payoutSetup?.entityType ?? null,
       },
     },
   });
@@ -1125,6 +1157,50 @@ api.get("/payouts/countries", (_req: Request, res: Response) => {
   res.json({ countries: payoutCountries() });
 });
 
+// THI-5447 (Security THI-5356 C2/C3/C4): the seller-confirmed individual
+// prefill slice of the account-session body. Validation mirrors Stripe's own
+// create-time constraints (sandbox-verified shapes on 2026-11-18.endive):
+// legal-name strings, a real calendar DOB (day-in-month checked — Stripe
+// rejects impossible dates with invalid_fields and C1 turns that into a
+// user-facing 422), an https-only business URL (THI-5240 write-path posture),
+// and the address BY ID (ownership + country re-checked server-side below).
+// `selling_as` absent ⇒ baseline create, byte-identical (C2: never inferred).
+const payoutPrefillSchema = z
+  .object({
+    selling_as: z.enum(["individual", "company"]).optional(),
+    profile: z
+      .object({
+        given_name: z.string().trim().min(1).max(200),
+        surname: z.string().trim().min(1).max(200),
+        date_of_birth: z
+          .object({
+            day: z.number().int().min(1).max(31),
+            month: z.number().int().min(1).max(12),
+            year: z.number().int().min(1900).max(new Date().getUTCFullYear()),
+          })
+          .refine(
+            (d) => {
+              const t = Date.UTC(d.year, d.month - 1, d.day);
+              const back = new Date(t);
+              return (
+                back.getUTCFullYear() === d.year &&
+                back.getUTCMonth() === d.month - 1 &&
+                back.getUTCDate() === d.day
+              );
+            },
+            "date_of_birth must be a real calendar date",
+          ),
+        address_id: z.string().uuid(),
+        business_url: z
+          .string()
+          .url()
+          .max(2048)
+          .refine((u) => u.startsWith("https://"), "business_url must be an https URL"),
+      })
+      .optional(),
+  })
+  .passthrough(); // set/country are parsed above; this schema owns its slice only
+
 /** §S2 — POST /api/payouts/account-session
  *  Mints a Stripe v2 account session for the seller's connected account so
  *  the balance page can embed Connect components. Two fixed component sets
@@ -1155,6 +1231,74 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     res.status(400).json({ error: 'set must be "activation" or "balance".', code: "invalid_set" });
     return;
   }
+  // THI-5447 (Security THI-5356 C2/C3, CEO sign-off 1924e982): the explicit
+  // "private individual / business" choice + seller-confirmed prefill fields.
+  // The choice reaches account creation ONLY as this server-side parameter —
+  // it is never inferred from stored data, and absent `selling_as` keeps the
+  // baseline create byte-identical (existing clients unchanged). The address
+  // is referenced BY ID and re-read from the seller's own account_addresses
+  // row (ownership checked here) — the client never ships free-text address
+  // fields, display_name or address-book defaults are never sourced (F1).
+  const prefillParsed = payoutPrefillSchema.safeParse(req.body ?? {});
+  if (!prefillParsed.success) {
+    res.status(400).json({
+      error: prefillParsed.error.issues[0]?.message ?? "Invalid prefill payload.",
+      code: "prefill_invalid",
+    });
+    return;
+  }
+  let prefill: PayoutAccountPrefill | undefined;
+  if (prefillParsed.data.selling_as === "individual") {
+    const p = prefillParsed.data.profile;
+    if (!p) {
+      res.status(400).json({
+        error: "selling_as individual requires the seller-confirmed profile (name, date of birth, address, business URL).",
+        code: "prefill_required",
+      });
+      return;
+    }
+    const addr = await pool.query<{
+      line1: string;
+      city: string;
+      postal_code: string;
+      country: string;
+    }>(
+      "SELECT line1, city, postal_code, country FROM account_addresses WHERE id = $1 AND account_id = $2",
+      [p.address_id, seller.id],
+    );
+    const address = addr.rows[0];
+    if (!address) {
+      // Fail closed: unknown or not-owned address — no account is created.
+      res.status(400).json({ error: "Confirm one of your saved addresses first.", code: "prefill_address_invalid" });
+      return;
+    }
+    // The prefill address must live in the payout country the account will be
+    // created in (Stripe requires individual.address.country = identity.country
+    // — sandbox-verified 400 otherwise). Same resolution the create will use.
+    const resolved = await resolvePayoutCountry(seller.id, country);
+    if (!resolved || normalizeCountryCode(address.country) !== resolved) {
+      res.status(400).json({
+        error: "The chosen address is in a different country than the payout account.",
+        code: "prefill_address_country",
+      });
+      return;
+    }
+    prefill = {
+      entity: "individual",
+      individual: {
+        givenName: p.given_name,
+        surname: p.surname,
+        dateOfBirth: p.date_of_birth,
+        address: { line1: address.line1, city: address.city, postalCode: address.postal_code, country: normalizeCountryCode(address.country) },
+        businessUrl: p.business_url,
+        // Server-derived from the request (clientIp), never client-sent: the
+        // ToS attestation `ip` (C5 posture — the consent fact is ours to record).
+        tosIp: clientIp(req),
+      },
+    };
+  } else if (prefillParsed.data.selling_as === "company") {
+    prefill = { entity: "company" };
+  }
   // THI-5295 payout takeover block (spec docs/specs/passwordless-and-passkeys.md):
   // set by an email-code first-login closure of an unverified account. While
   // set, the WHOLE account-session surface refuses — the activation
@@ -1184,10 +1328,39 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   }
   if (paymentsUnconfigured(res)) return;
   try {
-    const accountId = await getOrCreateStripeAccount(seller.id, getStripe()!, country);
+    const accountId = await getOrCreateStripeAccount(seller.id, getStripe()!, country, prefill);
     const session = await createAccountSession(accountId, set);
     res.json({ client_secret: session.clientSecret, stripe_account_id: session.stripeAccountId });
   } catch (e) {
+    // THI-5447 C1 (fail closed): Stripe rejected the individual declaration or
+    // a server-side prefill write. No undeclared fallback — the seller fixes
+    // the form and retries. The response + audit line carry machine field
+    // PATHS only (never values, never the Stripe body — C5/F2).
+    if (isPayoutPrefillRejected(e)) {
+      logSecurityEvent(
+        { type: "payout_prefill_rejected", route: "/api/payouts/account-session" },
+        { sellerId: seller.id, fields: e.fields },
+      );
+      res.status(422).json({
+        error: "Stripe rejected the details — check the highlighted fields and try again.",
+        code: "prefill_rejected",
+        fields: e.fields,
+      });
+      return;
+    }
+    if (e instanceof PayoutPrefillNotAllowedError) {
+      // C6 guard fired (transfers already active / legacy account): loud, not
+      // user-facing retry — the account is past prefill by definition.
+      logSecurityEvent(
+        { type: "payout_prefill_not_allowed", route: "/api/payouts/account-session" },
+        { sellerId: seller.id },
+      );
+      res.status(409).json({
+        error: "This payout account is already past its setup stage.",
+        code: "prefill_not_allowed",
+      });
+      return;
+    }
     // THI-1681: recoverable seller-side gap (no contact email on the
     // connected account) — same machine code the MCP surface returns.
     if (e instanceof PayoutSetupEmailRequiredError) {
@@ -1521,6 +1694,401 @@ api.patch("/me/preferences", asyncHandler(async (req: Request, res: Response) =>
     [seller.id, JSON.stringify(prefs)],
   );
   res.json({ preferences: parseNotificationPrefs(updated.rows[0]?.prefs) });
+}));
+
+// -------------------------------------------------------------------------
+// Price-offer web routes (spec docs/specs/price-offers.md + THI-4939 routes
+// spec "offers-web-routes-spec"; protected path). The boards-approved web UI
+// (platform apps/web) calls these cookie/bearer endpoints — MCP offer tools
+// cannot serve web sessions (session profiles register connected-apps tools
+// only). Auth posture mirrors the payouts surface exactly: reads accept the
+// session cookie OR thgs_ session bearer (payout-balance precedent); writes
+// accept the thgs_ session bearer ONLY (F1/§S5 precedent — a cross-site
+// browser cannot attach an Authorization header, so bearer-only is CSRF-safe
+// where a fail-closed origin gate would break the web container's own
+// server-side calls, which carry no Origin header). Error `code`s are PR 2's
+// MCP vocabulary verbatim, so the web UI and agents render the same
+// machine-readable states. Every business rule (bounds, caps, floor,
+// auto-accept, party rights, one-pending invariant) lives in the offers
+// core/lifecycle — these handlers never re-decide it.
+const uuidShape = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+const offerCreateSchema = z.object({
+  item_id: uuidShape,
+  amount_cents: z.number().int().min(0).max(MAX_MONEY_CENTS),
+});
+
+// Exactly one action's arity: counter requires amount_cents; every other
+// action must not carry it (an amount on accept/reject/withdraw is a bug,
+// not ignored input).
+const offerRespondSchema = z
+  .object({
+    action: z.enum(["accept", "reject", "counter", "withdraw"]),
+    amount_cents: z.number().int().min(0).max(MAX_MONEY_CENTS).optional(),
+  })
+  .refine(
+    (v) => (v.action === "counter" ? v.amount_cents !== undefined : v.amount_cents === undefined),
+    { message: "counter requires amount_cents; other actions must not carry it" },
+  );
+
+const offerSettingsWriteSchema = z.object({
+  floor_cents: z.number().int().min(0).max(MAX_MONEY_CENTS).nullable().optional(),
+  auto_accept_cents: z.number().int().min(0).max(MAX_MONEY_CENTS).nullable().optional(),
+});
+
+const offerListQuerySchema = z.object({
+  role: z.enum(["buyer", "seller", "all"]).default("all"),
+  item_id: uuidShape.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+/** OfferError / OrderFlowError → HTTP with the MCP vocabulary's `code`
+ *  preserved (THI-4939 routes spec §error-mapping). Returns false for
+ *  unmapped errors so the handler's asyncHandler chain turns them into a
+ *  bare 500 without internals. */
+function sendOfferError(res: Response, e: unknown): boolean {
+  if (e instanceof OfferError) {
+    const status: Partial<Record<string, number>> = {
+      not_found: 404,
+      not_recipient: 403,
+      own_item: 409,
+      item_unavailable: 409,
+      illegal: 409,
+      offer_too_low: 422,
+      offer_limit_open: 422,
+      offer_limit_listing: 422,
+      offer_limit_daily: 422,
+      bad_amount: 422,
+      bad_settings: 422,
+    };
+    const code = (status as Record<string, number | undefined>)[e.code];
+    if (!code) return false;
+    res.status(code).json({ error: e.message, code: e.code });
+    return true;
+  }
+  if (e instanceof OrderFlowError) {
+    const status: Partial<Record<string, number>> = {
+      not_found: 404,
+      item_unavailable: 409,
+      self_order: 409,
+      invalid_transition: 409,
+      inconsistent_state: 409,
+      not_applicable: 409,
+      shipping_address_required: 422,
+      invalid_cursor: 400,
+      payments_not_configured: 503,
+    };
+    const code = (status as Record<string, number | undefined>)[e.code];
+    if (!code) return false;
+    res.status(code).json({ error: e.message, code: e.code });
+    return true;
+  }
+  return false;
+}
+
+/** Lean public offer shape for mutation responses — the same fields PR 2's
+ *  offerToPublic exposes (codes/fields shared so UI and agents agree). */
+function offerJson(o: OfferRow) {
+  return {
+    id: o.id,
+    item_id: o.item_id,
+    amount_cents: o.amount_cents,
+    currency: o.currency,
+    status: o.status,
+    created_by: o.created_by,
+    parent_offer_id: o.parent_offer_id,
+    order_id: o.order_id,
+    expires_at: o.expires_at,
+    decided_at: o.decided_at,
+    created_at: o.created_at,
+  };
+}
+
+/** Shipping resolution for web accepts (routes spec §3): web v1 offers no
+ *  typed-address inputs (the boards' accept+pay flow completes the address
+ *  on the order pay step), so the BUYER's saved default address is the
+ *  single automatic source — the same rule PR 2's tool surface applies.
+ *  Pickup (local tier) needs none; missing default ⇒ undefined and the
+ *  lifecycle refuses with shipping_address_required (its machinery
+ *  compensates the offer back to pending). */
+async function webAcceptShippingAddress(offer: { buyer_id: string; item_id: string }) {
+  const item = await pool.query<{ shipping_tier: string }>(
+    "SELECT shipping_tier FROM items WHERE id = $1",
+    [offer.item_id],
+  );
+  if (item.rows[0]?.shipping_tier === "local") return undefined;
+  const def = await defaultAddress(offer.buyer_id);
+  return def
+    ? {
+        name: def.name,
+        line1: def.line1,
+        ...(def.line2 ? { line2: def.line2 } : {}),
+        city: def.city,
+        postal_code: def.postal_code,
+        country: def.country,
+      }
+    : undefined;
+}
+
+/** §1 — GET /api/offers — the account's own offers, both roles, newest
+ *  first. Session-scoped by construction (buyer_id = me OR seller_id = me);
+ *  other accounts' offers are unreachable. The projection carries the item
+ *  context and countdown arithmetic the boards render (expires_in_seconds
+ *  for pending rows; payment_window_seconds from the linked order's real
+ *  deadline for accepted rows). no-store: per-account + a live countdown —
+ *  it must never sit in a cache. */
+api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromCookieOrBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return;
+  }
+  if (!offersReadLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offers" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return;
+  }
+  const parsed = offerListQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid query parameters.", code: "invalid_request" });
+    return;
+  }
+  const q = parsed.data;
+  const { rows } = await pool.query<{
+    id: string; item_id: string; buyer_id: string; amount_cents: number; currency: string; status: string;
+    created_by: string; parent_offer_id: string | null; order_id: string | null;
+    expires_at: Date | null; decided_at: Date | null; created_at: Date;
+    item_title: string; item_price_cents: number; item_image: string | null;
+    order_payment_deadline: Date | null;
+    buyer_name: string; buyer_email: string | null;
+    seller_name: string; seller_email: string | null;
+  }>(
+    `SELECT o.id, o.item_id, o.buyer_id, o.amount_cents, o.currency, o.status, o.created_by,
+            o.parent_offer_id, o.order_id, o.expires_at, o.decided_at, o.created_at,
+            i.title AS item_title, i.price_cents AS item_price_cents,
+            i.images[1] AS item_image,
+            ord.payment_deadline AS order_payment_deadline,
+            b.display_name AS buyer_name, b.email AS buyer_email,
+            s.display_name AS seller_name, s.email AS seller_email
+       FROM item_offers o
+       JOIN items i ON i.id = o.item_id
+       LEFT JOIN orders ord ON ord.id = o.order_id
+       JOIN sellers b ON b.id = o.buyer_id
+       JOIN sellers s ON s.id = o.seller_id
+      WHERE (o.buyer_id = $1 OR o.seller_id = $1)
+        AND ($2 = 'all' OR ($2 = 'buyer' AND o.buyer_id = $1) OR ($2 = 'seller' AND o.seller_id = $1))
+        AND ($4::uuid IS NULL OR o.item_id = $4::uuid)
+      ORDER BY o.created_at DESC
+      LIMIT $3`,
+    [seller.id, q.role, q.limit, q.item_id ?? null],
+  );
+  const now = Date.now();
+  res.set("Cache-Control", "no-store");
+  res.json({
+    offers: rows.map((r) => {
+      const viewerIsBuyer = r.buyer_id === seller.id;
+      return {
+        id: r.id,
+        item_id: r.item_id,
+        item_title: r.item_title,
+        item_price_cents: r.item_price_cents,
+        item_image: r.item_image,
+        role: viewerIsBuyer ? ("buyer" as const) : ("seller" as const),
+        amount_cents: r.amount_cents,
+        currency: r.currency,
+        status: r.status,
+        created_by: r.created_by,
+        parent_offer_id: r.parent_offer_id,
+        order_id: r.order_id,
+        counterpart_name: viewerIsBuyer
+          ? partyDisplayName(r.seller_name, r.seller_email)
+          : partyDisplayName(r.buyer_name, r.buyer_email),
+        created_at: r.created_at,
+        expires_at: r.expires_at,
+        decided_at: r.decided_at,
+        expires_in_seconds:
+          r.status === "pending" && r.expires_at
+            ? Math.max(0, Math.floor((r.expires_at.getTime() - now) / 1000))
+            : undefined,
+        payment_window_seconds:
+          r.status === "accepted" && r.order_payment_deadline
+            ? Math.max(0, Math.floor((r.order_payment_deadline.getTime() - now) / 1000))
+            : undefined,
+      };
+    }),
+  });
+}));
+
+// §2 — POST /api/offers — the buyer's opening move (and re-open after a
+// countered/rejected chain). Bearer-only write. The floor's instant decline
+// is an OUTCOME (status rejected, reason "floor" in the buyer's
+// notification), not an HTTP error; everything that refuses at the door
+// (min-offer, caps, own item) is a 4xx with the MCP vocabulary's code.
+api.post("/offers", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSessionBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  if (!offersWriteLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offers" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many offers — try again later.", code: "rate_limited" });
+    return;
+  }
+  const parsed = offerCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  try {
+    const result = await createOffer({
+      itemId: parsed.data.item_id,
+      buyerId: seller.id,
+      amountCents: parsed.data.amount_cents,
+    });
+    res.status(201).json({
+      offer: offerJson(result.offer),
+      auto_rejected: result.autoRejected,
+      ...(result.autoAccepted !== undefined ? { auto_accepted: result.autoAccepted } : {}),
+      ...(result.orderId ? { order_id: result.orderId } : {}),
+    });
+  } catch (e) {
+    if (sendOfferError(res, e)) return;
+    throw e;
+  }
+}));
+
+// §3 — POST /api/offers/:id/respond — one endpoint for the four moves; the
+// lifecycle derives each actor's rights from created_by (recipient decides
+// accept/reject/counter, author withdraws) and the route never asserts a
+// side. Malformed or foreign ids answer a uniform 404 (address-routes
+// precedent). Shipping on accept comes from the buyer's saved default (web
+// v1 — see webAcceptShippingAddress). A counter response carries BOTH the
+// retired parent and the new pending counter row, plus the system-rule
+// outcomes (auto_rejected floor / auto_accepted) the boards render.
+api.post("/offers/:id/respond", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSessionBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  if (!offersWriteLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offers/:id/respond" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many offer moves — try again later.", code: "rate_limited" });
+    return;
+  }
+  const offerId = typeof req.params.id === "string" ? req.params.id : "";
+  if (!uuidShape.safeParse(offerId).success) {
+    res.status(404).json({ error: "Offer not found.", code: "not_found" });
+    return;
+  }
+  const parsed = offerRespondSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  const { action, amount_cents: amountCents } = parsed.data;
+  try {
+    if (action === "accept") {
+      const pre = await pool.query<{ buyer_id: string; item_id: string }>(
+        "SELECT buyer_id, item_id FROM item_offers WHERE id = $1",
+        [offerId],
+      );
+      if (!pre.rows[0]) {
+        res.status(404).json({ error: "Offer not found.", code: "not_found" });
+        return;
+      }
+      const accepted = await acceptOffer(offerId, seller.id, {
+        shippingAddress: await webAcceptShippingAddress(pre.rows[0]),
+      });
+      res.json({ offer: offerJson(accepted.offer), order_id: accepted.orderId });
+      return;
+    }
+    if (action === "reject") {
+      res.json({ offer: offerJson(await rejectOffer(offerId, seller.id)) });
+      return;
+    }
+    if (action === "withdraw") {
+      res.json({ offer: offerJson(await cancelOffer(offerId, seller.id)) });
+      return;
+    }
+    const countered = await counterOffer(offerId, seller.id, amountCents!);
+    res.json({
+      counter: offerJson(countered.counter),
+      auto_rejected: countered.autoRejected,
+      ...(countered.autoAccepted !== undefined ? { auto_accepted: countered.autoAccepted } : {}),
+      ...(countered.orderId ? { order_id: countered.orderId } : {}),
+    });
+  } catch (e) {
+    if (sendOfferError(res, e)) return;
+    throw e;
+  }
+}));
+
+// §4/§5 — GET/PUT /api/me/offer-settings — the seller's floor/auto-accept
+// rules (Y ≥ X validated server-side by saveOfferSettings with the DB CHECK
+// as backstop; the client validates live per the boards). The currency is
+// the account's stored offer_rules_currency (default EUR) — deliberately not
+// client-supplied: the boards' settings UI exposes amounts only. GET accepts
+// cookie or bearer; PUT is bearer-only (write class). Both no-store.
+api.get("/me/offer-settings", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromCookieOrBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return;
+  }
+  if (!offerSettingsLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/offer-settings" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return;
+  }
+  const { rows } = await pool.query<{ offer_floor_cents: number | null; offer_auto_accept_cents: number | null; offer_rules_currency: string | null }>(
+    "SELECT offer_floor_cents, offer_auto_accept_cents, offer_rules_currency FROM sellers WHERE id = $1",
+    [seller.id],
+  );
+  if (!rows[0]) {
+    res.status(404).json({ error: "Account not found.", code: "not_found" });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json({
+    floor_cents: rows[0].offer_floor_cents,
+    auto_accept_cents: rows[0].offer_auto_accept_cents,
+    currency: rows[0].offer_rules_currency ?? "EUR",
+  });
+}));
+
+api.put("/me/offer-settings", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSessionBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  if (!offerSettingsLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/offer-settings" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return;
+  }
+  const parsed = offerSettingsWriteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  const stored = await pool.query<{ offer_rules_currency: string | null }>(
+    "SELECT offer_rules_currency FROM sellers WHERE id = $1",
+    [seller.id],
+  );
+  const currency = stored.rows[0]?.offer_rules_currency ?? "EUR";
+  const floorCents = parsed.data.floor_cents ?? null;
+  const autoAcceptCents = parsed.data.auto_accept_cents ?? null;
+  try {
+    await saveOfferSettings(seller.id, { floorCents, autoAcceptCents, currency });
+  } catch (e) {
+    if (sendOfferError(res, e)) return;
+    throw e;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json({ floor_cents: floorCents, auto_accept_cents: autoAcceptCents, currency });
 }));
 
 // Saved shipping addresses — web settings routes (spec docs/specs/
@@ -2486,6 +3054,9 @@ api.delete("/items/:id/images/:filename", asyncHandler(async (req: Request, res:
     await unlink(path.join(uploadsDir(), "items", stored)).catch((err: unknown) => {
       console.warn(`[images] best-effort unlink of stored photo failed: ${(err as Error).message}`);
     });
+    // Invalidation on delete (Security review, required fix): cached resized
+    // variants of this photo must stop serving once the photo is gone.
+    await purgeVariants(stored);
   }
   const visible = !photo_required || images.length > 0;
   res.set("Cache-Control", "no-store");

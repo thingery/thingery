@@ -74,6 +74,11 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/me/external-identities"
       | "/api/me/external-identities/:id"
       | "/api/ebay-compliance"
+      // THI-4939 PR 3a (price-offer web routes spec): read/write limiter
+      // slugs — one per route shape.
+      | "/api/offers"
+      | "/api/offers/:id/respond"
+      | "/api/me/offer-settings"
       // Password-reset spec (docs/specs/password-reset.md): request + use
       // limiter slugs (per-IP caps on both endpoints).
       | "/api/forgot-password"
@@ -93,7 +98,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/me/passkeys/verify"
       | "/api/me/passkeys/:id"
       | "/api/me/password"
-  >();
+>();
     const routes: SecurityEventRoute[] = [
       "/api/signup",
       "/api/login",
@@ -124,6 +129,9 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/me/external-identities",
       "/api/me/external-identities/:id",
       "/api/ebay-compliance",
+      "/api/offers",
+      "/api/offers/:id/respond",
+      "/api/me/offer-settings",
       "/api/forgot-password",
       "/api/reset-password",
       "/api/auth/email/start",

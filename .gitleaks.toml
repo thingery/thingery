@@ -74,6 +74,19 @@ tags = ["secret", "thingery"]
 # so any other thg_… occurrence still fails the scan. Written in
 # character-class form so this config file itself never matches the rule
 # above.
+
+# False positive (2026-12-24): tests/payout-stored-account-failsafe.test.ts
+# (THI-5319 R2 sanitizer regression) uses two deliberately Stripe-test-key-
+# shaped fixture strings to prove scrubStripeSecrets() scrubs key material
+# from third-party error text before it reaches logs/alerts — the fixtures
+# MUST look like real keys for the test to mean anything. They are not
+# generator output: real Stripe test keys are sk_test_ + ≥24 random base62
+# chars; these contain the literal words SECRETVALUE/SWEEPSECRET, exist only
+# inside this test file, and are asserted to be scrubbed before any log line.
+# Same all-refs failure mode as the fixtures above (the introducing commit
+# trips every later history scan). Scoped to the exact strings; any other
+# sk_test_/sk_live_/rk_ occurrence still fails the scan. Character-class
+# form keeps this config file itself clean under the default ruleset.
 [allowlist]
 description = "Known test fixtures (fake credentials used by tests)"
 regexes = [
@@ -85,4 +98,6 @@ regexes = [
   '''byo_test_key_verify_g2b''',
   '''bounce/complaint''',
   '''thg_regtest0123456789abcdef''',
+  '''sk_[t][e][s][t]_SECRETVALUE123''',
+  '''sk_[t][e][s][t]_SWEEPSECRET9''',
 ]

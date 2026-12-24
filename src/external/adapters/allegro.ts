@@ -21,6 +21,21 @@ import type { AdapterDeps, AdapterPage, ExternalAdapter, ExternalBackfillQuery, 
 
 const PER_PAGE = 60;
 
+const OFFER_ENDPOINT = "offers/{id}";
+
+/** Removal requires the 404/410 to come from the OFFER endpoint (THI-4892 —
+ *  port of the PR #724 fix class): a 404/410 from the token endpoint rides
+ *  the same catch, and turning it into `removed` would clear live rows on a
+ *  credential/infrastructure failure. Anything else throws — the runner
+ *  records probe_http_* and keeps the row. */
+function isOfferGone(err: unknown): boolean {
+  return (
+    err instanceof AdapterHttpError &&
+    err.endpoint === OFFER_ENDPOINT &&
+    (err.status === 404 || err.status === 410)
+  );
+}
+
 export function createAllegroAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   const reg = getExternalSource("allegro");
   if (reg === null) throw new Error("allegro missing from source registry (fail-closed)");
@@ -157,12 +172,12 @@ export function createAllegroAdapter(deps: AdapterDeps = {}): ExternalAdapter {
       // — status-only errors keep the runner honest either way.
       const path = `/offers/${encodeURIComponent(externalId)}`;
       try {
-        await get(path, "offers/{id}");
+        await get(path, OFFER_ENDPOINT);
         return { status: "active" as const };
       } catch (err) {
-        if (err instanceof AdapterHttpError && (err.status === 404 || err.status === 410)) {
-          return { status: "removed" as const };
-        }
+        // Endpoint-tagged removal (THI-4892): 404/410 means gone only when
+        // it comes from the offer probe — never from the token endpoint.
+        if (isOfferGone(err)) return { status: "removed" as const };
         throw err;
       }
     },

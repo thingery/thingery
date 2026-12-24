@@ -47,6 +47,12 @@ async function lockPendingOffer(db: PoolClient, offerId: string): Promise<OfferR
   if (offer.status !== "pending") {
     throw new OfferError("illegal", `Offer is ${offer.status}; only pending offers can be decided.`);
   }
+  // THI-4938 (tools PR): decisions and the sweep must agree — a pending offer
+  // past expires_at is expired NOW, even before the sweep's next pass, so an
+  // accept/counter/withdraw racing the sweep can never revive it.
+  if (offer.expires_at.getTime() <= Date.now()) {
+    throw new OfferError("offer_expired", "Offer is expired; it can no longer be decided.");
+  }
   return offer;
 }
 

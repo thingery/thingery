@@ -445,9 +445,16 @@ phishing concerns — threat-model them before building, not after.
   are the same agent, and "this run ≠ the authoring run" is never a separation
   argument. **Security does not author PRs** (standing rule): Security-content changes
   (`docs/security.md`, ADR text) are authored by a non-Security agent — normally
-  Docs — from a Security-owned content spec, and approved by Security via the
-  reviewer credential; the PR description carries an explicit authorship line
-  (`Author agent: <agent>`). **Residual exception:** only when no suitable
+  Docs — from a Security-owned content spec, and approved via the reviewer2 cast
+  (Security posts the content verdict record; `reviewer2` — the never-authors
+  credential holder per the option-(d) amendment — submits the formal head-pinned
+  approval citing it); the PR description carries the authorship block
+  (`Author agent: <agent>` — the S2 CONTENT author and review-routing key, never
+  the executor when they differ; `Executed by: <agent>` — the S1 executor;
+  `Authorship basis:`; `Review lane:` derived from S2 at PR-creation time — ADR
+  0007 PR-creation amendment, THI-5548). Review routing derives from S2 at PR
+  creation, never from the S1 executor line (the THI-5205/#761 defect: an
+  executor-keyed line routed a Security-authored PR to the machine lane). **Residual exception:** only when no suitable
   non-Security author exists may Security author, and then a human collaborator
   (founder/board) approves instead of the bot — CI green + human approval → author
   merges; same checks, same gate config, no admin override; no self-approval

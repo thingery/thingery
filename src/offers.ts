@@ -59,7 +59,8 @@ export class OfferError extends Error {
     public readonly code:
       | "not_found" | "own_item" | "item_unavailable" | "offer_too_low"
       | "offer_limit_listing" | "offer_limit_daily" | "offer_limit_open"
-      | "bad_amount" | "bad_settings" | "not_recipient" | "illegal",
+      | "bad_amount" | "bad_settings" | "not_recipient" | "illegal"
+      | "offer_expired",
     message: string,
   ) {
     super(message);

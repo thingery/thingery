@@ -76,16 +76,31 @@ jobs:
               sender: (if $snd == "" then null else $snd end),
               headSha: (if $sha == "" then null else $sha end),
               ts: (now | todateiso8601)}')
-          code=$(curl -sS --connect-timeout 5 --max-time 20 -o /tmp/pc-pr-wake-resp -w '%{http_code}' \
+          metrics=$(curl -sS --connect-timeout 5 --max-time 45 -o /tmp/pc-pr-wake-resp \
+            -w '%{http_code} %{time_connect}' \
             -X POST -H "Authorization: Bearer $PC_HOOK_TOKEN" \
             -H 'Content-Type: application/json' \
-            --data-binary "$payload" "$PC_HOOK_URL") || { echo "curl failed exit=$?"; code=000; }
-          echo "paperclip fire http=$code resp=$(head -c 200 /tmp/pc-pr-wake-resp 2>/dev/null || true)"
-          # Paperclip's fire endpoint currently answers HTTP 500 AFTER a
-          # successful enqueue (response-serialization bug; runs + trigger
-          # payloads land fine — evidence recorded on THI-5520). 401/403 are
-          # real auth failures; anything else network-level fails loudly.
+            --data-binary "$payload" "$PC_HOOK_URL") || { echo "curl failed exit=$?"; }
+          [ -n "$metrics" ] || metrics="000 0"
+          code=${metrics%% *}
+          tconn=${metrics##* }
+          echo "paperclip fire http=$code time_connect=$tconn resp=$(head -c 200 /tmp/pc-pr-wake-resp 2>/dev/null || true)"
+          # Paperclip's fire endpoint answers HTTP 500 AFTER a successful
+          # enqueue (response-serialization bug), and under host CPU
+          # saturation (THI-5509) it stalls with NO response at all — even on
+          # the 401 path (diagnostic evidence 2026-12-24, THI-5520), so an
+          # enqueue may still complete after the client gives up.
+          # Tolerated: 2xx, 500, and response-phase timeouts (TCP+TLS
+          # established => time_connect > 0); the kept review-machine sweep
+          # (D5 watchdog) covers wakes lost to a stall. Fail loudly: no
+          # connection at all, 401/403, any other status.
           case "$code" in
             200|201|202|204|500) exit 0 ;;
+            000)
+              if [ "$(awk -v t="$tconn" 'BEGIN { print (t + 0 > 0) ? 1 : 0 }')" = 1 ]; then
+                echo "::warning::Paperclip fire stalled after connect (http=000); wake may be lost — review-machine sweep is the backstop (THI-5520)"
+                exit 0
+              fi
+              echo "::error::Paperclip fire failed: connection never established (time_connect=$tconn)" ; exit 1 ;;
             *) echo "::error::Paperclip fire failed (http=$code)" ; exit 1 ;;
           esac

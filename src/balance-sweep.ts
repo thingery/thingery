@@ -24,6 +24,9 @@ import {
   PayoutScheduleNotManualError,
   PayoutFraudHoldError,
   fraudFlagFromMetadata,
+  isDefinitiveAccountMismatch,
+  clearUnusableStoredAccount,
+  scrubStripeSecrets,
 } from "./stripe.js";
 import { planOperatorAlert } from "./notify/operator.js";
 import { planAccountNotification } from "./notify/items.js";
@@ -309,15 +312,40 @@ export async function runBalanceSweep(opts: BalanceSweepOptions = {}): Promise<S
       factsCache.set(candidate.accountId, facts);
       withAnchors.push({ candidate, anchorS });
     } catch (err) {
-      states.push({
-        sellerId: candidate.sellerId,
-        accountId: candidate.accountId,
-        classification: "sweep_error",
-        deadlineTier: 0,
-        dwellAnchorAgeDays: null,
-        daysUntilLimit: null,
-        detail: (err as Error).message,
-      });
+      if (isDefinitiveAccountMismatch(err)) {
+        // THI-5319 fail-safe: the ACTIVE key cannot use this stored account
+        // (a pre-flip TEST-mode id answers 403 account_invalid under the live
+        // key — the THI-4940 evidence showed these as perpetual sweep_error
+        // defers). Clear the stored id + onboarded flag so payout readiness
+        // flips false on every surface and re-onboarding starts clean, then
+        // classify account_not_ready — the seller's true state, not an error.
+        await clearUnusableStoredAccount(candidate.sellerId, candidate.accountId);
+        console.error(
+          `[balance-sweep] stored account ${candidate.accountId} not usable by the active key — cleared for seller ${candidate.sellerId}, re-onboarding required (THI-5319 fail-safe)`,
+        );
+        states.push({
+          sellerId: candidate.sellerId,
+          accountId: candidate.accountId,
+          classification: "account_not_ready",
+          deadlineTier: 0,
+          dwellAnchorAgeDays: null,
+          daysUntilLimit: null,
+          detail: "stored Stripe account not usable by the active key — stored id cleared, re-onboarding required",
+        });
+      } else {
+        states.push({
+          sellerId: candidate.sellerId,
+          accountId: candidate.accountId,
+          classification: "sweep_error",
+          deadlineTier: 0,
+          dwellAnchorAgeDays: null,
+          daysUntilLimit: null,
+          // THI-5319 R2 (THI-5459): third-party error text is scrubbed before
+          // it lands in the run states (operator-alert payloads) — never rely
+          // on the provider's own key masking.
+          detail: scrubStripeSecrets((err as Error).message),
+        });
+      }
     }
   }
   withAnchors.sort((a, b) => (a.anchorS ?? Number.MAX_SAFE_INTEGER) - (b.anchorS ?? Number.MAX_SAFE_INTEGER));
@@ -605,8 +633,11 @@ export async function runBalanceSweep(opts: BalanceSweepOptions = {}): Promise<S
           // Transient (balance conflict, Stripe 5xx): the next daily run
           // retries automatically (O3 recovery — no operator hand-off).
           state.classification = "sweep_error";
-          state.detail = (err as Error).message;
-          console.error(`[balance-sweep] payout create failed for ${candidate.accountId}:`, (err as Error).message);
+          state.detail = scrubStripeSecrets((err as Error).message); // THI-5319 R2
+          console.error(
+            `[balance-sweep] payout create failed for ${candidate.accountId}:`,
+            scrubStripeSecrets((err as Error).message),
+          );
         }
       }
     } catch (err) {
@@ -625,8 +656,11 @@ export async function runBalanceSweep(opts: BalanceSweepOptions = {}): Promise<S
         await withholdForFraud(candidate, [], now);
       } else {
         state.classification = "sweep_error";
-        state.detail = (err as Error).message;
-        console.error(`[balance-sweep] account ${candidate.accountId} failed:`, (err as Error).message);
+        state.detail = scrubStripeSecrets((err as Error).message); // THI-5319 R2
+        console.error(
+          `[balance-sweep] account ${candidate.accountId} failed:`,
+          scrubStripeSecrets((err as Error).message),
+        );
       }
     }
   }

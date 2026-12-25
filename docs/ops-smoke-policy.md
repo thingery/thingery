@@ -144,6 +144,42 @@ counters read 0 in every metrics snapshot.
 Anything this returns that is not covered by an open ops issue is exactly the
 kind of debt those audits found — file it, do not silently delete it.
 
+## Same-day detection — scheduled sweep cadence (THI-5613)
+
+The audit sweep is a scheduled job, not just a manual check: on a production
+deployment `scripts/check-fixture-leaks.sh` runs nightly via cron (at
+Thingery: 04:15 UTC, after the 03:00 UTC backup window — the sweep is
+read-only and safe any time; the slot just keeps it off the backup and
+metrics chains). The exit code is the alert signal:
+
+- `0` — clean. No non-exempt synthetic seller owns non-deleted items.
+- `1` — **LEAK**: a non-exempt synthetic seller still owns open
+  (non-deleted) items. This is a **same-day finding on the owning task**:
+  identify the creating run from its email tag, take the items down
+  same-day (rule 2), then file the scoped purge (rule 4).
+- `2` — environment error (compose stack down, malformed exemptions file):
+  fail closed — fix the environment the same day; never skip-and-continue.
+
+The production wrapper additionally alarms when the synthetic-seller count
+**rises** against the previous run even at exit 0: silent re-accumulation of
+zero-item purge-backlog rows is exactly the failure mode that produced the
+THI-4843/THI-4845 backlogs (seven rows created by E2E/smoke fixtures sat
+1–3 days before a manual sweep caught them). A rising count gets the same
+same-day finding: identify the creating run, fix its cleanup, purge its rows
+scoped. The wrapper, its digest wiring, and the response runbook live in the
+company ops repository; self-hosters can cron the script directly — it is
+idempotent and takes the same env knobs as `daily-metrics.sh`.
+
+Rule 2 extends to repo-tracked fixtures: a committed script that creates
+sellers against a shared deployment carries its own teardown, and the run is
+not done until the sweep is clean for its rows. The pattern to follow is
+`scripts/demo-e2e.sh` and `scripts/staging-e2e.sh` (THI-5613): soft-delete
+the created items via the API (`update_listing` `status:"deleted"` is the
+legal exit from every fixture state), then guarded-delete sellers with ZERO
+order references when SQL access is configured — order-referenced rows
+always stay (rule 4). Deliberately-kept rows need a recorded decision and a
+synthetic-exemptions.txt entry (Security-gated); there is no third option.
+
 ## Two identity spaces — fixtures vs standing first-party accounts
 
 Seller identity comes in two disjoint spaces, and the canonical predicate

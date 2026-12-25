@@ -1285,6 +1285,36 @@ becomes payout-ready. Confirm one seller onboarding (flag flips in `sellers`)
 before declaring live mode operational; the test-mode rehearsal step with its
 evidence checklist is in the internal payments rehearsal checklist (THI-571).
 
+**Post-flip connected accounts live-accessibility check (THI-5319).** The flip
+itself does not migrate connected accounts: any connected account created under
+the previous (TEST-mode) key is invisible to the live key. For every row in
+`sellers` with `stripe_account_id` set, verify the ACTIVE key can use it
+(read-only, from the VPS app container — never prints the key):
+
+```sh
+docker exec thingery-app-1 node -e 'const S=require("stripe"),{Pool}=require("pg");\
+(async()=>{const p=new Pool({connectionString:process.env.DATABASE_URL});\
+const r=await p.query("SELECT id, stripe_account_id FROM sellers WHERE stripe_account_id IS NOT NULL");\
+const s=new S(process.env.STRIPE_SECRET_KEY);\
+for(const row of r.rows){try{await s.accounts.retrieve(row.stripe_account_id);console.log("ok",row.id.slice(0,8),row.stripe_account_id);}catch(e){console.log("UNUSABLE",row.id.slice(0,8),row.stripe_account_id,"→",e.type,"code="+e.code,e.statusCode);}}\
+await p.end();})().catch(e=>{console.error(e.message);process.exit(1)})'
+```
+
+Expected post-flip: every stored id answers `ok` (usable by the live key).
+`UNUSABLE` rows — 403 `StripePermissionError`/`account_invalid` ("The provided
+key does not have access to account … (or that account does not exist)") or
+`resource_missing` — are pre-flip TEST-mode ids: payouts against them can never
+succeed and they must NOT stay flagged payout-ready. Clear them so readiness
+collapses and sellers re-onboard under the live key (`UPDATE sellers SET
+stripe_account_id = NULL, stripe_onboarded_at = NULL WHERE id = … AND
+stripe_account_id = …` — CAS, never clobbers a newer id). From the THI-5319
+deploy on this reconciliation is automatic: `get_payout_setup` / the
+payout-setup page verify the stored id on every use and the balance sweep
+reclassifies unusable accounts to `account_not_ready` (log line
+`NOT usable by the active key`), but the manual check above remains the
+deploy-window gate — run it before declaring the flip operational, and again
+after any key rotation.
+
 **Payout verification (platform-covered fees, THI-2130; A1 settlement, THI-2479).** The platform covers
 the Stripe processing fee (ADR 0003 amendment 2): the seller transfer is the
 **full gross payout base** (`src/stripe.ts` `sellerNetTransfer`) in the charge's

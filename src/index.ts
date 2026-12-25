@@ -47,6 +47,7 @@ import {
 } from "./web-pages.js";
 import { wantedDemandHandler, wantedDemandRateLimit } from "./wanted-feed.js";
 import { uploadsDir } from "./images.js";
+import { imageVariantHandler } from "./image-variants.js";
 import { agentsJsonHandler } from "./agents-json.js";
 import { llmsTxtHandler } from "./llms-txt.js";
 import { securityHeaders } from "./security-headers.js";
@@ -239,6 +240,15 @@ function runHttp(): void {
   app.get("/order/:id", orderPageRateLimit, asyncHandler(orderReturnPage));
 
   // Uploaded item images (files under UPLOADS_DIR, served at /img/...)
+  // THI-4896: resized srcset variants ({stored}.w{W}.{webp|avif|jpg}, spec
+  // docs/specs/responsive-item-photos.md). Registered BEFORE the static mount:
+  // non-variant names fall through and are served byte-identically to before.
+  // Direct registration (not asyncHandler) because the handler needs next() for
+  // the fallthrough; the .catch(next) keeps the same rejection-to-error-middleware
+  // contract.
+  app.get("/img/items/:name", (req, res, next) => {
+    imageVariantHandler(req, res, next).catch(next);
+  });
   app.use("/img", express.static(uploadsDir(), { maxAge: "30d", immutable: true }));
 
   // Account page, its scripts and assets + discovery files (llms.txt,

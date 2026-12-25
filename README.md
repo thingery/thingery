@@ -53,7 +53,10 @@ curl -s https://thingery.dev/mcp \
 ```
 
 To run your own server on your own Postgres (`npm install thingery`, or from source), see
-[Self-hosting](https://docs.thingery.dev/self-hosting/install).
+[Self-hosting](https://docs.thingery.dev/self-hosting/install). For the full production
+compose stack (`docker-compose.prod.yml`), `APP_IMAGE_TAG` must be set in `.env` or the
+environment (`.env.example` ships `APP_IMAGE_TAG=sha-local` for source builds; unset,
+compose aborts with a THI-5019 error instead of silently building on-box).
 
 ## Single-player mode
 

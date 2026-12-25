@@ -31,7 +31,9 @@ even after an admin UI replaces them.
 ## Where these commands run
 
 On the VPS (`ssh` in as the `thingery` user, from `/opt/thingery` — see
-[deploy-vps.md](deploy-vps.md)):
+[deploy-vps.md](deploy-vps.md)). Every `docker compose` command — including
+these `exec` commands — aborts with the THI-5019 error unless `APP_IMAGE_TAG`
+is set in `.env` or the environment (THI-5019 guards; see deploy-vps.md §5):
 
 ```bash
 docker compose -f docker-compose.prod.yml exec db psql -U thingery -d thingery

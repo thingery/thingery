@@ -667,6 +667,13 @@ of silently recreating on a stale `sha-local` build. The `export` line above sta
 way to run manual recreates; scripts that invoke compose resolve the same pin via
 `scripts/app-image-pin.inc.sh`.
 
+**This rule binds runbook authors too (THI-4985, 2026-12-21T19:11Z).** The live-flip
+runbook's own recreate step was a bare unpinned `up -d`; run ~80s after the THI-358
+live-key flip completed, it resolved the `sha-local` default, built on-box from the
+`/opt/thingery` working tree with `GIT_COMMIT` empty (healthz `commit: unknown`), and
+recreated the prod app mid-flip. Every `up -d` in this file now exports the running pin
+first — keep it that way: if you add a compose step, copy the export line above.
+
 One-time upgrade note (THI-1706): since the compose network went IPv6-enabled
 (see the `networks:` block in `docker-compose.prod.yml`), the first
 `docker compose up -d` after pulling this change recreates the network and
@@ -1291,8 +1298,16 @@ payments and real Connect payouts. Flip only when ALL of the following hold:
    `STRIPE_EVENT_DESTINATION_SECRET` (+ `_PREVIOUS`) using the SDK's v2
    `parseEventNotification`; unset destination secret ⇒ the v2 endpoint
    mounts as a fail-closed 503 stub.
-3. Recreate the app container (env changes need recreation, not rebuild):
-   `cd /opt/thingery && docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d`
+3. Recreate the app container (env changes need recreation, not rebuild). **Export the
+   running image pin first (THI-4985):** an unpinned `up -d` resolves compose's
+   `${APP_IMAGE_TAG:-sha-local}` default, builds on-box from the working tree with
+   `GIT_COMMIT` empty, and recreates the app on that anonymous build (healthz
+   `commit: unknown`) — the 2026-12-21T19:11Z incident did exactly this mid-flip:
+
+   ```bash
+   cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && \
+     docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
+   ```
 4. Verify: boot log shows `(live mode)`; `curl -s https://thingery.dev/healthz`
    still `200`; a listing shows `payment_available: true` via the MCP order tools;
    the Stripe dashboard's webhook page shows signature-verified deliveries.
@@ -1446,7 +1461,8 @@ never double-reverse.
 
 **Rollback (documented path back to the kill switch).** Comment out or remove the
 `STRIPE_*` lines in `/opt/thingery/.env`, then
-`cd /opt/thingery && docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d`. The app
+`cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d`
+(THI-4985: never recreate the app unpinned — the `sha-local` default builds on-box). The app
 returns to `payments_not_configured` (new orders are off-platform), the webhook
 endpoint returns to its 503 stub, and live-mode events stop verifying. Orders,
 payment intents, and payouts already created in Stripe **remain real** — a
@@ -1524,7 +1540,9 @@ printf '%s\n' 'REPORT_REVIEW_CREATE_URL=<endpoint URL>' \
   'REPORT_REVIEW_ASSIGNEE_ID=<assignee id>' \
   'REPORT_REVIEW_ITEM_URL_TEMPLATE=https://thingery.dev/item/{id}' \
   'REPORT_REVIEW_TIMEOUT_MS=60000' >> .env
-# env changes need a container recreate, not a rebuild:
+# env changes need a container recreate, not a rebuild; export the running
+# image pin first (THI-4985 — an unpinned up -d recreates app on sha-local):
+export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')
 docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
 ```
 
@@ -1602,6 +1620,7 @@ grep -q '^RESEND_WEBHOOK_SECRET=' .env || \
   printf 'RESEND_WEBHOOK_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
 # then register the webhook in the Resend dashboard with the same value
 # (view it on the VPS: grep '^RESEND_WEBHOOK_SECRET=' .env), and:
+export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')  # THI-4985: pin before any app recreate
 docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d app   # env changes recreate
 ```
 
@@ -1671,8 +1690,11 @@ force the stack up just for a rotation.
 **3. Recreate prod** (env change → recreate, not rebuild):
 
 ```bash
-cd /opt/thingery && sudo docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
+cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && \
+  sudo env APP_IMAGE_TAG="$APP_IMAGE_TAG" docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
 ```
+(THI-4985: `sudo` drops the exported pin unless it is re-declared with `env` — pass it
+explicitly, as the 19:14Z remediation of the 2026-12-21 incident did.)
 
 Over non-TTY SSH the client can time out while compose still finishes
 server-side — verify the recreate by container start time, never by client

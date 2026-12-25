@@ -40,7 +40,7 @@ jobs:
   # (defense-in-depth: a re-pushed tag cannot change what a deploy pulls).
   build-app-image:
     name: Build & push app image (ghcr, sha-<commit>)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 20
     permissions:
       contents: read
@@ -94,9 +94,21 @@ jobs:
             exit 1
           }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # THI-5654 runner-host hygiene: the pushed image is tagged sha-<commit>,
+      # so a fresh tag accumulates in the local docker store of the PERSISTENT
+      # self-hosted host on every main push. Remove the local copy after the
+      # digest is captured — the registry (ghcr) is the single source of truth
+      # and the VPS wrapper pulls by digest; the next build reuses the BuildKit
+      # layer cache, so removal costs seconds.
+      - name: Remove local image copy from the persistent runner host (THI-5654)
+        if: always()
+        env:
+          GIT_COMMIT: ${{ github.sha }}
+          IMAGE: ghcr.io/thingery/thingery-app
+        run: docker rmi "$IMAGE:sha-$GIT_COMMIT" >/dev/null 2>&1 || true
 
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     environment: production
     needs: build-app-image
     if: vars.DEPLOY_ENABLED == 'true'

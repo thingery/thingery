@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import type Stripe from "stripe";
+import Stripe from "stripe";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStripeForTests, chargeTotalCents } from "../src/stripe.js";
 import { runSweeps, attemptPayout } from "../src/orders-sweep.js";
@@ -51,6 +51,9 @@ function fakeStripe(opts: {
   /** SB-2 F3 gate seam (THI-2380): balance_settings schedule the flip gate
    *  asserts/repairs against. Default "manual" = gate passes without repair. */
   balanceSettings?: { retrieveInterval?: string; updateInterval?: string };
+  /** THI-5391: refunds.create failure seam — {message, code} becomes a real
+   *  StripeInvalidRequestError (resource_missing = invisible test-era intent). */
+  refundError?: { message: string; code: string };
 } = {}) {
   const calls: string[] = [];
   const refundAmounts: (number | undefined)[] = [];
@@ -100,6 +103,14 @@ function fakeStripe(opts: {
       create: async (a: unknown, o: unknown) => {
         calls.push(`refunds.create:${(o as { idempotencyKey: string }).idempotencyKey}`);
         refundAmounts.push((a as { amount?: number }).amount);
+        if (opts.refundError) {
+          throw new Stripe.errors.StripeInvalidRequestError({
+            message: opts.refundError.message,
+            type: "invalid_request_error",
+            param: "payment_intent",
+            code: opts.refundError.code,
+          });
+        }
         return { id: `re_${n}` };
       },
     },
@@ -296,6 +307,69 @@ describe.skipIf(!available)("deadline sweeps (DB)", () => {
     const again = await runSweeps(cfg);
     expect(again["2-stale-sale"].acted).toBe(0);
     expect(calls.filter((c) => c.startsWith("refunds.create:")).length).toBe(1);
+  });
+
+  it("rule 2 (THI-5391): stale sold order whose payment_intent is invisible to the key (resource_missing) → skipped + one testera opalert, order untouched", async () => {
+    const { client, calls } = fakeStripe({
+      refundError: { message: "No such payment_intent: pi_invisible", code: "resource_missing" },
+    });
+    setStripeForTests(client);
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await db.query(
+      "UPDATE orders SET status_changed_at = now() - ($1 || ' days')::interval WHERE id = $2",
+      [String(cfg.staleSoldDays + 1), a.orderId],
+    );
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      // Skip, not error — and money-truth holds: no unwind transition fired.
+      expect(report["2-stale-sale"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      expect((await order(a.orderId)).status).toBe("sold");
+      expect(calls.filter((c) => c.startsWith("refunds.create:")).length).toBe(1);
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(1);
+      // Later cycles keep skipping silently — the opalert dedupe holds.
+      const again = await runSweeps(cfg);
+      expect(again["2-stale-sale"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      const ob2 = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob2.rowCount).toBe(1);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+    }
+  });
+
+  it("rule 2 (THI-5391 control): a refund error that is NOT resource_missing still errors loudly", async () => {
+    // Isolation: drop sold leftovers from the preceding THI-5391 test so this
+    // run's candidate set is exactly this test's order.
+    await db.query("DELETE FROM orders WHERE status = 'sold'");
+    const { client } = fakeStripe({
+      refundError: { message: "Charge has already been refunded.", code: "charge_already_refunded" },
+    });
+    setStripeForTests(client);
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await db.query(
+      "UPDATE orders SET status_changed_at = now() - ($1 || ' days')::interval WHERE id = $2",
+      [String(cfg.staleSoldDays + 1), a.orderId],
+    );
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      expect(report["2-stale-sale"].errored).toBe(1);
+      expect(report["2-stale-sale"].skipped).toBe(0);
+      expect((await order(a.orderId)).status).toBe("sold");
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key LIKE $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(0);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+    }
   });
 
   it("rule 3: stuck in_transit → refunding (stripe) / cancelled (off_platform)", async () => {

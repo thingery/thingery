@@ -11,9 +11,21 @@ on:
 permissions:
   contents: read
 
+# THI-5654 billing-free CI: every job in this repo runs on the thinkpad-x270
+# self-hosted runner (labels: [self-hosted, linux, x64]) — GitHub-hosted lanes
+# stay off by default (board decision 2026-12-24, THI-5446: no paid Actions
+# billing; free-quota exhaustion kills hosted jobs at allocation). One runner
+# process executes one job at a time, so workflow-level concurrency only
+# shapes the queue: cancel superseded runs on PR pushes (the same PR's older
+# run is always stale); main pushes queue instead of cancelling so no merged
+# commit is ever dropped from CI. House pattern: platform ci.yml (THI-683).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     services:
       postgres:
         # THI-4401: verbatim ghcr mirror of pgvector/pgvector:pg16 (kept in sync
@@ -30,14 +42,20 @@ jobs:
           POSTGRES_PASSWORD: thingery
           POSTGRES_DB: thingery_test
         ports:
-          - 5432:5432
+          # THI-5654: host port 5432 is PERMANENTLY occupied on the self-hosted
+          # runner host (a live compose Postgres binds 0.0.0.0:5432), so the
+          # service container maps an otherwise-unused high port instead. The
+          # single runner serializes jobs, so the mapping can never collide
+          # with itself; hosted runners have every port free, so the flip-back
+          # lane stays identical (still 55432 on both).
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U thingery"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgres://thingery:thingery@localhost:5432/thingery_test
+      DATABASE_URL: postgres://thingery:thingery@localhost:55432/thingery_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +105,7 @@ jobs:
   # uses (npm run openapi:lint).
   openapi-lint:
     name: OpenAPI bridge lint (Redocly recommended, THI-4233)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,7 +118,7 @@ jobs:
 
   ignore-matrix:
     name: Ignore-pattern matrix (.env* / metrics)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,7 +138,7 @@ jobs:
   # path filtering would be how this gate gets silently skipped.
   docker-runtime:
     name: Docker build (runtime stage)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -169,6 +187,14 @@ jobs:
               exit 1
             fi
           done
+      # THI-5654 runner-host hygiene: the gate image carries a fixed tag that is
+      # overwritten every run, so the previous build becomes a dangling image
+      # on the PERSISTENT self-hosted host. Remove it after the checks so the
+      # runner disk stays flat (deterministic, no prune -a, no other image is
+      # touched); the next run rebuilds from the BuildKit cache in seconds.
+      - name: Remove gate image from the persistent runner host (THI-5654)
+        if: always()
+        run: docker rmi thi2333-runtime-gate:ci >/dev/null 2>&1 || true
 
   # Prod-compose guards (THI-5019): the app image line is a hard interpolation
   # guard (no silent on-box build / stale sha-local reuse), the POSTGRES_PASSWORD
@@ -180,7 +206,7 @@ jobs:
   # ships on ubuntu runners; no daemon containers started (config is offline).
   compose-guard:
     name: Prod compose guards (THI-5019)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,7 +224,7 @@ jobs:
   # CI run; milliseconds.
   workflow-interpolation:
     name: Workflow script-injection guard (CWE-78)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -225,7 +251,7 @@ jobs:
   # commit reaches main and every main push re-scans its full ancestry.
   secrets:
     name: Secret scan (gitleaks)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -271,7 +297,7 @@ jobs:
   # No DB service needed: the bundle is a dependency-free stdio proxy.
   mcpb:
     name: MCPB bundle (build + validate + secret scan)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

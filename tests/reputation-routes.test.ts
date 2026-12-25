@@ -48,7 +48,7 @@ const verdict = (over: Record<string, unknown> = {}) => ({
   verified_via: "oauth",
   external_user_id: `euid-${crypto.randomBytes(6).toString("hex")}`,
   handle: `h-${crypto.randomBytes(6).toString("hex")}`,
-  profile_url: "https://www.ebay.com/usr/testseller",
+  profile_url: "https://www.ebay.co.uk/usr/testseller", // EU-only host since the THI-4886 merge (the allowlist tracks ebay redirect_domains exactly)
   external_ids: { eias_token: `eias-${crypto.randomBytes(6).toString("hex")}` },
   verified_at: new Date().toISOString(),
   evidence_hash: hex(64),
@@ -162,7 +162,7 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
   });
 
   it("C2 then C4: verdict creates identity + first snapshot; same seller re-assert refreshes in place", async () => {
-    const v = verdict({ profile_url: "https://www.ebay.com/usr/c2seller" });
+    const v = verdict({ profile_url: "https://www.ebay.co.uk/usr/c2seller" });
     const res = await postVerdict(v, "s1");
     expect(res.status).toBe(201);
     const body = (await res.json()) as { verdict: string; identity: { id: string; platform: string; status: string } };

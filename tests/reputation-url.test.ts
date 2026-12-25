@@ -13,8 +13,9 @@ describe("reputation profile_url validator (THI-5240 write-path pin)", () => {
     expect(validateProfileUrl("vinted", "https://www.vinted.fr/member/12345")).toEqual({ ok: true });
     expect(validateProfileUrl("vinted", "https://www.vinted.co.uk/member/9")).toEqual({ ok: true });
     expect(validateProfileUrl("vinted", "HTTPS://WWW.VINTED.DE/member/7")).toEqual({ ok: true }); // URL parser lowercases
-    expect(validateProfileUrl("ebay", "https://www.ebay.com/usr/testseller")).toEqual({ ok: true });
+    expect(validateProfileUrl("ebay", "https://www.ebay.co.uk/usr/testseller")).toEqual({ ok: true });
     expect(validateProfileUrl("ebay", "https://www.ebay.de/usr/x?tab=feedback")).toEqual({ ok: true });
+    expect(validateProfileUrl("ebay", "https://www.ebay.com/usr/testseller")).toEqual({ ok: false, reason: "host_not_allowed" }); // THI-4886 EU-only merge: the US host left redirect_domains, the allowlist tracks it exactly
   });
 
   it("rejects non-https schemes — javascript:/data:/http: (the stored-XSS class)", () => {
@@ -43,7 +44,7 @@ describe("reputation profile_url validator (THI-5240 write-path pin)", () => {
       ok: false,
       reason: "userinfo_or_port",
     });
-    expect(validateProfileUrl("ebay", "https://www.ebay.com:8443/usr/x")).toEqual({
+    expect(validateProfileUrl("ebay", "https://www.ebay.co.uk:8443/usr/x")).toEqual({
       ok: false,
       reason: "userinfo_or_port",
     });
@@ -58,6 +59,7 @@ describe("reputation profile_url validator (THI-5240 write-path pin)", () => {
       ["vinted", "https://www.vinted.com.evil.com/member/1"],
       ["ebay", "https://www.vinted.fr/usr/x"], // cross-platform host
       ["ebay", "https://ebay.com/usr/x"], // bare domain
+      ["ebay", "https://www.ebay.com/usr/x"], // US host — gone since the THI-4886 EU-only merge
       ["ebay", "https://www.ebay.co.jp/usr/x"], // unlisted market
     ] as const) {
       expect(validateProfileUrl(platform, url)).toEqual({ ok: false, reason: "host_not_allowed" });

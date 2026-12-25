@@ -67,7 +67,7 @@
       "optional": false,
       "env_names": { "client_id": "EBAY_CLIENT_ID", "client_secret": "EBAY_CLIENT_SECRET" }
     },
-    "redirect_domains": ["www.ebay.com", "www.ebay.co.uk", "www.ebay.de", "www.ebay.it", "www.ebay.fr", "www.ebay.es"],
+    "redirect_domains": ["www.ebay.co.uk", "www.ebay.de", "www.ebay.it", "www.ebay.fr", "www.ebay.es"],
     "revalidate_hours": 6,
     "stale_after_hours": 24,
     "remove_after_hours": 48,
@@ -75,14 +75,6 @@
     "rate_limit_rps": 1,
     "backfill": {
       "queries": [
-        { "q": "used iphone", "category": "20349", "marketplace": "EBAY_US" },
-        { "q": "used laptop", "category": "177", "marketplace": "EBAY_US" },
-        { "q": "used tablet", "category": "171485", "marketplace": "EBAY_US" },
-        { "q": "used camera", "category": "3252", "marketplace": "EBAY_US" },
-        { "q": "used game console", "category": "139971", "marketplace": "EBAY_US" },
-        { "q": "used headphones", "category": "112529", "marketplace": "EBAY_US" },
-        { "q": "used wristwatch", "category": "14324", "marketplace": "EBAY_US" },
-        { "q": "used drone", "category": "181016", "marketplace": "EBAY_US" },
         { "q": "iphone gebraucht", "category": "9355", "marketplace": "EBAY_DE" },
         { "q": "laptop gebraucht", "category": "177", "marketplace": "EBAY_DE" },
         { "q": "konsole gebraucht", "category": "139971", "marketplace": "EBAY_DE" },
@@ -103,7 +95,7 @@
         { "q": "consola usada", "category": "139971", "marketplace": "EBAY_ES", "filter": "itemLocationCountry:PT" }
       ],
       "cap_per_query": 385,
-      "max_listings": 10000
+      "max_listings": 6900
     },
     "condition_map": {
       "1000": "new",
@@ -244,7 +236,6 @@
         "www.vinted.lv"
       ],
       "ebay": [
-        "www.ebay.com",
         "www.ebay.co.uk",
         "www.ebay.de",
         "www.ebay.it",

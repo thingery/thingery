@@ -48,7 +48,7 @@ concurrency:
 
 jobs:
   mirror:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     # THI-4467 (zizmor): packages: write is scoped to the one job that pushes
     # the mirrors; the workflow-level token stays contents: read.
     permissions:
@@ -102,6 +102,14 @@ jobs:
           docker push "$TARGET"
           docker logout ghcr.io
 
+      # THI-5654 runner-host hygiene: when upstream re-publishes a tag the old
+      # image turns dangling in the persistent runner host's docker store.
+      # Dangling-only prune (never -a), safe and idempotent — in-use images
+      # are untouched.
+      - name: Prune dangling images from the persistent runner host (THI-5654)
+        if: always()
+        run: docker image prune -f
+
   # THI-4467: pinned-digest drift check. Runs right after the sync (needs:
   # mirror) so a fresh upstream re-publish is already mirrored before pins
   # are compared. Three-way invariant per image: pinned digest (what CI
@@ -125,7 +133,7 @@ jobs:
     name: Mirror pin drift (THI-4467)
     if: github.event_name != 'pull_request'
     needs: mirror
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     # 20m, not 15m (THI-4510 minor 8b): the worst-case inspect retry ladder
     # in update-mirror-pins.sh (8 attempts x escalating backoff x 2 refs
     # x 2 pairs ≈ 12-13 min) must not collide with the job timeout — a
@@ -210,7 +218,7 @@ jobs:
   pr-drill:
     name: Drift-PR path drill (THI-4484)
     if: github.event_name == 'workflow_dispatch' && inputs.pr_drill == true
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 10
     permissions:
       contents: write

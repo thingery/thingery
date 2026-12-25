@@ -1596,7 +1596,7 @@ rejected permanently.
   every open PR is re-resolved via the shared resolver; author == credential-holder
   or indeterminate ⇒ flagged `self-approval-class` (fail-closed, merge holds
   pending re-adjudication); line-less approvals re-flagged (`line-less`) as
-  defense in depth over the THI-4974 detector. Paperclip-side detection; no new
+  defense in depth over the THI-4974 detector. Platform-side detection; no new
   GitHub write class.
 - **Worked example (the motivating defect, re-run).** PR #761 / THI-5205 under
   this amendment: the courier records S2 `Author agent: security`, `Executed by:

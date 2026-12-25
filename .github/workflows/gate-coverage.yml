@@ -87,7 +87,7 @@ jobs:
   gate-coverage:
     if: github.event_name != 'pull_request_review' || github.event.pull_request.base.ref == 'main'
     name: gate-coverage
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -530,6 +530,19 @@ service container and the Docker build) is kept off Docker Hub entirely via the
 org's verbatim ghcr mirrors — see `docs/ci-registry-mirrors.md` (THI-4401). `APP_IMAGE_TAG` in the VPS `.env` pins an arbitrary existing tag (e.g. the
 previous commit's `sha-…`) for an outage-style rollback without a git revert.
 
+**Unpinned compose runs fail closed (THI-5019).** Since the THI-5019 guard, the compose
+file's app image line is `ghcr.io/thingery/thingery-app:${APP_IMAGE_TAG:?…}`: every
+compose command (`config`, `pull`, `up`, `ps`, `exec`, `logs` — all interpolate the whole
+file) aborts non-zero while `APP_IMAGE_TAG` is unset or empty, instead of silently
+resolving `sha-local` (on-box build, THI-3963 pull-only violation) or reusing a stale
+`sha-local` image (THI-2297). Explicit pins keep working verbatim (an `.env` rollback
+pin, a §616 recovery export, or the self-hoster source-build `APP_IMAGE_TAG=sha-local`
+shipped in `.env.example`). The wrapper (which always exports the pin) and the
+`docker compose`-calling scripts (`scripts/daily-metrics.sh`, `metrics-rollup.sh`,
+`weekly-tool-calls.sh`, `check-fixture-leaks.sh` — they resolve env → pin file
+`/opt/thingery/.app-image-pin` → running container via `scripts/app-image-pin.inc.sh`)
+are unaffected.
+
 **Digest-pinned deploys (THI-3442, review finding 8 on THI-3440).** Tags are mutable:
 anything with `packages: write` on the package can re-push `sha-<commit>` with different
 content. So the build job reads back the registry digest of the image it just pushed and
@@ -619,8 +632,19 @@ docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.we
 
 After any manual recreate, verify `/healthz` reports the expected `commit`/`buildTime`
 and the running image tag matches the latest green pipeline deploy (or the intentional
-rollback pin). The `:-sha-local` default itself is a known footgun; replacing it with a
-fail-closed default is a separate tracked decision, not bundled here.
+rollback pin). Since THI-5019 this rule is **enforced by compose**: the `:-sha-local`
+fallback is gone (`${APP_IMAGE_TAG:?…}` hard-fails every unpinned compose command with
+the THI-5019 error), so a skipped export aborts loudly before touching the stack instead
+of silently recreating on a stale `sha-local` build. The `export` line above stays the
+way to run manual recreates; scripts that invoke compose resolve the same pin via
+`scripts/app-image-pin.inc.sh`.
+
+**This rule binds runbook authors too (THI-4985, 2026-12-21T19:11Z).** The live-flip
+runbook's own recreate step was a bare unpinned `up -d`; run ~80s after the THI-358
+live-key flip completed, it resolved the `sha-local` default, built on-box from the
+`/opt/thingery` working tree with `GIT_COMMIT` empty (healthz `commit: unknown`), and
+recreated the prod app mid-flip. Every `up -d` in this file now exports the running pin
+first — keep it that way: if you add a compose step, copy the export line above.
 
 One-time upgrade note (THI-1706): since the compose network went IPv6-enabled
 (see the `networks:` block in `docker-compose.prod.yml`), the first
@@ -1226,8 +1250,16 @@ payments and real Connect payouts. Flip only when ALL of the following hold:
    `STRIPE_EVENT_DESTINATION_SECRET` (+ `_PREVIOUS`) using the SDK's v2
    `parseEventNotification`; unset destination secret ⇒ the v2 endpoint
    mounts as a fail-closed 503 stub.
-3. Recreate the app container (env changes need recreation, not rebuild):
-   `cd /opt/thingery && docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d`
+3. Recreate the app container (env changes need recreation, not rebuild). **Export the
+   running image pin first (THI-4985):** an unpinned `up -d` resolves compose's
+   `${APP_IMAGE_TAG:-sha-local}` default, builds on-box from the working tree with
+   `GIT_COMMIT` empty, and recreates the app on that anonymous build (healthz
+   `commit: unknown`) — the 2026-12-21T19:11Z incident did exactly this mid-flip:
+
+   ```bash
+   cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && \
+     docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
+   ```
 4. Verify: boot log shows `(live mode)`; `curl -s https://thingery.dev/healthz`
    still `200`; a listing shows `payment_available: true` via the MCP order tools;
    the Stripe dashboard's webhook page shows signature-verified deliveries.
@@ -1252,6 +1284,36 @@ without the respective registration, a seller who finishes onboarding never
 becomes payout-ready. Confirm one seller onboarding (flag flips in `sellers`)
 before declaring live mode operational; the test-mode rehearsal step with its
 evidence checklist is in the internal payments rehearsal checklist (THI-571).
+
+**Post-flip connected accounts live-accessibility check (THI-5319).** The flip
+itself does not migrate connected accounts: any connected account created under
+the previous (TEST-mode) key is invisible to the live key. For every row in
+`sellers` with `stripe_account_id` set, verify the ACTIVE key can use it
+(read-only, from the VPS app container — never prints the key):
+
+```sh
+docker exec thingery-app-1 node -e 'const S=require("stripe"),{Pool}=require("pg");\
+(async()=>{const p=new Pool({connectionString:process.env.DATABASE_URL});\
+const r=await p.query("SELECT id, stripe_account_id FROM sellers WHERE stripe_account_id IS NOT NULL");\
+const s=new S(process.env.STRIPE_SECRET_KEY);\
+for(const row of r.rows){try{await s.accounts.retrieve(row.stripe_account_id);console.log("ok",row.id.slice(0,8),row.stripe_account_id);}catch(e){console.log("UNUSABLE",row.id.slice(0,8),row.stripe_account_id,"→",e.type,"code="+e.code,e.statusCode);}}\
+await p.end();})().catch(e=>{console.error(e.message);process.exit(1)})'
+```
+
+Expected post-flip: every stored id answers `ok` (usable by the live key).
+`UNUSABLE` rows — 403 `StripePermissionError`/`account_invalid` ("The provided
+key does not have access to account … (or that account does not exist)") or
+`resource_missing` — are pre-flip TEST-mode ids: payouts against them can never
+succeed and they must NOT stay flagged payout-ready. Clear them so readiness
+collapses and sellers re-onboard under the live key (`UPDATE sellers SET
+stripe_account_id = NULL, stripe_onboarded_at = NULL WHERE id = … AND
+stripe_account_id = …` — CAS, never clobbers a newer id). From the THI-5319
+deploy on this reconciliation is automatic: `get_payout_setup` / the
+payout-setup page verify the stored id on every use and the balance sweep
+reclassifies unusable accounts to `account_not_ready` (log line
+`NOT usable by the active key`), but the manual check above remains the
+deploy-window gate — run it before declaring the flip operational, and again
+after any key rotation.
 
 **Payout verification (platform-covered fees, THI-2130; A1 settlement, THI-2479).** The platform covers
 the Stripe processing fee (ADR 0003 amendment 2): the seller transfer is the
@@ -1351,7 +1413,8 @@ never double-reverse.
 
 **Rollback (documented path back to the kill switch).** Comment out or remove the
 `STRIPE_*` lines in `/opt/thingery/.env`, then
-`cd /opt/thingery && docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d`. The app
+`cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d`
+(THI-4985: never recreate the app unpinned — the `sha-local` default builds on-box). The app
 returns to `payments_not_configured` (new orders are off-platform), the webhook
 endpoint returns to its 503 stub, and live-mode events stop verifying. Orders,
 payment intents, and payouts already created in Stripe **remain real** — a
@@ -1429,7 +1492,9 @@ printf '%s\n' 'REPORT_REVIEW_CREATE_URL=<endpoint URL>' \
   'REPORT_REVIEW_ASSIGNEE_ID=<assignee id>' \
   'REPORT_REVIEW_ITEM_URL_TEMPLATE=https://thingery.dev/item/{id}' \
   'REPORT_REVIEW_TIMEOUT_MS=60000' >> .env
-# env changes need a container recreate, not a rebuild:
+# env changes need a container recreate, not a rebuild; export the running
+# image pin first (THI-4985 — an unpinned up -d recreates app on sha-local):
+export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')
 docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
 ```
 
@@ -1507,6 +1572,7 @@ grep -q '^RESEND_WEBHOOK_SECRET=' .env || \
   printf 'RESEND_WEBHOOK_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
 # then register the webhook in the Resend dashboard with the same value
 # (view it on the VPS: grep '^RESEND_WEBHOOK_SECRET=' .env), and:
+export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')  # THI-4985: pin before any app recreate
 docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d app   # env changes recreate
 ```
 
@@ -1576,8 +1642,11 @@ force the stack up just for a rotation.
 **3. Recreate prod** (env change → recreate, not rebuild):
 
 ```bash
-cd /opt/thingery && sudo docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
+cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && \
+  sudo env APP_IMAGE_TAG="$APP_IMAGE_TAG" docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
 ```
+(THI-4985: `sudo` drops the exported pin unless it is re-declared with `env` — pass it
+explicitly, as the 19:14Z remediation of the 2026-12-21 incident did.)
 
 Over non-TTY SSH the client can time out while compose still finishes
 server-side — verify the recreate by container start time, never by client

@@ -51,7 +51,7 @@ concurrency:
 jobs:
   watchdog:
     name: Variables + deployed-SHA ancestry + canary
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 15
     if: github.event.schedule != '37 6 * * 1' && !(github.event_name == 'workflow_dispatch' && inputs.mode == 'billing')
     steps:
@@ -82,7 +82,7 @@ jobs:
 
   billing:
     name: Weekly Actions billing probe
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI (billing API is runner-agnostic)
     timeout-minutes: 15
     if: github.event.schedule == '37 6 * * 1' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'billing')
     steps:

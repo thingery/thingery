@@ -32,12 +32,17 @@ on:
 permissions:
   contents: read
 
+# THI-5654: single self-hosted runner — cancel superseded PR runs, queue pushes/weekly.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   no-private-paths:
     # PR-only: the path deny-list needs github.base_ref; main pushes are
     # covered by tracked-tree-guard below.
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +72,7 @@ jobs:
 
   tracked-tree-guard:
     name: Tracked-tree guard (symlinks / node_modules / topology / conflict markers)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -27,11 +27,17 @@ For the decision record see [ADR 0014](adr/0014-external-feed-ingestion.md).
   that maps to the Thingery category registry. Unmappable categories and
   stated-but-unmapped conditions are dropped and counted, never guessed.
 - **Launch caps.** Per-source listing caps (registry-tunable) bound the initial
-  backfill. eBay: 26 curated queries across 5 marketplaces — US (EBAY_US, 8
-  product queries), DE/IT/FR/ES (4 local-language queries each via the
+  backfill. eBay: 44 curated queries across 5 marketplaces — US (EBAY_US, 8
+  product queries, unchanged — their retirement is THI-4886's paused EU-only
+  cleanup), DE/IT/FR/ES (8 local-language queries each via the
   `X-EBAY-C-MARKETPLACE-ID` header) and Portugal (no own eBay marketplace:
-  2 queries riding EBAY_ES with an `itemLocationCountry:PT` Browse filter) —
-  capped at 385 listings/query within a 10,000-listings-per-run headroom.
+  4 queries riding EBAY_ES with an `itemLocationCountry:PT` Browse filter) —
+  capped at 230 listings/query within a 10,000-listings-per-run headroom
+  (230 × 44 = 10,120: the full query set fits one run). The THI-4858
+  follow-up added Macs, PC desktops, mini PCs and servers as EU-only
+  queries (Apple laptops 111422, Apple desktops 111418, PC desktops 179,
+  servers 11211 → existing `computers` slug), per the 2026-12-21 board
+  decision that Thingery is EU-only for external listings (THI-4886).
 
 ## Source registry
 

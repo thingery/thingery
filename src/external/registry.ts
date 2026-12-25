@@ -109,7 +109,7 @@ const backfillQuerySchema = z.strictObject({
 
 const backfillSchema = z
   .strictObject({
-    queries: z.array(backfillQuerySchema).min(1).max(32),
+    queries: z.array(backfillQuerySchema).min(1).max(128),
     cap_per_query: z.number().int().min(1).max(2000),
     max_listings: z.number().int().min(1).max(16000),
   })

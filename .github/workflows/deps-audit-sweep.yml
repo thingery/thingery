@@ -16,6 +16,10 @@ name: deps-audit-sweep
 # severity + exploitability (is the package shipped?) + owner per finding;
 # production findings immediate, dev-only findings 30-day SLA; fix PR or
 # documented accept-with-date. Ops tooling only — never deploys.
+#
+# THI-5673 — the sweep also asserts the fork-PR self-hosted opt-in posture
+# weekly (repo must stay public, fail-closed; opt-in master switch off wherever
+# readable). Any change to that setting is a Security decision (ADR 0007).
 on:
   schedule:
     - cron: "23 5 * * 1" # weekly Mon 05:23 UTC
@@ -41,7 +45,7 @@ concurrency:
 jobs:
   sweep:
     name: npm audit gate parity on main
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +59,35 @@ jobs:
         run: |
           npm ci
           npm audit --omit=dev --audit-level=high
+      - name: Fork-PR self-hosted opt-in posture (THI-5673)
+        id: fork-posture
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_URL: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Hard invariant: repo stays PUBLIC. On a public repo GitHub itself
+          # forbids fork-PR workflows on self-hosted runners and the opt-in
+          # setting (fork-pr-workflows-private-repos) is private-repo-only.
+          # Fail-closed: non-200 here fails the step.
+          vis="$(curl -fsS --retry 3 --retry-all-errors "${API_URL}/repos/${REPO}")"
+          jq -e '.private == false' <<<"$vis" >/dev/null || {
+            echo "::error::${REPO} is no longer public — the fork-PR self-hosted opt-in (fork-pr-workflows-private-repos) becomes reachable; Security decision required (ADR 0007)"
+            exit 1
+          }
+          # Best-effort: if the settings endpoint is readable, assert the master switch is OFF.
+          code="$(curl -sS -o /tmp/fork-pr-posture.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "${API_URL}/repos/${REPO}/actions/permissions/fork-pr-workflows-private-repos")" || true
+          if [ "${code}" = "200" ]; then
+            jq -e '.run_workflows_from_fork_pull_requests == false' /tmp/fork-pr-posture.json >/dev/null || {
+              echo "::error::fork-PR self-hosted opt-in is ON (run_workflows_from_fork_pull_requests=true) — Security decision required (ADR 0007)"
+              exit 1
+            }
+          else
+            echo "fork-PR settings endpoint not readable with GITHUB_TOKEN (HTTP ${code:-ERR}); covered by the owner-scope ops check (THI-5673)"
+          fi
       - name: Full-tree audit report (non-gating)
         if: always()
         run: |
@@ -75,24 +108,34 @@ jobs:
           name: sbom-main-cyclonedx
           path: sbom-main.cdx.json
           retention-days: 30
-      - name: File alert issue on gate failure
-        # Scoped to the gate step's outcome, not job-level failure(): the
-        # always()-conditioned report/SBOM/artifact steps must not trigger a
-        # false "gate FAILED" alert (THI-2820 finding 1).
-        if: steps.audit.outcome == 'failure'
+      - name: File alert issue on check failure
+        # Scoped to the gate/posture steps' outcomes, not job-level failure():
+        # the always()-conditioned report/SBOM/artifact steps must not trigger
+        # a false alert (THI-2820 finding 1). THI-5673 adds the fork-posture
+        # gate to the alert condition.
+        if: steps.audit.outcome == 'failure' || steps.fork-posture.outcome == 'failure'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Inputs reach the script as env vars, never as ${{ }} interpolation
           # inside run: — interpolation text-splices into bash (CWE-78; see
           # pipeline-watchdog for the same rule).
+          AUDIT_FAILED: ${{ steps.audit.outcome == 'failure' }}
+          FORK_POSTURE_FAILED: ${{ steps.fork-posture.outcome == 'failure' }}
           SWEEP_DRY_RUN: ${{ inputs.dry_run }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REF_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           title="Dependency audit sweep alerts"
+          failing="audit gate (npm audit --omit=dev --audit-level=high)"
+          if [ "${FORK_POSTURE_FAILED}" = "true" ]; then
+            failing="fork-PR self-hosted opt-in posture (THI-5673)"
+          fi
+          if [ "${AUDIT_FAILED}" = "true" ] && [ "${FORK_POSTURE_FAILED}" = "true" ]; then
+            failing="audit gate AND fork-PR self-hosted opt-in posture (THI-5673)"
+          fi
           if [ "${SWEEP_DRY_RUN}" = "true" ]; then
-            echo "dry-run: gate FAILED; would create/append the '${title}' tracking issue"
+            echo "dry-run: ${failing} FAILED; would create/append the '${title}' tracking issue"
             exit 0
           fi
           body_file="$(mktemp)"
@@ -100,6 +143,7 @@ jobs:
             echo "## Dependency-audit sweep: main-tree gate FAILED"
             echo ""
             echo "- **Main SHA:** ${REF_SHA}"
+            echo "- **Failing check:** ${failing}"
             echo "- **Gate command:** \`npm audit --omit=dev --audit-level=high\` (parity with ci.yml)"
             echo "- **Sweep run:** ${RUN_URL}"
             echo ""

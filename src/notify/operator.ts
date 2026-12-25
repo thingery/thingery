@@ -93,7 +93,14 @@ export type OperatorAlertKind =
   // pending funds — ops reviews before release (the payout takeover block
   // holds regardless; this alert only escalates the pending balance).
   // Ref: payout_takeover_review:{account_id} (deduped per account).
-  | "payout_takeover_review";
+  | "payout_takeover_review"
+  // THI-5391: an order's stored payment_intent is invisible to the configured
+  // Stripe key (resource_missing — e.g. a test-mode artifact that survived a
+  // test→live key flip). Unsettleable under this key, forever: the sweeps
+  // skip the order (refund-first forbids recording an unwind whose refund
+  // never happened) and alert once per order for the data decision.
+  // Ref: testera:{order_id} (deduped per order).
+  | "testera_payment_intent";
 
 /** Shared account-less outbox writer: one row (notification_id NULL) with
  *  ON CONFLICT (dedupe_key) DO NOTHING, ride-or-own transaction. Riding

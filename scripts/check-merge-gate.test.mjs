@@ -21,7 +21,7 @@
 // may newly refuse (accepted, documented consequence; ADR 0007 THI-4198
 // addendum).
 
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
 import {
@@ -351,5 +351,105 @@ describe("armed merge-method control (THI-5581)", () => {
     expect(body).toContain("--auto --merge");
     expect(body).toContain("never rewritten");
     expect(body).toContain("Merged armed with a non-declared auto-merge method (THI-5581):** 1");
+  });
+});
+
+// ------------------------------------------------------------ readProtection 404 classification (THI-5683)
+
+describe("readProtection 404 classification (THI-5683): a token-limited read never classifies 'unprotected'", () => {
+  // The 2026-12-24 false negative: `GET /branches/main/protection` is admin-only
+  // and 404s for write-scoped tokens WHILE protection is on (GraphQL ground
+  // truth that day: protected=true, 5 required checks, enforcement=everyone).
+  // The old code mapped 404 → "unprotected", emitting a branch-NOT-protected
+  // finding and downgrading the posture report. These tests fail against that
+  // behavior (no fallback read, no "protected"/"unreadable" states).
+  // Routes are matched by path suffix: the module captures REPO from env at
+  // import time (empty locally, thingery/thingery in CI).
+  const PROTECTION_SUFFIX = "/branches/main/protection";
+  const BRANCH_SUFFIX = "/branches/main";
+  const okJson = (body) => ({ ok: true, status: 200, json: async () => body });
+  const status = (code) => ({ ok: false, status: code, json: async () => null });
+
+  const stubRoutes = (routes) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url) => {
+        const path = String(url).replace(/^https:\/\/[^/]+/, "");
+        const hit = path.endsWith(PROTECTION_SUFFIX)
+          ? routes.protection
+          : path.endsWith(BRANCH_SUFFIX)
+            ? routes.branch
+            : undefined;
+        return Promise.resolve(hit ?? status(599));
+      }),
+    );
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test("regression (the 2026-12-24 false negative): /protection 404 + branch read protection.enabled=true → 'protected', never 'unprotected', no branch-protection finding", async () => {
+    stubRoutes({
+      protection: status(404),
+      branch: okJson({ name: "main", protection: { enabled: true, required_status_checks: { contexts: ["verify"] } } }),
+    });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("protected");
+    expect(protection.state).not.toBe("unprotected");
+    expect(protection.detail).toMatch(/enforcement/i); // annotation, not a finding
+    expect(gate.driftEntries(protection)).toEqual([]); // must NOT emit a branch-protection finding
+  });
+
+  test("genuine finding: /protection 404 + branch read protection.enabled=false → 'unprotected' with the full baseline drift", async () => {
+    stubRoutes({
+      protection: status(404),
+      branch: okJson({ name: "main", protection: { enabled: false } }),
+    });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("unprotected");
+    const drift = gate.driftEntries(protection);
+    expect(drift.length).toBeGreaterThan(0);
+    expect(drift.every((d) => d.actual === "<branch not protected>")).toBe(true);
+  });
+
+  test("ambiguous path: both reads fail → 'unreadable', never 'unprotected'", async () => {
+    stubRoutes({ protection: status(404), branch: status(403) });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("unreadable");
+    expect(protection.detail).toMatch(/404/);
+    expect(protection.detail).toMatch(/403/);
+    expect(gate.driftEntries(protection)).toEqual([]);
+  });
+
+  test("ambiguous payload: branch read 200 but protection.enabled missing → 'unreadable'", async () => {
+    stubRoutes({ protection: status(404), branch: okJson({ name: "main" }) });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("unreadable");
+    expect(gate.driftEntries(protection)).toEqual([]);
+  });
+
+  test("invariant: a non-404 primary failure (403) classifies 'unreadable', never 'unprotected'", async () => {
+    stubRoutes({ protection: status(403), branch: okJson({ name: "main" }) });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("unreadable");
+  });
+
+  test("admin read still wins: /protection 200 → 'read' with baseline fields (behavior unchanged)", async () => {
+    stubRoutes({
+      protection: okJson({
+        required_pull_request_reviews: { required_approving_review_count: 1, dismiss_stale_reviews: true },
+        enforce_admins: { enabled: true },
+      }),
+    });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("read");
+    expect(protection.actual["required_pull_request_reviews.required_approving_review_count"]).toBe(1);
+  });
+
+  test("invariant pin: --fail-on-findings fails only on a genuine 'unprotected' — 'protected'/'unreadable' never fail the scan (THI-5683)", () => {
+    const src = readFileSync(new URL("./check-merge-gate.mjs", import.meta.url), "utf8");
+    expect(src).toContain('|| protection.state === "unprotected")');
+    expect(src).not.toContain('|| protection.state !== "read")');
   });
 });

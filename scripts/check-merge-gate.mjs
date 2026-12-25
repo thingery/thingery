@@ -742,8 +742,18 @@ async function enrichMergedBy(number, details) {
 
 // ---------------------------------------------------------------- protection
 
-/** Reads branch protection on `main`. Degrades gracefully when the token
- * cannot read it: merge detection still runs, drift check reports why. */
+/** Reads branch protection on `main`. Classification ladder (THI-5683):
+ * - "read": admin-scope protection config fetched — drift-checked against the
+ *   ADR 0007 baseline as before.
+ * - "protected": the admin-only protection endpoint 404s for write-scoped
+ *   tokens, but the write-accessible branch read shows protection enabled —
+ *   protection IS on; surfaced with an annotation, never a finding.
+ * - "unprotected": the branch read shows protection explicitly disabled —
+ *   the genuine branch-NOT-protected finding.
+ * - "unreadable": neither read succeeded (or the branch payload was
+ *   ambiguous) — surfaced, non-failing; drift check skipped.
+ * Invariant: a token-limited read NEVER downgrades the classification to
+ * "unprotected" — only an explicit `protection.enabled === false` may. */
 async function readProtection() {
   const res = await api(`/repos/${REPO}/branches/${BASE_BRANCH}/protection`);
   if (res.ok) {
@@ -759,8 +769,26 @@ async function readProtection() {
       },
     };
   }
-  if (res.status === 404) return { state: "unprotected" };
-  return { state: "unavailable", detail: `HTTP ${res.status}` };
+  if (res.status === 404) {
+    // THI-5683: 404 here means "cannot read", NOT "not protected" — the
+    // protection endpoint is admin-only and 404s for write-scoped tokens
+    // while protection is on (the 2026-12-24 false negative). Fall back to
+    // the write-accessible branch read and classify from the explicit
+    // `protection.enabled` boolean; anything short of that is "unreadable".
+    const br = await api(`/repos/${REPO}/branches/${BASE_BRANCH}`);
+    const enabled = br.ok ? br.json?.protection?.enabled : undefined;
+    if (enabled === true) {
+      return { state: "protected", detail: "protection.enabled=true via branch read; enforcement details need an admin-scoped read" };
+    }
+    if (enabled === false) {
+      return { state: "unprotected" };
+    }
+    return {
+      state: "unreadable",
+      detail: br.ok ? "protection.enabled missing/ambiguous on branch read" : `HTTP ${res.status} on protection read, HTTP ${br.status} on branch read`,
+    };
+  }
+  return { state: "unreadable", detail: `HTTP ${res.status}` };
 }
 
 function driftEntries(protection) {
@@ -942,6 +970,8 @@ function printReport(window_, prs, violations, details, protection, drift, args,
     lines.push(drift.length ? `gate-integrity: branch protection DRIFTED from ADR 0007 baseline` : "gate-integrity: branch protection matches ADR 0007 baseline");
   } else if (protection.state === "unprotected") {
     lines.push("gate-integrity: branch `main` is NOT PROTECTED (baseline drift)");
+  } else if (protection.state === "protected") {
+    lines.push(`gate-integrity: branch protection ON (verified via branch read, THI-5683) — ${protection.detail}, drift check skipped`);
   } else {
     lines.push(`gate-integrity: branch protection unreadable (${protection.detail}) — drift check skipped`);
   }
@@ -980,7 +1010,9 @@ function alertBody(window_, prs, violations, details, protection, drift, fp, cit
           : "matches ADR 0007 baseline"
         : protection.state === "unprotected"
           ? "**NOT PROTECTED**"
-          : `unreadable (${protection.detail})`
+          : protection.state === "protected"
+            ? `protected (THI-5683: verified via branch read — ${protection.detail})`
+            : `unreadable (${protection.detail})`
     }`,
   );
   if (protection.state !== "read" && protection.state !== "unprotected") {
@@ -993,9 +1025,12 @@ function alertBody(window_, prs, violations, details, protection, drift, fp, cit
     out.push(
       "> Limitation: the Actions GITHUB_TOKEN cannot read branch-protection config" +
         " (`administration` is not a valid workflow permission scope — adding it to this" +
-        " workflow startup-failed every run historically), so this alert cannot verify its" +
-        " own protection baseline; the baseline is verified owner-scope out-of-band" +
-        " (required count 1, dismiss_stale_reviews, require_last_push_approval, enforce_admins).",
+        " workflow startup-failed every run historically). THI-5683: protection on/off is" +
+        " verified via the write-accessible branch read (`protection.enabled`); the" +
+        " enforcement details (required count, dismiss_stale_reviews, require_last_push_approval," +
+        " enforce_admins) stay unreadable with this token and are verified owner-scope" +
+        " out-of-band (THI-1061 pattern). A token-limited read never reports the branch" +
+        " as unprotected — only an explicit `protection.enabled=false` does.",
     );
   }
   if (violations.length) {
@@ -1353,7 +1388,11 @@ export async function main(argv = process.argv.slice(2)) {
 
     if (
       args.failOnFindings &&
-      (violations.length || drift.length || citations.length || headCoverage.length || desync.length || methodMismatch.length || protection.state !== "read")
+      // THI-5683: fail only on a GENUINE branch-protection finding — the
+      // token-limited classifications ("protected" via fallback read,
+      // "unreadable") are surfaced but non-failing; real drift in a full
+      // "read" state is covered by drift.length above.
+      (violations.length || drift.length || citations.length || headCoverage.length || desync.length || methodMismatch.length || protection.state === "unprotected")
     )
       return 1;
     return 0;

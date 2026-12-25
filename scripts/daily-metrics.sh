@@ -57,6 +57,10 @@ OUT_DIR="${THINGERY_METRICS_DIR:-./metrics}"
 CTR_WINDOW=600 # seconds between search and get_item for click-through
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# THI-5019: the compose file hard-fails on an unpinned APP_IMAGE_TAG (:? guard),
+# so resolve the pin (env -> pin file -> running container) before any compose
+# call; aborts loudly when nothing resolves.
+source "$SCRIPT_DIR/app-image-pin.inc.sh"
 # Canonical synthetic-seller predicate (WHERE fragment, sellers aliased `s`),
 # shared with scripts/check-fixture-leaks.sh. Strip full-line comments and
 # blank lines, join to one line for splicing into the SQL below.

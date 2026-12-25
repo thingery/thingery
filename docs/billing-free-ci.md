@@ -63,11 +63,13 @@ now self-hosted.
 ## Host-port mapping on the shared runner host
 
 Host port 5432 is permanently occupied on the runner host (a live compose
-Postgres binds `0.0.0.0:5432`), so the Postgres **service containers** in
-ci.yml `verify` and publish-mcp.yml map **`55432:5432`**, with
+Postgres binds `127.0.0.1:5432`), so the Postgres **service containers** in
+ci.yml `verify` and publish-mcp.yml map **`127.0.0.1:55432:5432`**, with
 `DATABASE_URL` pointing at `localhost:55432`. The single runner serializes
 jobs, so the mapping cannot self-collide. The mapping is identical for a
-hosted flip-back (hosted runners have all ports free).
+hosted flip-back (hosted runners have all ports free). Both host publishes
+are loopback-bound (THI-5690): Actions jobs and local dev connect on
+localhost, so nothing ever needed the LAN-reachable 0.0.0.0 default.
 
 ## Runner-host disk hygiene
 
@@ -95,7 +97,7 @@ change to that setting is a Security decision (ADR 0007 merge-gate domain).
 ## Flip-back path (documented rollback)
 
 Re-restore a hosted lane per job by setting `runs-on: ubuntu-latest` (the
-`verify`/publish Postgres mapping stays `55432:5432` either way), and
+`verify`/publish Postgres mapping stays `127.0.0.1:55432:5432` either way), and
 re-pointing any concurrency group if hosted parallelism is wanted again.
 ci.yml documents the flip-back inline at the top concurrency block.
 

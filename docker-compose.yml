@@ -6,7 +6,10 @@ services:
       POSTGRES_PASSWORD: thingery
       POSTGRES_DB: thingery
     ports:
-      - "5432:5432"
+      # THI-5690: loopback-only publish. Clients (app, dev tools) connect on
+      # localhost; a 0.0.0.0 default bind would expose the dev DB to the whole
+      # LAN segment on shared machines.
+      - "127.0.0.1:5432:5432"
     volumes:
       - thingery_pgdata:/var/lib/postgresql/data
     healthcheck:

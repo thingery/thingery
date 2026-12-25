@@ -1,8 +1,10 @@
 {
-  "active": true,
+  "active": false,
   "until": "2026-12-25T02:45:00Z",
   "reason": "landing PR #795 under the merge gate (THI-5654 billing-free CI migration: all 26 hosted jobs -> thinkpad-x270 self-hosted; Security counted review THI-5657 APPROVED @ 043ed00c; GO recorded for the DevOps one-shot window — strict queue-before-flip mechanically impossible while the six queued gated PRs die at hosted allocation)",
   "gatedPr": 795,
   "openedBy": "devops",
-  "openedAt": "2026-12-25T00:42:28Z"
+  "openedAt": "2026-12-25T00:42:28Z",
+  "closedAt": "2026-12-25T00:47:30Z",
+  "closedReason": "PR #795 merged (merge commit 323cdda7) — one-shot window consumed, queue resumes on the self-hosted substrate"
 }

@@ -59,7 +59,7 @@ jobs:
   verify:
     name: Freeze/gate verdict for this PR (THI-2649)
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 10
     permissions:
       contents: read
@@ -98,7 +98,7 @@ jobs:
   announce:
     name: Publish gate/freeze state (tracking issue)
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 10
     permissions:
       contents: read

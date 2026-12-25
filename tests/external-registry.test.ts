@@ -15,7 +15,9 @@ import {
   getExternalSource,
   loadExternalRegistry,
   parseExternalRegistry,
+  parseReputationProfileHosts,
   REGISTRY_CATEGORY_SLUGS,
+  reputationProfileHostsFor,
   resetExternalRegistryForTests,
 } from "../src/external/registry.js";
 
@@ -316,5 +318,56 @@ describe("external registry — T5 fail-closed loader", () => {
 
   it("succeeds on a clean deep clone (validation is structural, not identity)", () => {
     expect(() => parseExternalRegistry(base())).not.toThrow();
+  });
+});
+
+describe("external registry — reputation profile-host allowlist (THI-5240, spec rev 5 Δ13)", () => {
+  it("the reserved section is not a listing source; GREEN source count stays 4", () => {
+    expect(externalSourceKeys()).toEqual(["allegro", "ebay", "marktplaats", "reverb"]);
+    expect(getExternalSource("reputation")).toBeNull();
+  });
+
+  it("exposes exact-host allowlists: vinted 26 markets (platform canonical list), ebay 6 markets (= ebay redirect_domains)", () => {
+    const vinted = reputationProfileHostsFor("vinted");
+    expect(vinted).not.toBeNull();
+    expect(vinted!.size).toBe(26);
+    for (const h of ["www.vinted.fr", "www.vinted.de", "www.vinted.co.uk", "www.vinted.com", "www.vinted.lt", "www.vinted.lv"]) {
+      expect(vinted!.has(h)).toBe(true);
+    }
+    const ebay = reputationProfileHostsFor("ebay");
+    expect(ebay).not.toBeNull();
+    expect(ebay!.size).toBe(6);
+    expect([...ebay!].sort()).toEqual([...getExternalSource("ebay")!.redirect_domains].sort());
+    expect(reputationProfileHostsFor("grailed")).toBeNull(); // unknown platform ⇒ fail closed
+    expect(reputationProfileHostsFor("reverb")).toBeNull(); // listed source ≠ reputation platform
+  });
+
+  it("section absent ⇒ empty allowlist map, sources still parse (dark-by-default posture)", () => {
+    const raw = base();
+    delete raw.reputation;
+    expect(parseReputationProfileHosts(raw)).toEqual({});
+    expect(() => parseExternalRegistry(raw)).not.toThrow();
+  });
+
+  it("rejects invalid sections (T5 fail-closed): wildcard/uppercase/pathed host, duplicate host, unknown field, empty map, non-slug platform", () => {
+    const bad = (mutate: (section: Record<string, unknown>) => void) => {
+      const raw = base();
+      mutate(raw.reputation as Record<string, unknown>);
+      return raw;
+    };
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).vinted = ["*.vinted.fr"]; }))).toThrow(/profile host|exact lowercase host/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).ebay = ["WWW.EBAY.COM"]; }))).toThrow(/profile host|exact lowercase host/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).ebay = ["www.ebay.com/members"]; }))).toThrow(/profile host|exact lowercase host/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).ebay = ["www.ebay.com", "www.ebay.com"]; }))).toThrow(/unique/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s as Record<string, unknown>).unknown_field = true; }))).toThrow(/unknown_field|Unrecognized key/);
+    expect(() => parseReputationProfileHosts(bad((s) => { s.profile_hosts = {}; }))).toThrow(/at least one platform/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).Vinted = ["www.vinted.fr"]; }))).toThrow(/Invalid key in record/);
+  });
+
+  it("the shipped file's section parses and equals the accessor's map (loader reads the same artifact)", () => {
+    const shipped = parseReputationProfileHosts(base());
+    expect(shipped.vinted).toEqual([...reputationProfileHostsFor("vinted")!].sort());
+    expect(shipped.ebay).toEqual([...reputationProfileHostsFor("ebay")!].sort());
+    expect(Object.keys(shipped).sort()).toEqual(["ebay", "vinted"]);
   });
 });

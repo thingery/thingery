@@ -23,12 +23,19 @@ on:
         type: boolean
         default: true
 
+# THI-5654: one release lane on the single self-hosted runner; never cancel a
+# publish mid-flight (same rule as deploy.yml's group).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     permissions:
       id-token: write # OIDC for the MCP registry
       contents: read
+
     # Same Postgres service + DATABASE_URL + pre-test migration as ci.yml
     # `verify` (THI-335): without it, ~half the suite silently skips via
     # describe.skipIf(!dbAvailable) and the release gate tests less than CI.
@@ -43,14 +50,16 @@ jobs:
           POSTGRES_PASSWORD: thingery
           POSTGRES_DB: thingery_test
         ports:
-          - 5432:5432
+          # THI-5654: host port 5432 is occupied on the self-hosted runner host;
+          # same high-port mapping as ci.yml `verify` (see that comment).
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U thingery"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgres://thingery:thingery@localhost:5432/thingery_test
+      DATABASE_URL: postgres://thingery:thingery@localhost:55432/thingery_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

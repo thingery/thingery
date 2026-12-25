@@ -170,6 +170,24 @@ jobs:
             fi
           done
 
+  # Prod-compose guards (THI-5019): the app image line is a hard interpolation
+  # guard (no silent on-box build / stale sha-local reuse), the POSTGRES_PASSWORD
+  # guard still fires, and the resolved config never carries INTERNAL_API_TOKEN
+  # (self-hoster contract — the token lives only in the VPS-only platform web
+  # overlay). Also exercises scripts/app-image-pin.inc.sh (env -> pin file ->
+  # running container -> abort) with a stubbed docker, and syntax-checks the
+  # scripts that source it. Needs only the docker CLI + compose plugin that
+  # ships on ubuntu runners; no daemon containers started (config is offline).
+  compose-guard:
+    name: Prod compose guards (THI-5019)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker-compose.prod.yml guard matrix + app-image-pin helper
+        run: bash tests/compose-prod.test.sh
+
   # Workflow script-injection guard (THI-2220): GitHub Actions substitutes
   # expressions into run:/script: strings before the shell sees them, so any
   # non-repo-controlled context value becomes shell code (CWE-78 — the class
@@ -188,19 +206,32 @@ jobs:
       - run: bash scripts/check-workflow-interpolation.sh
 
   # Secret scanning: gitleaks (official release binary, pinned by SHA-256) over
-  # the full git history, with the default ruleset plus a custom rule for the
+  # the ref under test, with the default ruleset plus a custom rule for the
   # `thg_` seller-key prefix (.gitleaks.toml). We run the pinned binary instead
   # of gitleaks/gitleaks-action because that Action hard-fails on organization
   # repos unless a GITLEAKS_LICENSE secret is set (free key from gitleaks.io,
   # requires a human request). Swap to the Action (pinned by full commit SHA)
   # once the license secret exists.
+  # THI-5449 (class fix; Security decision in THI-5438): the scan is scoped to
+  # the ref under test. gitleaks defaults to `git log --all`, so with
+  # fetch-depth: 0 EVERY fetched ref was scanned in EVERY run — one flagged
+  # literal on any open branch (accidental or planted) red-lit the secrets job
+  # of every CI run on the repo, including main's own: within-repo cross-branch
+  # poisoning (the 2026-10-14/2026-12-16 .gitleaks.toml allowlist entries are
+  # exactly this failure mode). Now a branch can only fail its own run:
+  #   - PR runs scan origin/<base>..HEAD — the PR's new commits only.
+  #   - main pushes scan the checked-out SHA's full ancestry.
+  # The "keys must never hide in old commits" guarantee is preserved: every
+  # commit reaches main and every main push re-scans its full ancestry.
   secrets:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # full history: keys must never hide in old commits
+          # THI-5449: full fetch stays — PR scans resolve origin/<base>; push
+          # scans need the checked-out SHA's full ancestry.
+          fetch-depth: 0
           persist-credentials: false
       - name: Download and verify gitleaks v8.30.1
         run: |
@@ -209,8 +240,28 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum --check
           tar -xzf gitleaks.tar.gz gitleaks
-      - name: Scan git history for secrets
-        run: ./gitleaks git . --config .gitleaks.toml --redact --verbose --no-banner
+      - name: Scan the ref under test for secrets
+        # THI-2221: event context passes through the environment — never as
+        # shell interpolation in the run block: `${{ }}` inside `run:` is text
+        # spliced into a bash command line, while an env var is inert data
+        # expanded quoted at use.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="origin/${BASE_REF:-main}"
+            git rev-parse --verify -q "$base^{commit}" >/dev/null || {
+              echo "::error::[gitleaks-scope] cannot resolve $base after full fetch"; exit 1;
+            }
+            scope="${base}..HEAD"
+          else
+            # Push: full ancestry of the checked-out SHA, never other refs.
+            scope="$(git rev-parse HEAD)"
+          fi
+          echo "gitleaks scope: $scope"
+          ./gitleaks git . --config .gitleaks.toml --redact --verbose --no-banner --log-opts="$scope"
 
   # Claude Desktop bundle gate (THI-4229): builds the .mcpb extension with the
   # official MCPB CLI, then independently unpacks the artifact and secret-greps

@@ -13,7 +13,17 @@ name: gate-integrity
 # Runs every 30 minutes, on every push to main, and on demand (with optional
 # explicit window for manual backfills).
 #
-# Cadence reality (THI-2287): GitHub `schedule` events are best-effort with no
+# Gate-integrity v2 (THI-5987): in addition to the per-PR reconstruction
+# above, each scan checks (a) direct pushes to main with no associated PR,
+# (b) merges performed by an actor outside the sanctioned driver set
+# (isaac1972 / fedealconada), and (c) privileged-workflow (deploy/publish)
+# runs triggered by a non-allowlisted actor. Findings carry
+# `gate-direct-push` / `gate-driver-bypass` markers on the tracking issue.
+# When a run reports NEW findings it also fires the Paperclip
+# "Gate-integrity alert router" webhook (repo secrets
+# PAPERCLIP_GATE_WATCH_FIRE_URL / PAPERCLIP_GATE_WATCH_TOKEN, alerting-only,
+# best-effort) so a board card exists within the same polling cycle.
+## Cadence reality (THI-2287): GitHub `schedule` events are best-effort with no
 # SLA — on this repo's */30 slots, only ~2-3 events/day materialize (quiet-
 # window gaps of 5-14h are normal; median ~8.8h, max 13.8h over
 # 2026-11-24..12-01, 20 events in 319 slots), independent of minute offset
@@ -26,8 +36,9 @@ name: gate-integrity
 # successful run of this workflow, sized to observed scheduler behavior
 # rather than the nominal 30-minute cadence.
 #
-# Uses only the built-in GITHUB_TOKEN;
-# no secrets, no PATs.
+# Uses the built-in GITHUB_TOKEN for all GitHub access; the only secrets are
+# the two board-relay variables (alerting-only; unset = relay disabled).
+# No PATs.
 on:
   schedule:
     - cron: "*/30 * * * *"
@@ -78,4 +89,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           GATE_FROM: ${{ inputs.from }}
           GATE_TO: ${{ inputs.to }}
+          # Board relay (THI-5987 AC4): alerting-only, best-effort.
+          PAPERCLIP_GATE_WATCH_FIRE_URL: ${{ secrets.PAPERCLIP_GATE_WATCH_FIRE_URL }}
+          PAPERCLIP_GATE_WATCH_TOKEN: ${{ secrets.PAPERCLIP_GATE_WATCH_TOKEN }}
         run: node scripts/check-merge-gate.mjs

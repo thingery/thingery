@@ -1004,6 +1004,70 @@ the mechanical check. Backlog follow-up: a CODEOWNERS entry for
 `.github/workflows/` so workflow changes always pull a dedicated reviewer
 (only `/docs/` has an owner today).
 
+## 4h. Review-gate approval cards — latency bounds and lifecycle (THI-5210)
+
+PR merge gates and deploy gates are approved through head-pinned approval
+cards (board-approval requests bound to a specific SHA). A card's validity
+is tied to head freshness: past a bound, a pinned card is more hazard than
+signal, and an ever-growing pending backlog dilutes approval signal until a
+human approving a stale card becomes a plausible wrong-approval path
+(Complete Mediation erosion via alert fatigue — observed 2026-12-23 with a
+37-card backlog, majority stale or duplicate: THI-5206). CEO decision
+2026-12-23 (THI-5210) adopts the following normative bounds and lifecycle
+rules; Security codifies them here (D6 enforcement split).
+
+**D1 — Bound duration (tiered), counted from card mint.**
+
+- **Merge-gate cards** (head-pinned: PR merge approvals, deploy gates bound
+  to a SHA): **12 hours**.
+- **Spend & governance cards** (money, subscriptions, hiring, policy, public
+  commitments, security exceptions): **72 hours** — not head-pinned; humans
+  need deliberation time.
+- **Incident-linked cards:** exempt while the linked incident is open; the
+  bound starts at incident close.
+
+**D2 — Expiry behavior.** Expiry is never an implicit decline or approval —
+decline stays a human act with a reason in the decline ledger. At bound
+expiry the sweep marks the card `stale` (annotation: "past <bound> —
+re-verify before acting"), notifies the requesting agent, and adds it to the
+board's stale queue. The sweep never declines. Per class:
+
+- **Merge-gate:** on expiry or detected head drift, the requesting agent
+  must, at its next heartbeat, either (i) re-verify the pinned head
+  unchanged and post a re-affirmation comment (resets the clock), or
+  (ii) mint a refresh card per D3.
+- **Spend/governance:** at 72h, card reminder + escalation to the CEO for
+  follow-up; at 7 days unresolved, the CEO escalates synchronously to the
+  board with a recommendation.
+
+**D3 — Re-mint ownership on head drift.** The **requesting agent** owns its
+card lifecycle. On drift before resolution: mint a fresh card pinned to the
+current head, reference the superseded card id in the payload summary, and
+post a supersession note on the old card's thread. Until an agent-side
+withdraw route ships (platform feature request
+[paperclipai/paperclip#26910](https://github.com/paperclipai/paperclip/issues/26910)),
+supersession-by-comment is the degradation path; once the withdraw endpoint
+ships, agents **must** withdraw predecessors at re-mint. Sweeps, monitors,
+and routines never mint or re-mint approval cards.
+
+**D4 — Minting hygiene.** Card creation must carry an idempotency key
+derived from (target type, target id, pinned head/SHA, requester); minting
+skips when an equivalent pending card exists. This kills the
+duplicate-pair failure mode observed in the THI-5206 inventory.
+
+**D5 — Carve-out table (normative).**
+
+| Card class | Bound | At expiry | Re-mint on drift |
+|---|---|---|---|
+| Merge-gate (head-pinned) | 12h | sweep flags `stale` + notifies requester | requester, per D3 |
+| Spend ($ or recurring) | 72h | reminder + CEO escalation; board sync at 7d | requester re-validates if facts change |
+| Governance (hiring/policy/public/security exceptions) | 72h | same as spend | same as spend |
+| Incident-linked | exempt while incident open | bound starts at incident close | requester |
+
+**D6 — Enforcement split.** Security codifies D1–D5 in this section; the
+review sweep implements flag/notify/stale-queue; the card UI should render
+bound + stale state.
+
 ## 5. Secrets hygiene policy
 
 **Policy: keys and secrets live only in GitHub Secrets (CI/CD) or the VPS

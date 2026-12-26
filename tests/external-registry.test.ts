@@ -196,11 +196,12 @@ describe("external registry — §7 filtering data", () => {
   it("eBay condition map is the canonical ConditionID table, shared with the platform's eBay CSV import", () => {
     // The platform's seller import (ebay-import/ebay-listing.ts) copies this
     // table: change both together. Rounding is conservative: 4000 Very Good
-    // sits below eBay's own 2750 Like New, and 1750 is unused but defective.
+    // sits below eBay's own 2750 Like New, and 1750's defects can be as bad as
+    // visible marks, so it rounds down to fair.
     expect(getExternalSource("ebay")!.condition_map).toEqual({
       "1000": "new", // New
       "1500": "like_new", // New other / open box
-      "1750": "good", // New with defects
+      "1750": "fair", // New with defects
       "2000": "like_new", // Certified refurbished
       "2010": "like_new", // Excellent refurbished
       "2020": "good", // Very good refurbished

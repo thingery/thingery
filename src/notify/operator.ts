@@ -43,6 +43,11 @@ export type OperatorAlertKind =
   | "dead_letter"
   | "label_refund_stack"
   | "label_line_refund_stuck"
+  // label-void spec D4 (THI-4123 PR4): the rule-13 channel — a label refund
+  // was refused on a cancel/confirm exit (fail-visible, R7) or a registry
+  // entry terminalized without recovering the postage (REJECTED-exhausted /
+  // stranded `unknown`). Unrecovered carrier postage is never silent.
+  | "label_refund_failed"
   | "payout_failed"
   | "suppression_self"
   | "suppression_volume"

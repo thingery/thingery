@@ -29,14 +29,14 @@ box without explicit board go (THI-5509 hold).
 
 - Every workflow carries a top-level `concurrency` group:
   - PR lanes (ci.yml, actions-security-lint, content-marker-scan,
-    no-private-paths, gate-coverage): group per ref, `cancel-in-progress`
+    no-private-paths): group per ref, `cancel-in-progress`
     on `pull_request` only — superseded PR runs cancel; main pushes and
     schedules queue, never cancel (no merged commit loses CI).
   - Release/deploy lanes (deploy.yml `group: deploy`, publish-mcp):
     `cancel-in-progress: false` — a deploy/publish is never cancelled
     mid-flight.
-  - Scheduled watchdogs (gate-integrity, pipeline-watchdog, mirror-*, and
-    merge-freeze/deps-audit-sweep): one workflow-wide group, no cancel.
+  - Scheduled watchdogs (pipeline-watchdog, mirror-*, and
+    deps-audit-sweep): one workflow-wide group, no cancel.
 - E2E/test workers stay capped as before (Playwright `workers=2` is the
   platform repo's cap; this repo's suites run single-job).
 - Scheduled pile-ups are spaced by design (cron offsets documented in each
@@ -54,7 +54,6 @@ display names, and only `runs-on` changed:
 | `Secret scan (gitleaks)` | ci.yml `secrets` |
 | `no-private-paths` | no-private-paths.yml `no-private-paths` |
 | `PR added-line content markers (docs/, scripts/)` | content-marker-scan.yml `pr-scan` |
-| `gate-coverage` | gate-coverage.yml `gate-coverage` |
 
 Security gates (gitleaks, content markers, no-private-paths, tracked-tree
 guard, zizmor/actionlint, workflow-interpolation) still run on **every PR**,
@@ -91,6 +90,20 @@ opt-in, and do not receive secrets. If hosted lanes stay off (the default
 under this posture), a fork PR simply never gets green required checks and
 cannot merge — the gate stays closed, which is the intended direction. Any
 change to that setting is a Security decision (ADR 0007 merge-gate domain).
+
+### Verification cadence (THI-5673)
+
+The opt-in (`fork-pr-workflows-private-repos`) is private-repo-only: while the
+repo is public, GitHub itself forbids fork-PR workflows on self-hosted runners
+and the settings endpoint is unreachable. The weekly sweep
+(`deps-audit-sweep.yml`) asserts this posture fail-closed: the repo must still
+be public (hard check — visibility drift fails the step and files an alert),
+and wherever the settings endpoint is readable the opt-in master switch must
+be off (403/404 on a public repo are logged as inconclusive, not failing — the
+public-visibility check carries the alert budget). DevOps re-verifies both
+levels (repo + org) with owner creds whenever org/repo Actions settings
+change, and at least quarterly. Any change to the setting is a Security
+decision (ADR 0007 merge-gate domain) — never flipped from ops tooling.
 
 ## Flip-back path (documented rollback)
 

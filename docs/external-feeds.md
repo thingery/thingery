@@ -27,17 +27,20 @@ For the decision record see [ADR 0014](adr/0014-external-feed-ingestion.md).
   that maps to the Thingery category registry. Unmappable categories and
   stated-but-unmapped conditions are dropped and counted, never guessed.
 - **Launch caps.** Per-source listing caps (registry-tunable) bound the initial
-  backfill. eBay: 44 curated queries across 5 marketplaces — US (EBAY_US, 8
-  product queries, unchanged — their retirement is THI-4886's paused EU-only
-  cleanup), DE/IT/FR/ES (8 local-language queries each via the
-  `X-EBAY-C-MARKETPLACE-ID` header) and Portugal (no own eBay marketplace:
-  4 queries riding EBAY_ES with an `itemLocationCountry:PT` Browse filter) —
-  capped at 230 listings/query within a 10,000-listings-per-run headroom
-  (230 × 44 = 10,120: the full query set fits one run). The THI-4858
-  follow-up added Macs, PC desktops, mini PCs and servers as EU-only
-  queries (Apple laptops 111422, Apple desktops 111418, PC desktops 179,
-  servers 11211 → existing `computers` slug), per the 2026-12-21 board
-  decision that Thingery is EU-only for external listings (THI-4886).
+  backfill. eBay: 36 curated queries across the EU marketplaces — DE/IT/FR/ES
+  (8 local-language queries each via the `X-EBAY-C-MARKETPLACE-ID` header) and
+  Portugal (no own eBay marketplace: 4 queries riding EBAY_ES with an
+  `itemLocationCountry:PT` Browse filter) — capped at 385 listings/query within
+  a 6,900-listings-per-run headroom. **Scope is EU-only** (ADR 0015, scope
+  decision 2026-12-21): the former EBAY_US query set is gone and `www.ebay.com`
+  is no longer an allowed deep-link host. The THI-4858 follow-up added Macs,
+  PC desktops, mini PCs and servers as EU-only queries (Apple laptops 111422,
+  Apple desktops 111418, PC desktops 179, servers 11211 → existing
+  `computers` slug). Reverb ingest is SUSPENDED (cron
+  unscheduled) until the source can be scoped to EU-located listings — its
+  public API carries no location on `/listings/all` rows and no country/region
+  filter (`ships_to` is delivery destination, not origin), so origin cannot be
+  verified (ADR 0015).
 
 ## Source registry
 
@@ -72,7 +75,7 @@ owns transitions and never writes an illegal one:
 | `active` | listed at source, freshly observed | backfill or successful revalidation (`observed_at` refreshed) |
 | `stale` | source still lists it but our view aged out | revalidation window missed (stale window per source) |
 | `removed` | confirmed gone / delisted at source | remove window reached or source says gone |
-| `blocked` | guard-tripped (e.g. domain/ToS guard) | recorded with a reason; excluded from all reads |
+| `blocked` | guard-tripped (e.g. domain/ToS guard) or admin-retired (e.g. out-of-scope retirement, THI-4886) | recorded with a reason; excluded from all reads; never revived by upserts |
 
 Retention: `raw` (the original API payload, kept for audit and re-mapping) is
 purged per source after the retention window — the row survives as an

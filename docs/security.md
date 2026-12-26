@@ -1311,7 +1311,10 @@ on the current tree: treat as an alert on this issue, and treat shipped/prod fin
 as §8-adjacent incidents (immediate). Findings are triaged here per the cadence above:
 severity + exploitability (is the package shipped?) + owner; fix PR or documented
 accept-with-date; dev-only 30-day SLA, production immediate. The companion repo's
-sweep runs the equivalent gate on its own tree (private platform repo).
+sweep runs the equivalent gate on its own tree (private platform repo). The same
+sweep also asserts the fork-PR self-hosted opt-in posture weekly (repo stays
+public fail-closed; opt-in off wherever readable) — see
+[`docs/billing-free-ci.md` § Fork PRs](billing-free-ci.md#fork-prs) (THI-5673).
 
 ## 8. Incident response, briefly
 

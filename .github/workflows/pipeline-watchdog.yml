@@ -1,7 +1,7 @@
 name: pipeline-watchdog
 
 # THI-2197 pipeline watchdogs — detection layer for silent pipeline failure
-# modes (companion to gate-integrity, which watches the merge gate):
+# modes:
 #   1. deploy-variable change alert (DEPLOY_ENABLED etc.; values are hashed,
 #      never stored or printed) — precedent: the 2026-11-29 flip with no
 #      audit trail;
@@ -64,7 +64,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VARS_JSON: ${{ toJSON(vars) }}
           DEPLOY_WORKFLOW: deploy.yml
-          GATE_WORKFLOW: gate-integrity.yml
           # Dispatch inputs pass through the environment — never as shell
           # interpolation in the run block: `${{ }}` inside `run:` is text
           # spliced into a bash command line (command injection, CWE-78),
@@ -92,7 +91,6 @@ jobs:
       - name: Billing probe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GATE_WORKFLOW: gate-integrity.yml
           # Optional: classic PAT with admin:billing on the org. Not provisioned
           # yet (documented in docs/pipeline-watchdog.md) — probe degrades to
           # the canary until it exists. Never printed by the script.

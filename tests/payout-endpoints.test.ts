@@ -377,12 +377,19 @@ describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
   // mapped: our mint params being wrong after another graduation must stay
   // loud.
 
-  it("account-session: Stripe 5xx on mint → 503 stripe_mint_failed, retryable, audited", async () => {
+  it("account-session: Stripe 5xx on mint → 503 stripe_mint_failed, retryable, audited, no Stripe payload leaked", async () => {
     const s = await mkSeller({ onboarded: true });
     await db.query("UPDATE sellers SET last_credential_auth_at = now() WHERE id = $1", [s.id]);
+    // THI-5270: canaries ride the Stripe error's message and requestId (the
+    // SDK also prepends the requestId into .message), so any regression that
+    // serializes the error — response body or audit line — fails loudly.
     const fake = fakeStripe({
       "accountSessions.create": () => {
-        throw new StripeCtor.errors.StripeAPIError({ message: "Stripe internal error", statusCode: 500 });
+        throw new StripeCtor.errors.StripeAPIError({
+          message: "Stripe internal error CANARY-STRIPE-BODY",
+          requestId: "req_CANARY_REQUEST_ID",
+          statusCode: 500,
+        });
       },
     });
     setStripeForTests(fake.client);
@@ -393,9 +400,22 @@ describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
     expect(body.code).toBe("stripe_mint_failed");
     expect(body.retryable).toBe(true);
     expect(body.error).toMatch(/try again/i);
-    const event = JSON.parse(String(spy.mock.calls.map((c) => String(c[0])).find((l) => l.includes("stripe_mint_failed"))));
+    // Exact response shape: { error, code, retryable } — nothing else rides
+    // the 503, and neither canary appears anywhere in the serialized body.
+    expect(Object.keys(body).sort()).toEqual(["code", "error", "retryable"]);
+    expect(body).toEqual({ error: expect.any(String), code: "stripe_mint_failed", retryable: true });
+    const serializedBody = JSON.stringify(body);
+    expect(serializedBody).not.toContain("CANARY-STRIPE-BODY");
+    expect(serializedBody).not.toContain("req_CANARY_REQUEST_ID");
+    const rawEventLine = String(spy.mock.calls.map((c) => String(c[0])).find((l) => l.includes("stripe_mint_failed")));
+    const event = JSON.parse(rawEventLine);
     expect(event).toMatchObject({ type: "stripe_mint_failed", route: "/api/payouts/account-session" });
     expect(event.sellerId).toBe(s.id);
+    // The audit line carries only ts/type/route/sellerId/ip — never the
+    // Stripe message or request id (no-payload rule, §6).
+    expect(Object.keys(event).sort()).toEqual(["ip", "route", "sellerId", "ts", "type"]);
+    expect(rawEventLine).not.toContain("CANARY-STRIPE-BODY");
+    expect(rawEventLine).not.toContain("req_CANARY_REQUEST_ID");
     spy.mockRestore();
   });
 

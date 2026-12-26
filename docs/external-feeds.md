@@ -123,9 +123,18 @@ Guarantees:
   day-1 requirement, not polish). A listing card does it with a source chip and
   the observation date; the detail page carries the full attribution and the
   "verify at source" disclaimer (ADR 0014 §6, amended 2026-12-21).
-- The MCP tool surface is unchanged: agents see first-party inventory exactly as
-  before. Any future MCP exposure of external listings is a separate, reviewed
-  change.
+- MCP exposure is a bounded read. An unfiltered `search_items` call (a `q` or
+  `category` search only) may carry an `external` array of at most 8 recent
+  `active`/`stale` listings (`src/external/chat-read.ts`). Each row is a fixed
+  projection: id, source, title truncated to 120 characters, price in the
+  listing's own currency, last-seen date, a Thingery `/go/{id}` click-out URL
+  (re-validated against the source allow-list at click time), and the fixed
+  provenance line "found via Thingery", plus location/condition when present.
+  It carries no `source_url`, external id, description, or images, and the
+  agent cannot buy through it: those offers are bought on the source site.
+  Searches filtered by condition, price, attributes, or shipping tier return
+  first-party results only, and a failed external read degrades to first-party
+  results with no `external` key. No other MCP tool reads external listings.
 
 ## Running it
 

@@ -1,8 +1,10 @@
 {
-  "active": true,
+  "active": false,
   "until": "2026-12-26T14:15:00Z",
   "reason": "landing PR #785 (THI-5496, offer_expired 409 map); fresh full machine re-review at fe9468e in flight after NON-pure hop-10 (THI-5886 courier); window protects the review→merge gap from main-side advances voiding the fresh head-pinned approval — strict queue-before-flip mechanically impossible otherwise (THI-2643/THI-5654 precedent, docs/merge-freeze.md)",
   "gatedPr": 785,
   "openedBy": "devops",
-  "openedAt": "2026-12-26T02:15:00Z"
+  "openedAt": "2026-12-26T02:15:00Z",
+  "closedAt": "2026-12-26T15:21:30Z",
+  "closedReason": "window expired 2026-12-26T14:15:00Z without merge — fresh re-review at fe9468e still pending (THI-5886, review machine queue starved, platform#350 escalations); PR #785 not landed; window-degradation decision with Architect (THI-5924). Queue resumes; THI-2649 rule 1 re-arms automatically when a valid head-pinned landing verdict arrives (THI-5496)"
 }

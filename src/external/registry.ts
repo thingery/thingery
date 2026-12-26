@@ -109,6 +109,11 @@ const backfillQuerySchema = z.strictObject({
 
 const backfillSchema = z
   .strictObject({
+    // THI-6022 raised 32 → 64 for the Mac watchlist (53 queries); the
+    // THI-4858 follow-up computer categories (this PR) need 71 total, so the
+    // bound stays at the PR's 128. Arithmetic safety stays with the refine
+    // below: max_listings ≤ cap_per_query × queries bounds total pages/run
+    // regardless of the query count.
     queries: z.array(backfillQuerySchema).min(1).max(128),
     cap_per_query: z.number().int().min(1).max(2000),
     max_listings: z.number().int().min(1).max(16000),

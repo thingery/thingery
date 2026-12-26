@@ -503,7 +503,35 @@ repo variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_ENABLED=true`, and the
 `DEPLOY_ENABLED` is the arm switch: while it is unset the job skips on every push, and
 deploys fall back to the manual equivalent below. The workflow itself only opens the
 SSH session — the deploy steps execute server-side via the forced-command wrapper
-`/usr/local/bin/thingery-deploy.sh` (§5.0). It applies `db/schema.sql`
+`/usr/local/bin/thingery-deploy.sh` (§5.0).
+
+**`.env` must stay readable by the deploy user (THI-5152).** The wrapper and every
+compose call in it run as the `deploy` user, and compose loads `/opt/thingery/.env`
+from the project dir for interpolation while the wrapper `sed`s its pins
+(`APP_IMAGE_TAG` / `WEB_IMAGE_TAG` / `DEPLOY_STRICT_DIGEST`) out of it. If a root-side
+edit replaces the file — e.g. `sudo sed -i`, which renames a root-owned temp over it —
+and leaves it `root:root 0600`, every push deploy dies at the first compose call with
+`open /opt/thingery/.env: permission denied` right after the git fast-forward. The
+running release keeps serving, but nothing on main can land. Repair is one line, then
+re-run the failed deploy:
+
+```bash
+sudo chown root:deploy /opt/thingery/.env && sudo chmod 0640 /opt/thingery/.env
+```
+
+This exact failure hit deploys #744/#746 on 2026-12-22 after a routine root `.env`
+edit; `chown root:deploy` + rerun restored green with no other change. Since THI-5230
+the baseline is also enforced mechanically, two layers (platform repo `deploy/`):
+the wrapper **preflight** stats the file before any deploy work (before the git
+fast-forward) and refuses to start — `PREFLIGHT FAIL` + the one-line repair above on
+stderr, exit 1, running release untouched — so the regression fails pre-deploy
+instead of mid-deploy; and on the flagship a **root-side guard**
+(`/usr/local/bin/thingery-env-guard`, cron `*/5`) auto-restores the ownership within
+~5 minutes of any drift, including after the platform web train's `WEB_IMAGE_TAG` pin
+write (which runs as the `deploy` user and necessarily leaves the file
+`deploy:deploy 0640` until the guard's next pass — internal ops documentation,
+docs/deploy-web.md "Env ownership guard"). Self-hosters: re-apply the ownership line
+after every root edit of the file; the wrapper now blocks loudly in the meantime. It applies `db/schema.sql`
 (idempotent) **before** rebuilding — expand-phase
 migrations are additive, so the running containers ignore them while the new code may
 require the new columns; applying first avoids a window where authenticated traffic hits
@@ -643,8 +671,10 @@ way to run manual recreates; scripts that invoke compose resolve the same pin vi
 runbook's own recreate step was a bare unpinned `up -d`; run ~80s after the THI-358
 live-key flip completed, it resolved the `sha-local` default, built on-box from the
 `/opt/thingery` working tree with `GIT_COMMIT` empty (healthz `commit: unknown`), and
-recreated the prod app mid-flip. Every `up -d` in this file now exports the running pin
-first — keep it that way: if you add a compose step, copy the export line above.
+recreated the prod app mid-flip. Every app-recreating `up -d` in this file now exports
+the running pin first — the deploy-wrapper arms pin inside the wrapper, and the explicit
+`--build` steps are provenance-stamped (`GIT_COMMIT`/`BUILD_TIME`), so they intentionally
+build on-box — keep it that way: if you add a compose step, copy the export line above.
 
 One-time upgrade note (THI-1706): since the compose network went IPv6-enabled
 (see the `networks:` block in `docker-compose.prod.yml`), the first
@@ -709,10 +739,14 @@ app then cannot resolve the database and `/healthz` goes red.
 - **Do not** just `docker compose restart` the affected services — aliases
   are not re-registered on restart and the failure persists.
 - **Recover:** recreate all services once (idempotent, ~1 min, volumes
-  untouched, same blast radius as a normal deploy), then re-check `DNSNames`
-  and `/healthz` over both IPv4 and IPv6:
+  untouched, same blast radius as a normal deploy). **Export the running image pin
+  first (THI-4985/THI-5061):** this recreate touches `app` too. THI-5019 aborts a
+  fully unpinned compose, but a stale explicit pin (a leftover `.env` rollback tag)
+  still recreates on the wrong image — the export makes the pin explicit. Then re-check
+  `DNSNames` and `/healthz` over both IPv4 and IPv6:
 
   ```bash
+  export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')
   docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml \
     up -d --force-recreate
   curl -4fsS https://thingery.dev/healthz && curl -6fsS https://thingery.dev/healthz
@@ -773,6 +807,18 @@ Setup:
    sudo chown -R deploy:deploy /opt/thingery            # app tree owner
    ```
 
+   Once `.env` holds real secrets, tighten it to `root:deploy 0640` (root-owned so the
+   deploy user cannot tamper, deploy-group-readable because the deploy wrapper and
+   compose must interpolate it — see the THI-5152 note in §5 for the failure mode when
+   this regresses):
+
+   ```bash
+   sudo chown root:deploy /opt/thingery/.env && sudo chmod 0640 /opt/thingery/.env
+   ```
+
+   The deploy wrapper refuses to start (THI-5230 preflight) until this baseline
+   holds, printing the same repair line.
+
 2. **VPS: the deploy wrapper** (canonical deploy steps, root-owned so only the
    operator can change them) **and the build-serialization lock** (THI-3067 — the
    wrapper and the platform web build engine share one `flock` file so an
@@ -801,6 +847,14 @@ CONF
    ```bash
    #!/bin/bash
    set -euo pipefail
+   # THI-5230: fail securely BEFORE any deploy work while .env is off the
+   # documented root:deploy 0640 baseline (§5) — e.g. after a root-side
+   # `sed -i` recreated it root:root 0600, compose would die mid-deploy.
+   [ "$(stat -c '%U:%G %a' /opt/thingery/.env 2>/dev/null)" = "root:deploy 640" ] || {
+     echo "thingery-deploy: PREFLIGHT FAIL - /opt/thingery/.env is not root:deploy 0640 (THI-5230); repair and re-run:" >&2
+     echo "  sudo chown root:deploy /opt/thingery/.env && sudo chmod 0640 /opt/thingery/.env" >&2
+     exit 1
+   }
    cd /opt/thingery
    git pull --ff-only
    docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml exec -T db \
@@ -1251,10 +1305,11 @@ payments and real Connect payouts. Flip only when ALL of the following hold:
    `parseEventNotification`; unset destination secret ⇒ the v2 endpoint
    mounts as a fail-closed 503 stub.
 3. Recreate the app container (env changes need recreation, not rebuild). **Export the
-   running image pin first (THI-4985):** an unpinned `up -d` resolves compose's
-   `${APP_IMAGE_TAG:-sha-local}` default, builds on-box from the working tree with
-   `GIT_COMMIT` empty, and recreates the app on that anonymous build (healthz
-   `commit: unknown`) — the 2026-12-21T19:11Z incident did exactly this mid-flip:
+   running image pin first (THI-4985):** a stale explicit pin (a leftover `.env`
+   rollback tag or the self-host `sha-local` value) recreates the app on the wrong
+   image (healthz `commit: unknown`) — the 2026-12-21T19:11Z incident did exactly this
+   mid-flip (pre-THI-5019, via the then-existing `:-sha-local` default; THI-5019 now
+   aborts fully unpinned compose — the export keeps the pin explicit):
 
    ```bash
    cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && \
@@ -1414,7 +1469,8 @@ never double-reverse.
 **Rollback (documented path back to the kill switch).** Comment out or remove the
 `STRIPE_*` lines in `/opt/thingery/.env`, then
 `cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d`
-(THI-4985: never recreate the app unpinned — the `sha-local` default builds on-box). The app
+(THI-4985: export the running pin first — THI-5019 aborts unpinned compose, but a
+stale `.env` rollback pin recreates on the wrong image). The app
 returns to `payments_not_configured` (new orders are off-platform), the webhook
 endpoint returns to its 503 stub, and live-mode events stop verifying. Orders,
 payment intents, and payouts already created in Stripe **remain real** — a
@@ -1493,7 +1549,8 @@ printf '%s\n' 'REPORT_REVIEW_CREATE_URL=<endpoint URL>' \
   'REPORT_REVIEW_ITEM_URL_TEMPLATE=https://thingery.dev/item/{id}' \
   'REPORT_REVIEW_TIMEOUT_MS=60000' >> .env
 # env changes need a container recreate, not a rebuild; export the running
-# image pin first (THI-4985 — an unpinned up -d recreates app on sha-local):
+# image pin first (THI-4985 — THI-5019 aborts unpinned compose, but a stale
+# .env rollback pin still recreates on the wrong image):
 export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')
 docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
 ```

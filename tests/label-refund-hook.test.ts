@@ -17,7 +17,16 @@ import { afterAll, afterEach, beforeEach, beforeAll, describe, expect, it, vi } 
 import { applyTransition, type OrderRow } from "../src/orders.js";
 import { cancelOrder } from "../src/order-flow.js";
 import { buyShippingLabel, confirmReceipt } from "../src/fulfillment.js";
-import { claimRefundSlot, retryRefundEntry, __resetVoidLimiterForTests, voidLabel } from "../src/label-void.js";
+import {
+  claimRefundSlot,
+  retryRefundEntry,
+  settleRefundEntry,
+  strandRefundUnknown,
+  NON_TERMINAL_REFUND_STATUSES,
+  MAX_REFUND_ATTEMPTS,
+  __resetVoidLimiterForTests,
+  voidLabel,
+} from "../src/label-void.js";
 import { runSweeps } from "../src/orders-sweep.js";
 import { setStripeForTests } from "../src/stripe.js";
 
@@ -492,6 +501,123 @@ describe.skipIf(!available)("label refund hook + rule 13 (label-void spec rev 10
       const after = (await refundsOf(order.id))[tid];
       expect(after.attempts).toBe(3); // never 4 — no overshoot past MAX_REFUND_ATTEMPTS
       expect(after.status).toBe("queued");
+    } finally {
+      stub.restore();
+    }
+  });
+
+  // --- THI-5261 F3 residue: the settle is status-CAS'd (settle-only-from-
+  // non-terminal). Regression pair pins the guard at both call-site windows:
+  // a POST-settle (default `claiming`) must never resurrect a terminal
+  // entry, and the rule-13 poll window must advance queued/pending but
+  // still refuse accepted/rejected/unknown. Both fail against the
+  // pre-guard settle (an unguarded UPDATE overwrites any status).
+
+  it("late settle cannot overwrite a concurrent strand — strand durable, exactly one alert (THI-5261 F3)", async () => {
+    const stub = shippoStub();
+    try {
+      const order = await seedLabeledOrder();
+      const tid = (order.label_purchase as { transaction_id: string }).transaction_id;
+      // Winner's bump CAS committed (attempts → MAX), its POST is in flight;
+      // loser's stale read sees attempts >= MAX and strands the entry + fires
+      // the terminal alert — the exact reproduced race interleaving.
+      await db.query(
+        `UPDATE orders SET label_history = jsonb_set(jsonb_set('{}'::jsonb,'{refunds}','{}'::jsonb,true), ARRAY['refunds',$2::text], $3::jsonb, true) WHERE id = $1`,
+        [order.id, tid, JSON.stringify({ status: "claiming", source: "rule13", claimed_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", attempts: MAX_REFUND_ATTEMPTS })],
+      );
+      await strandRefundUnknown(order.id, tid, MAX_REFUND_ATTEMPTS);
+      // Winner's settle arrives after the strand committed — must be refused
+      // (reconcile-never-recreate): the terminal strand and its alert stay
+      // durable instead of being resurrected to `queued`.
+      const applied = await settleRefundEntry(order.id, tid, { refundId: "re_late", status: "queued" });
+      expect(applied).toBe(false);
+      const entry = (await refundsOf(order.id))[tid];
+      expect(entry.status).toBe("unknown"); // strand survives — no unknown → queued overwrite
+      expect(entry.refund_id).toBeUndefined(); // the lost race's outcome is discarded
+      expect(entry.attempts).toBe(MAX_REFUND_ATTEMPTS); // attempt history intact
+      expect(entry.alerted_at).toBeTruthy(); // terminal alert marking survives
+      const ev = await db.query(
+        "SELECT count(*)::int AS c FROM order_events WHERE order_id = $1 AND event_type = 'label_refund_rejected'",
+        [order.id],
+      );
+      expect(ev.rows[0].c).toBe(1); // exactly one terminal event — the loser's
+      expect(stub.bodies).toHaveLength(0); // no POST in this test (strand + settle only)
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("settle CAS windows: POST-settle owns claiming only; poll window advances queued/pending, never terminal (THI-5261 F3)", async () => {
+    const stub = shippoStub();
+    try {
+      const order = await seedLabeledOrder();
+      const tid0 = (order.label_purchase as { transaction_id: string }).transaction_id;
+      const tids = ["t_claiming", "t_queued", "t_pending", "t_accepted", "t_rejected", "t_unknown"];
+      const entries: Record<string, unknown> = {
+        [tid0]: { status: "claiming", source: "seller", claimed_at: "2026-01-01T00:00:00.000Z", attempts: 1 },
+      };
+      for (const t of tids) {
+        entries[t] = { status: t.slice(2), source: "seller", claimed_at: "2026-01-01T00:00:00.000Z", attempts: 1, refund_id: `re_${t}` };
+      }
+      await db.query(
+        `UPDATE orders SET label_history = jsonb_set(jsonb_set('{}'::jsonb,'{refunds}','{}'::jsonb,true), '{refunds}', $2::jsonb, true) WHERE id = $1`,
+        [order.id, JSON.stringify(entries)],
+      );
+      // POST-settle window (default): applies ONLY on claiming — the D3/D4/rule-13-POST
+      // callers all own a freshly claimed entry; every other status refuses.
+      expect(await settleRefundEntry(order.id, tid0, { refundId: "re_ok", status: "queued" })).toBe(true);
+      expect((await refundsOf(order.id))[tid0].status).toBe("queued"); // the claiming entry advanced
+      for (const t of ["t_queued", "t_pending", "t_accepted", "t_rejected", "t_unknown"]) {
+        expect(await settleRefundEntry(order.id, t, { refundId: "re_x", status: "accepted" })).toBe(false);
+      }
+      expect(await settleRefundEntry(order.id, "t_absent", { refundId: "re_x", status: "accepted" })).toBe(false); // missing entry refuses
+      // Poll window (rule-13 advance): non-terminal only — claiming/queued/pending
+      // advance on a carrier verdict; accepted/rejected/unknown are terminal truth.
+      expect(await settleRefundEntry(order.id, "t_claiming", { refundId: "re_c", status: "rejected" }, NON_TERMINAL_REFUND_STATUSES)).toBe(true);
+      expect(await settleRefundEntry(order.id, "t_queued", { refundId: "re_q", status: "accepted" }, NON_TERMINAL_REFUND_STATUSES)).toBe(true);
+      expect(await settleRefundEntry(order.id, "t_pending", { refundId: "re_p", status: "accepted" }, NON_TERMINAL_REFUND_STATUSES)).toBe(true);
+      for (const t of ["t_accepted", "t_rejected", "t_unknown", "t_absent"]) {
+        expect(await settleRefundEntry(order.id, t, { refundId: "re_x", status: "rejected" }, NON_TERMINAL_REFUND_STATUSES)).toBe(false);
+      }
+      const refunds = await refundsOf(order.id);
+      expect(refunds.t_queued.status).toBe("accepted"); // poll advance landed
+      expect(refunds.t_pending.status).toBe("accepted");
+      expect(refunds.t_accepted.status).toBe("accepted"); // terminal truth preserved
+      expect(refunds.t_rejected.status).toBe("rejected");
+      expect(refunds.t_unknown.status).toBe("unknown");
+      expect(refunds.t_accepted.refund_id).toBe("re_t_accepted"); // refused settle wrote nothing
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("rule 13 poll arm advances a pending entry to a terminal verdict through the non-terminal settle window (THI-5261 F3)", async () => {
+    process.env.OPERATOR_ALERT_EMAIL = "ops-poll@example.test";
+    const stub = shippoStub({ poll: { status: "rejected" } });
+    try {
+      const order = await seedLabeledOrder();
+      const tid = (order.label_purchase as { transaction_id: string }).transaction_id;
+      await db.query(
+        `UPDATE orders SET label_history = jsonb_set(jsonb_set('{}'::jsonb,'{refunds}','{}'::jsonb,true), ARRAY['refunds',$2::text], $3::jsonb, true) WHERE id = $1`,
+        [order.id, tid, JSON.stringify({ status: "pending", source: "seller", claimed_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", attempts: MAX_REFUND_ATTEMPTS, refund_id: "re_poll" })],
+      );
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await runSweeps(undefined, new Date());
+        await runSweeps(undefined, new Date()); // idempotent second pass
+      } finally {
+        consoleError.mockRestore();
+      }
+      expect(stub.bodies).toHaveLength(0); // pending is polled, never re-POSTed
+      const refunds = await refundsOf(order.id);
+      expect(refunds[tid].status).toBe("rejected"); // terminal verdict landed via the poll window
+      expect(refunds[tid].refund_id).toBe("re_poll");
+      expect(refunds[tid].alerted_at).toBeTruthy(); // rejected at MAX → exactly one alert
+      const ev = await db.query(
+        "SELECT count(*)::int AS c FROM order_events WHERE order_id = $1 AND event_type = 'label_refund_rejected'",
+        [order.id],
+      );
+      expect(ev.rows[0].c).toBe(1); // once across both sweeps
     } finally {
       stub.restore();
     }

@@ -428,6 +428,31 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     expect((await post(`/api/offers/not-a-uuid/respond`, { action: "reject" }, sellerBearer)).status).toBe(404);
   });
 
+  it("expired pending offer → 409 offer_expired (sendOfferError map)", async () => {
+    // The lifecycle refuses decisions on pending offers past expires_at
+    // with OfferError("offer_expired") — the web route must map it, not
+    // fall through to a bare 500. Dedicated seller: the offers write
+    // limiter (10/h per account) is shared by create + respond — earlier
+    // groups have spent the main seller's bucket.
+    const ownSeller = (await db.query<{ id: string }>(
+      `INSERT INTO sellers (api_key_hash, display_name, email) VALUES ($1, $2, $3) RETURNING id`,
+      [`thg_${runTag}-expiry-s`, `${runTag} expiry-s`, `${runTag}-expiry-s@example.test`],
+    )).rows[0].id;
+    const ownItem = (await db.query<{ id: string }>(
+      `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+       VALUES ($1, $2, 10000, 'EUR', 'active', 'local') RETURNING id`,
+      [ownSeller, `Expiry item ${runTag}`],
+    )).rows[0].id;
+    const b = await mkBuyer("expiry-b");
+    const e = await makeOffer(6000, b.bearer, ownItem);
+    await db.query("UPDATE item_offers SET expires_at = now() - interval '1 minute' WHERE id = $1", [
+      e.offer.id,
+    ]);
+    const res = await post(`/api/offers/${e.offer.id}/respond`, { action: "reject" }, `Bearer ${bearerOf(ownSeller)}`);
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("offer_expired");
+  });
+
   it("accept with no buyer default address on a shippable item → 422 shipping_address_required", async () => {
     // Dedicated seller: the write limiter (10/h per account) is global
     // state — earlier groups have spent the main seller's bucket.

@@ -52,7 +52,8 @@ jobs:
         ports:
           # THI-5654: host port 5432 is occupied on the self-hosted runner host;
           # same high-port mapping as ci.yml `verify` (see that comment).
-          - 55432:5432
+          # THI-5690: loopback-only publish (see ci.yml for rationale).
+          - 127.0.0.1:55432:5432
         options: >-
           --health-cmd "pg_isready -U thingery"
           --health-interval 5s

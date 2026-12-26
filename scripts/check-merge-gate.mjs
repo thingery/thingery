@@ -123,6 +123,7 @@
 
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
+import { classifyChange, LANES } from "./tier-classifier.mjs";
 
 const API = process.env.GITHUB_API_URL ?? "https://api.github.com";
 const REPO = process.env.GITHUB_REPOSITORY ?? "";
@@ -744,6 +745,44 @@ function driftEntries(protection) {
 
 // ---------------------------------------------------------------- verify-pr
 
+/**
+ * Change-risk tier of a PR from its files listing (THI-5519; ADR 0007
+ * tier amendment; canonical table = scripts/tier-classifier.mjs).
+ * Paths = union of old+new (renames count via the old path); added lines
+ * are parsed from API patches; the author class is the login (dependabot
+ * detection only). Pagination ambiguity — a full last page, or any file
+ * whose patch is unavailable while additions > 0 — degrades the content
+ * scan conservatively to T2: the tier is advisory evidence, so a false T2
+ * costs one extra review stack while a false T0/T1 would under-review.
+ */
+export function tierFromPrFiles(files, pr) {
+  const paths = [];
+  const newPaths = [];
+  const addedLines = [];
+  let contentIncomplete = Array.isArray(files) && files.length > 0 && files.length % 100 === 0;
+  for (const f of files ?? []) {
+    if (f?.previous_filename) paths.push(f.previous_filename);
+    if (f?.filename) {
+      paths.push(f.filename);
+      if (f.status === "added") newPaths.push(f.filename);
+    }
+    if (typeof f?.patch === "string") {
+      for (const line of f.patch.split("\n")) {
+        if (line.startsWith("+") && !line.startsWith("+++")) addedLines.push({ path: f.filename, text: line.slice(1) });
+      }
+    } else if ((f?.additions ?? 0) > 0) {
+      contentIncomplete = true;
+    }
+  }
+  const tier = classifyChange({ paths, newPaths, addedLines, authorLogin: pr?.user?.login ?? "" });
+  if (contentIncomplete && tier.tier !== "T2") {
+    tier.tier = "T2";
+    tier.s2Audit = false;
+    tier.reasons.push("content-scan-incomplete: API patch/listing truncated — conservative T2 (THI-5519)");
+  }
+  return tier;
+}
+
 /** --verify-pr <n>: single-PR pre-merge coverage verdict (item 8 of the
  * header). S0 first (always on — a live guard, active before the rule-v2
  * flip exactly like the platform driver's), then coverage at the live
@@ -819,6 +858,21 @@ export async function verifyPullRequest(number, { verbose = false } = {}) {
 ${v.failures.map((f) => `    ${f}`).join("\n")}`,
     );
   }
+  // Change-risk tier (THI-5519, ADR 0007 tier amendment): recorded in the
+  // gate-coverage verdict. Recording is ALWAYS on; lane enforcement stays
+  // advisory until TIER_CLASSIFIER=on. A tier failure degrades to unknown
+  // and never changes the coverage verdict itself.
+  let tierNote = "unknown";
+  try {
+    const files = await paged(`/repos/${REPO}/pulls/${number}/files`, (j) => j);
+    const tier = tierFromPrFiles(files, pr);
+    console.log(
+      `gate-integrity: change-risk tier (THI-5519): ${tier.tier} — ${LANES[tier.tier]}${tier.s2Audit ? " [S2 mandatory-audit stratum]" : ""} — reasons: ${tier.reasons.join("; ") || "(allowlist)"}`,
+    );
+    tierNote = `${tier.tier}${tier.s2Audit ? "+S2" : ""} (advisory until TIER_CLASSIFIER=on)`;
+  } catch (err) {
+    console.error(`gate-integrity: warning: tier classification failed: ${err.message} — verdict unaffected (tier recording is advisory, THI-5519)`);
+  }
   const valid = verdicts.filter((v) => v.ok);
   if (!valid.length) {
     console.error(
@@ -827,7 +881,7 @@ ${v.failures.map((f) => `    ${f}`).join("\n")}`,
     return 3;
   }
   console.log(
-    `gate-integrity: PROVEN (exit 0) — PR #${number} coverage at live head ${tip.slice(0, 12)} by ${valid.map((v) => v.login).join(", ")}. Merge only this head (gh pr merge --merge --match-head-commit ${tip}); any push before merge voids this verdict — re-run.`,
+    `gate-integrity: PROVEN (exit 0) — PR #${number} coverage at live head ${tip.slice(0, 12)} by ${valid.map((v) => v.login).join(", ")}. Merge only this head (gh pr merge --merge --match-head-commit ${tip}); any push before merge voids this verdict — re-run. Change-risk tier: ${tierNote}.`,
   );
   return 0;
 }

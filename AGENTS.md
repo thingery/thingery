@@ -138,3 +138,26 @@ correctly.
 
 Conventional commits (`feat:`, `fix:`, `docs:`, `chore:`), present tense, one line. Sign
 nothing; the PR is the unit of review.
+
+## Change-risk tiers (D3) — self-classify every PR
+
+Every PR self-classifies, from the diff alone, into one change-risk tier before it opens
+(canonical table: `scripts/tier-classifier.mjs`; name-classes catch new files anywhere;
+unmatched = T1):
+
+- **T0** — docs/style/tests-only/dependabot (machine review; auto-merge eligible on green CI).
+- **T1** — normal code (machine review + queue; 15% post-merge Security spot-audit;
+  route-mediation and new-top-level-module diffs are mandatory-audit).
+- **T2** — gate machinery + trust boundaries — `.github/**`, `scripts/**`, ADRs/governance +
+  security docs, `AGENTS.md`/`SECURITY.md`, deploy/prod compose/Caddyfile/`.env*`,
+  `db/**`/migrations, auth/session/oauth/passkey/login, stripe/paypal/billing/payout/payment,
+  rate-limit/upload/admin/credential/secret classes,
+  `config.ts`/`body-parsers.ts`/`admin-views.ts`/`mcp-gate.ts`, public `docs/specs/**` +
+  `website/**` + `skills/**` + `plugins/**` + `mcpb/**` + `server.json`/`glama.json`/
+  `llms-install.md` (full canonical table: `scripts/tier-classifier.mjs`) — Security review +
+  human card; NEVER auto-merge.
+
+Compute: `node scripts/tier-classifier.mjs --diff <base>...<head>` (public: emitted by
+`check-merge-gate.mjs --verify-pr`). Tier never overrides author-identity rules (author !=
+approver; Security-authored routing). Until `TIER_CLASSIFIER=on`, tiers are advisory —
+human cards keep working unchanged.

@@ -37,6 +37,7 @@ import { createEasyPostTracker } from "./easypost.js";
 
 import { getShippingProvider } from "./shipping/registry.js";
 import { findShippoTransaction } from "./shippo.js"; // legacy-snapshot lazy resolution (label-void spec D2)
+import { fireLabelRefundHook } from "./label-void.js"; // D4 §10 follow-up on the #6c early-confirm (THI-4123 PR4)
 import { getVerifiedSellerEmail, resolveSenderContact, type LabelQuoteSnapshot, type QuoteAddress } from "./shipping-quotes.js";
 import { logSecurityEvent } from "./security-events.js";
 
@@ -976,12 +977,19 @@ export async function confirmReceipt(orderId: string, buyerId: string): Promise<
   }
   const disputeDeadline = new Date(Date.now() + cfg.disputeWindowHours * 3600_000);
   try {
-    return await applyTransition({
+    const next = await applyTransition({
       orderId,
       trigger: "confirm_receipt",
       actor: { type: "buyer", id: buyerId },
       sets: { dispute_deadline: disputeDeadline },
     });
+    // D4 §10 follow-up (#6c, THI-4099): a buyer early-confirm from
+    // label_issued leaves the carrier label unused — attempt the refund
+    // best-effort (REJECTED is fail-visible via rule 13; a refusal never
+    // blocks the confirm). Sold-status confirms have no live platform label
+    // (the R8 null gate handles pickup rows) and cost zero provider calls.
+    if (order.status === "label_issued") await fireLabelRefundHook(order, `carrier_refund:${order.id}`);
+    return next;
   } catch (err) {
     return rethrow(err);
   }

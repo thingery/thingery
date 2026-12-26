@@ -21,17 +21,22 @@
 // may newly refuse (accepted, documented consequence; ADR 0007 THI-4198
 // addendum).
 
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
 import {
+  DECLARED_MERGE_METHOD,
   HEAD_COVERAGE_EFFECTIVE_MS,
   RETIRED_REVIEWER_LOGINS,
   RETIRED_SINCE,
   RETIRED_SINCE_MS,
+  alertBody,
+  armedMergeMethodViolation,
+  collectMarkers,
   headCoverageViolation,
   isDecisionalReviewer,
   latestDecisional,
+  selectNewFindings,
   validApprovals,
   verdictCitationViolation,
 } from "./check-merge-gate.mjs";
@@ -260,5 +265,191 @@ describe("rule v2 is v2-ONLY (THI-4198 gated 2026-12-15; activated THI-3078 2026
     const merged = Date.parse("2026-12-06T12:30:00Z");
     expect(validApprovals(V2_PR, merged, [freshHuman], CHECK_RUNS)).toHaveLength(1);
     expect(validApprovals(V2_PR, merged, [repainted], CHECK_RUNS)).toHaveLength(0);
+  });
+});
+
+// ------------------------------------------------------------ armed merge method (THI-5581)
+
+describe("armed merge-method control (THI-5581)", () => {
+  // The thingery#761 instance (2026-12-24): the PR was armed for GitHub-
+  // native auto-merge with merge_method 'squash' (enabled_by isaac1972) while
+  // the declared method per THI-2385 / ADR 0007 arming rules is a merge
+  // commit ('merge'); GitHub executed squash at green-checks time.
+  // Regression: the pre-THI-5581 gate had no armed-method check — a
+  // squash-armed PR verified clean (exit 0) and the mismatch landed silently.
+  // These tests fail against that behavior (no helper, no marker family, no
+  // DECLARED_MERGE_METHOD constant).
+  const MERGED_761 = "2026-12-24T16:22:55Z";
+  const PR_761 = {
+    number: 761,
+    merged_at: MERGED_761,
+    merged_by: { login: "isaac1972" },
+    head: { sha: "982f77ed00000000000000000000000000000000" },
+    base: { ref: "main" },
+    auto_merge: { merge_method: "squash", enabled_by: { login: "isaac1972" } },
+  };
+
+  test("armedMergeMethodViolation: the #761 shape (armed squash) is a violation naming method + armed-by", () => {
+    expect(armedMergeMethodViolation(PR_761)).toEqual({ method: "squash", enabled_by: "isaac1972" });
+  });
+
+  test("armedMergeMethodViolation: armed with the declared method (merge) is clean", () => {
+    expect(
+      armedMergeMethodViolation({ ...PR_761, auto_merge: { merge_method: "merge", enabled_by: { login: "thingery-review-machine" } } }),
+    ).toBeNull();
+    expect(DECLARED_MERGE_METHOD).toBe("merge");
+  });
+
+  test("armedMergeMethodViolation: not armed (auto_merge absent/null) is clean", () => {
+    expect(armedMergeMethodViolation({ number: 1, auto_merge: null })).toBeNull();
+    expect(armedMergeMethodViolation({ number: 1 })).toBeNull();
+  });
+
+  test("armedMergeMethodViolation: rebase is also non-declared (fail closed)", () => {
+    expect(armedMergeMethodViolation({ ...PR_761, auto_merge: { merge_method: "rebase", enabled_by: { login: "x" } } })).toEqual({
+      method: "rebase",
+      enabled_by: "x",
+    });
+  });
+
+  test("the declared constant lives in the gate module and the verdict machinery names the marker", () => {
+    const src = readFileSync(new URL("./check-merge-gate.mjs", import.meta.url), "utf8");
+    expect(src).toMatch(/DECLARED_MERGE_METHOD = "merge"/);
+    expect(src).toContain("gate-armed-method pr=");
+    expect(src).toContain("exit 8");
+  });
+
+  test("collectMarkers parses the gate-armed-method family", () => {
+    const m = collectMarkers(["<!-- gate-armed-method pr=761 -->", "irrelevant", "<!-- gate-desync pr=2 -->"]);
+    expect(m.methodMismatch.has(761)).toBe(true);
+    expect(m.methodMismatch.size).toBe(1);
+    expect(m.desync.has(2)).toBe(true);
+  });
+
+  test("selectNewFindings: armed-method findings report once per PR and suppress the same PR from the zero-valid-approval table", () => {
+    const fresh = { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set(), methodMismatch: new Set() };
+    const armed761 = [{ number: 761, method: "squash", enabled_by: "isaac1972", merged_at: MERGED_761, merged_by: "isaac1972" }];
+    let out = selectNewFindings(fresh, [761], [], [], [], armed761);
+    expect(out.methodMismatch).toHaveLength(1);
+    expect(out.violations).toEqual([]); // one alert per PR: armed-method PR suppressed from the zero-approval table
+
+    const reported = { ...fresh, methodMismatch: new Set([761]) };
+    out = selectNewFindings(reported, [761], [], [], [], armed761);
+    expect(out.methodMismatch).toEqual([]); // already reported — deduped
+    expect(out.violations).toEqual([]);
+  });
+
+  test("alertBody carries the armed-method section with the marker, the declared method, and the no-rewrite remediation", () => {
+    const armed = [{ number: 761, method: "squash", enabled_by: "isaac1972", merged_at: MERGED_761, merged_by: "isaac1972" }];
+    const body = alertBody(
+      { from: "2026-12-24T00:00:00Z", to: "2026-12-25T00:00:00Z", source: "explicit" },
+      [], [], [], { state: "unreadable", detail: "403" }, [], "", [], [], [], armed,
+    );
+    expect(body).toContain("non-declared merge method (THI-5581)");
+    expect(body).toContain("gate-armed-method pr=761");
+    expect(body).toContain("--disable-auto");
+    expect(body).toContain("--auto --merge");
+    expect(body).toContain("never rewritten");
+    expect(body).toContain("Merged armed with a non-declared auto-merge method (THI-5581):** 1");
+  });
+});
+
+// ------------------------------------------------------------ readProtection 404 classification (THI-5683)
+
+describe("readProtection 404 classification (THI-5683): a token-limited read never classifies 'unprotected'", () => {
+  // The 2026-12-24 false negative: `GET /branches/main/protection` is admin-only
+  // and 404s for write-scoped tokens WHILE protection is on (GraphQL ground
+  // truth that day: protected=true, 5 required checks, enforcement=everyone).
+  // The old code mapped 404 → "unprotected", emitting a branch-NOT-protected
+  // finding and downgrading the posture report. These tests fail against that
+  // behavior (no fallback read, no "protected"/"unreadable" states).
+  // Routes are matched by path suffix: the module captures REPO from env at
+  // import time (empty locally, thingery/thingery in CI).
+  const PROTECTION_SUFFIX = "/branches/main/protection";
+  const BRANCH_SUFFIX = "/branches/main";
+  const okJson = (body) => ({ ok: true, status: 200, json: async () => body });
+  const status = (code) => ({ ok: false, status: code, json: async () => null });
+
+  const stubRoutes = (routes) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url) => {
+        const path = String(url).replace(/^https:\/\/[^/]+/, "");
+        const hit = path.endsWith(PROTECTION_SUFFIX)
+          ? routes.protection
+          : path.endsWith(BRANCH_SUFFIX)
+            ? routes.branch
+            : undefined;
+        return Promise.resolve(hit ?? status(599));
+      }),
+    );
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test("regression (the 2026-12-24 false negative): /protection 404 + branch read protection.enabled=true → 'protected', never 'unprotected', no branch-protection finding", async () => {
+    stubRoutes({
+      protection: status(404),
+      branch: okJson({ name: "main", protection: { enabled: true, required_status_checks: { contexts: ["verify"] } } }),
+    });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("protected");
+    expect(protection.state).not.toBe("unprotected");
+    expect(protection.detail).toMatch(/enforcement/i); // annotation, not a finding
+    expect(gate.driftEntries(protection)).toEqual([]); // must NOT emit a branch-protection finding
+  });
+
+  test("genuine finding: /protection 404 + branch read protection.enabled=false → 'unprotected' with the full baseline drift", async () => {
+    stubRoutes({
+      protection: status(404),
+      branch: okJson({ name: "main", protection: { enabled: false } }),
+    });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("unprotected");
+    const drift = gate.driftEntries(protection);
+    expect(drift.length).toBeGreaterThan(0);
+    expect(drift.every((d) => d.actual === "<branch not protected>")).toBe(true);
+  });
+
+  test("ambiguous path: both reads fail → 'unreadable', never 'unprotected'", async () => {
+    stubRoutes({ protection: status(404), branch: status(403) });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("unreadable");
+    expect(protection.detail).toMatch(/404/);
+    expect(protection.detail).toMatch(/403/);
+    expect(gate.driftEntries(protection)).toEqual([]);
+  });
+
+  test("ambiguous payload: branch read 200 but protection.enabled missing → 'unreadable'", async () => {
+    stubRoutes({ protection: status(404), branch: okJson({ name: "main" }) });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("unreadable");
+    expect(gate.driftEntries(protection)).toEqual([]);
+  });
+
+  test("invariant: a non-404 primary failure (403) classifies 'unreadable', never 'unprotected'", async () => {
+    stubRoutes({ protection: status(403), branch: okJson({ name: "main" }) });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("unreadable");
+  });
+
+  test("admin read still wins: /protection 200 → 'read' with baseline fields (behavior unchanged)", async () => {
+    stubRoutes({
+      protection: okJson({
+        required_pull_request_reviews: { required_approving_review_count: 1, dismiss_stale_reviews: true },
+        enforce_admins: { enabled: true },
+      }),
+    });
+    const protection = await gate.readProtection();
+    expect(protection.state).toBe("read");
+    expect(protection.actual["required_pull_request_reviews.required_approving_review_count"]).toBe(1);
+  });
+
+  test("invariant pin: --fail-on-findings fails only on a genuine 'unprotected' — 'protected'/'unreadable' never fail the scan (THI-5683)", () => {
+    const src = readFileSync(new URL("./check-merge-gate.mjs", import.meta.url), "utf8");
+    expect(src).toContain('|| protection.state === "unprotected")');
+    expect(src).not.toContain('|| protection.state !== "read")');
   });
 });

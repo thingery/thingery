@@ -329,12 +329,12 @@ describe("armed merge-method control (THI-5581)", () => {
   test("selectNewFindings: armed-method findings report once per PR and suppress the same PR from the zero-valid-approval table", () => {
     const fresh = { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set(), methodMismatch: new Set() };
     const armed761 = [{ number: 761, method: "squash", enabled_by: "isaac1972", merged_at: MERGED_761, merged_by: "isaac1972" }];
-    let out = selectNewFindings(fresh, [761], [], [], [], armed761);
+    let out = selectNewFindings(fresh, [761], [], [], [], [], [], armed761);
     expect(out.methodMismatch).toHaveLength(1);
     expect(out.violations).toEqual([]); // one alert per PR: armed-method PR suppressed from the zero-approval table
 
     const reported = { ...fresh, methodMismatch: new Set([761]) };
-    out = selectNewFindings(reported, [761], [], [], [], armed761);
+    out = selectNewFindings(reported, [761], [], [], [], [], [], armed761);
     expect(out.methodMismatch).toEqual([]); // already reported — deduped
     expect(out.violations).toEqual([]);
   });
@@ -343,7 +343,7 @@ describe("armed merge-method control (THI-5581)", () => {
     const armed = [{ number: 761, method: "squash", enabled_by: "isaac1972", merged_at: MERGED_761, merged_by: "isaac1972" }];
     const body = alertBody(
       { from: "2026-12-24T00:00:00Z", to: "2026-12-25T00:00:00Z", source: "explicit" },
-      [], [], [], { state: "unreadable", detail: "403" }, [], "", [], [], [], armed,
+      [], [], [], { state: "unreadable", detail: "403" }, [], "", [], [], [], [], [], armed,
     );
     expect(body).toContain("non-declared merge method (THI-5581)");
     expect(body).toContain("gate-armed-method pr=761");
@@ -351,6 +351,24 @@ describe("armed merge-method control (THI-5581)", () => {
     expect(body).toContain("--auto --merge");
     expect(body).toContain("never rewritten");
     expect(body).toContain("Merged armed with a non-declared auto-merge method (THI-5581):** 1");
+  });
+
+  test("selectNewFindings union (THI-5581 × THI-5987): armed-method findings coexist with direct-push/bypass families and keep one-alert-per-PR suppression", () => {
+    const fresh = { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set(), directPush: new Set(), bypass: new Set(), methodMismatch: new Set() };
+    const armed = [{ number: 761, method: "squash", enabled_by: "isaac1972", merged_at: MERGED_761, merged_by: "isaac1972" }];
+    const pushes = [{ sha: "abc123def456", date: "2026-12-20T00:00:00Z", author: "someone" }];
+    const bypass = [{ run: 42 }];
+    const out = selectNewFindings(fresh, [761], [], [], [], pushes, bypass, armed);
+    expect(out.methodMismatch).toHaveLength(1);
+    expect(out.directPushes).toHaveLength(1);
+    expect(out.bypass).toHaveLength(1);
+    expect(out.violations).toEqual([]); // armed-method PR suppressed from the zero-approval table
+
+    const partial = { ...fresh, directPush: new Set(["abc123d"]), bypass: new Set(["42"]) };
+    const out2 = selectNewFindings(partial, [999], [], [], [], pushes, bypass, []);
+    expect(out2.directPushes).toEqual([]); // already reported — deduped by sha prefix
+    expect(out2.bypass).toEqual([]); // already reported — deduped by run id
+    expect(out2.violations).toEqual([999]); // unrelated violation still reports
   });
 });
 

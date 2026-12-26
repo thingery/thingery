@@ -52,7 +52,7 @@ const verdict = (over: Record<string, unknown> = {}) => ({
   verified_via: "oauth",
   external_user_id: `euid-${crypto.randomBytes(6).toString("hex")}`,
   handle: `h-${crypto.randomBytes(6).toString("hex")}`,
-  profile_url: "https://www.ebay.com/usr/testseller",
+  profile_url: "https://www.ebay.co.uk/usr/testseller", // EU-only host since the THI-4886 merge (the allowlist tracks ebay redirect_domains exactly)
   external_ids: { eias_token: `eias-${crypto.randomBytes(6).toString("hex")}` },
   verified_at: new Date().toISOString(),
   evidence_hash: hex(64),
@@ -91,7 +91,7 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
       sellerIds[name] = r.rows[0].id;
       cookies[name] = `${SESSION_COOKIE}=${signSession(r.rows[0].id)}`;
     };
-    for (const name of ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13"]) {
+    for (const name of ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15"]) {
       await mk(name);
     }
 
@@ -166,7 +166,7 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
   });
 
   it("C2 then C4: verdict creates identity + first snapshot; same seller re-assert refreshes in place", async () => {
-    const v = verdict({ profile_url: "https://www.ebay.com/usr/c2seller" });
+    const v = verdict({ profile_url: "https://www.ebay.co.uk/usr/c2seller" });
     const res = await postVerdict(v, "s1");
     expect(res.status).toBe(201);
     const body = (await res.json()) as { verdict: string; identity: { id: string; platform: string; status: string } };
@@ -243,6 +243,51 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
       [sellerIds.s5],
     );
     expect(rows.rows[0].n).toBe(0);
+  });
+
+  it("THI-5240 write-path pin: profile_url must be https on the platform's registry-sourced exact-host allowlist (no row on rejection)", async () => {
+    // Regression: zod's bare .url() admits every one of these pre-pin.
+    for (const bad of [
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "http://www.vinted.fr/member/1" }),
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "javascript:alert(1)" }),
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "data:text/html;base64,PHNjcmlwdD4=" }),
+      verdict({ profile_url: "https://evil.com/usr/x" }), // wrong host
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://www.vinted.fr@evil.com/" }), // userinfo spoof
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://www.vinted.fr:8443/member/1" }), // odd port
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://vinted.fr/member/1" }), // bare domain — exact hosts only
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://www.ebay.com/usr/x" }), // cross-platform host
+    ]) {
+      const res = await postVerdict(bad, "s14");
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { error?: string };
+      expect(body.error).toBe("Invalid identity verdict payload."); // uniform typed 400 — no enumeration oracle
+    }
+    const rows = await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM seller_external_identities WHERE seller_id = $1`,
+      [sellerIds.s14],
+    );
+    expect(rows.rows[0].n).toBe(0);
+
+    // The same pin admits the legitimate shapes on each platform's own hosts
+    // (one live identity per (seller, platform) — vinted and ebay coexist).
+    const okVinted = await postVerdict(
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://www.vinted.fr/member/12345" }),
+      "s15",
+    );
+    expect(okVinted.status).toBe(201);
+    const okEbay = await postVerdict(
+      verdict({ profile_url: "https://www.ebay.co.uk/usr/market-seller" }),
+      "s15",
+    );
+    expect(okEbay.status).toBe(201);
+    const stored = await db.query<{ profile_url: string }>(
+      `SELECT profile_url FROM seller_external_identities WHERE seller_id = $1 ORDER BY platform`,
+      [sellerIds.s15],
+    );
+    expect(stored.rows.map((r) => r.profile_url)).toEqual([
+      "https://www.ebay.co.uk/usr/market-seller",
+      "https://www.vinted.fr/member/12345",
+    ]);
   });
 
   it("velocity: > 2 identity-create calls per seller per day ⇒ 429; one_identity_per_platform typed 409", async () => {

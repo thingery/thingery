@@ -203,5 +203,45 @@
       "audio, tv en foto": "electronics",
       "muziek en instrumenten": "instruments"
     }
+  },
+
+  "reputation": {
+    "profile_hosts": {
+      "vinted": [
+        "www.vinted.fr",
+        "www.vinted.de",
+        "www.vinted.co.uk",
+        "www.vinted.it",
+        "www.vinted.es",
+        "www.vinted.pl",
+        "www.vinted.nl",
+        "www.vinted.be",
+        "www.vinted.cz",
+        "www.vinted.lt",
+        "www.vinted.pt",
+        "www.vinted.at",
+        "www.vinted.lu",
+        "www.vinted.sk",
+        "www.vinted.dk",
+        "www.vinted.fi",
+        "www.vinted.se",
+        "www.vinted.ro",
+        "www.vinted.hu",
+        "www.vinted.hr",
+        "www.vinted.gr",
+        "www.vinted.com",
+        "www.vinted.ie",
+        "www.vinted.si",
+        "www.vinted.ee",
+        "www.vinted.lv"
+      ],
+      "ebay": [
+        "www.ebay.co.uk",
+        "www.ebay.de",
+        "www.ebay.it",
+        "www.ebay.fr",
+        "www.ebay.es"
+      ]
+    }
   }
 }

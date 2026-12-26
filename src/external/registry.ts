@@ -175,6 +175,68 @@ const sourceSchema = z
 
 const registrySchema = z.record(z.string().regex(KEY_RE), sourceSchema);
 
+/** Reserved top-level section (THI-5240): per-reputation-platform exact-host
+ *  allowlists for seller profile URLs (`profile_hosts`). It lives in THIS file
+ *  so the write-path pin has one source of truth — the same registry the
+ *  listings pipeline reads — and never a per-route hardcode. Platforms are
+ *  KEY_RE slugs (open set; a new reputation platform arrives here together
+ *  with its routes-side platform enum amendment); hosts are the same exact
+ *  lowercase HOST_RE shape as redirect_domains (no scheme/path/port/wildcard),
+ *  1–32 per platform, duplicates rejected. Fail-closed both ways: the section
+ *  is OPTIONAL at load — absent ⇒ empty allowlist ⇒ every profile_url is
+ *  rejected at the write path (dark by default, like REPUTATION_DISPLAY's
+ *  default-empty allowlist) — and present-but-invalid ⇒ ExternalRegistryError,
+ *  the registry never partially loads. The key is stripped before source
+ *  validation, so it can never collide with a listing source and
+ *  getExternalSource("reputation") stays null. */
+const REPUTATION_SECTION_KEY = "reputation";
+
+const reputationSectionSchema = z
+  .strictObject({
+    profile_hosts: z.record(
+      z.string().regex(KEY_RE, "reputation platform key must be a lowercase slug"),
+      z
+        .array(z.string().regex(HOST_RE, "profile host must be an exact lowercase host (no scheme/path/port/wildcard)"))
+        .min(1)
+        .max(32)
+        .refine((hosts) => new Set(hosts).size === hosts.length, { message: "profile_hosts entries must be unique" }),
+    ),
+  })
+  .refine((v) => Object.keys(v.profile_hosts).length > 0, {
+    message: "reputation.profile_hosts must carry at least one platform",
+  });
+
+export type ReputationProfileHosts = Readonly<Record<string, readonly string[]>>;
+
+/** Peel + validate the reserved reputation section from a raw parsed
+ *  registry document. Returns an empty map when the section is absent (the
+ *  write-path pin then rejects every profile_url — fail-closed). Throws
+ *  ExternalRegistryError on ANY violation (T5: never partially load). */
+export function parseReputationProfileHosts(raw: unknown): ReputationProfileHosts {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const section = (raw as Record<string, unknown>)[REPUTATION_SECTION_KEY];
+  if (section === undefined) return {};
+  const result = reputationSectionSchema.safeParse(section);
+  if (!result.success) {
+    throw new ExternalRegistryError(
+      result.error.issues.map((i) => `${REPUTATION_SECTION_KEY}.${i.path.join(".") || "<root>"}: ${i.message}`),
+    );
+  }
+  const out: Record<string, readonly string[]> = {};
+  for (const [platform, hosts] of Object.entries(result.data.profile_hosts)) {
+    out[platform] = [...hosts].sort();
+  }
+  return out;
+}
+
+/** Strip the reserved key so the source-record validator never sees it. */
+function stripReputationSection(raw: unknown): unknown {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const copy = { ...(raw as Record<string, unknown>) };
+  delete copy[REPUTATION_SECTION_KEY];
+  return copy;
+}
+
 /** Aggregate, human-readable loader failure. The registry NEVER partially
  *  loads: callers either get all validated sources or a thrown error. */
 export class ExternalRegistryError extends Error {
@@ -194,9 +256,12 @@ export function normalizeSourceValue(raw: string): string {
 
 /** Validate a raw parsed registry object. Returns the source list ordered by
  *  registry key. Throws ExternalRegistryError on ANY violation — unknown
- *  fields, wrong types, missing fields, broken invariants (THI-4575 T5). */
+ *  fields, wrong types, missing fields, broken invariants (THI-4575 T5).
+ *  The reserved `reputation` section (THI-5240) is peeled first — validate it
+ *  with parseReputationProfileHosts; here it is only removed so it cannot be
+ *  mistaken for a listing source. */
 export function parseExternalRegistry(raw: unknown): ExternalSource[] {
-  const result = registrySchema.safeParse(raw);
+  const result = registrySchema.safeParse(stripReputationSection(raw));
   if (!result.success) {
     throw new ExternalRegistryError(
       result.error.issues.map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`),
@@ -221,14 +286,27 @@ function registryPath(): string {
 }
 
 let cache: ExternalSource[] | null = null;
+let reputationHostsCache: ReputationProfileHosts | null = null;
 
-/** Load (once, cached) and validate the registry. Throws rather than
- *  serving a partial registry. */
+/** Load (once, cached) and validate the registry — sources AND the reserved
+ *  reputation profile-host section. Throws rather than serving a partial
+ *  registry. */
 export function loadExternalRegistry(): ExternalSource[] {
   if (cache === null) {
-    cache = parseExternalRegistry(JSON.parse(readFileSync(registryPath(), "utf8")) as unknown);
+    const raw = JSON.parse(readFileSync(registryPath(), "utf8")) as unknown;
+    reputationHostsCache = parseReputationProfileHosts(raw);
+    cache = parseExternalRegistry(raw);
   }
   return cache;
+}
+
+/** Exact-host allowlist for a reputation platform's seller profile URLs
+ *  (THI-5240 write-path pin). Null when the platform has no entry or the
+ *  section is absent — callers MUST treat null as "reject everything". */
+export function reputationProfileHostsFor(platform: string): ReadonlySet<string> | null {
+  loadExternalRegistry();
+  const hosts = reputationHostsCache?.[platform];
+  return hosts ? new Set(hosts) : null;
 }
 
 /** Provenance gate accessor (spec §7.7): an unknown key returns null — the
@@ -246,6 +324,7 @@ export function externalSourceKeys(): string[] {
 /** Test seam: drop the cache so a mutated registry.json is re-read. */
 export function resetExternalRegistryForTests(): void {
   cache = null;
+  reputationHostsCache = null;
 }
 
 /** Exposed for the schema-drift regression test only. */

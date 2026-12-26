@@ -12,7 +12,9 @@
  *   other main-side merges hold until it lands. An explicitly authorized
  *   freeze window (the `ops/merge-freeze.json` state file on branch
  *   `ops/merge-freeze`, e.g. the THI-2643 one-shot freeze for PR #508)
- *   supersedes the default ordering; the PR it names is allow-listed.
+ *   supersedes the default ordering: while it is open, the PR it names is
+ *   the ONLY one allowed to land (window supremacy, THI-5899) — an own-gate
+ *   verdict does not override a window naming another PR.
  *
  *   Rule 2 — BEHIND is blocking under strict up-to-date branch protection:
  *   `mergeStateStatus: BEHIND` is a blocking state, not informational — the
@@ -265,16 +267,21 @@ export function windowState(win, nowMs) {
 
 /** Rule 1 + rule 2 classification for PR `n` against the swept state.
  * Pure; the caller decides advisory vs enforcing exit behavior.
- * - allowToLand: this PR is the gated one (its own bot verdict is pinned to
- *   its live head) or the window file names it — rule 1's whole point is
- *   that IT lands.
+ * - allowToLand: outside an open window, this PR is the gated one (its own
+ *   bot verdict is pinned to its live head); while an authorized window is
+ *   open, ONLY the PR the window file names may land (window supremacy,
+ *   THI-5899) — an own-gate verdict does not override a window naming
+ *   another PR, because a foreign merge advancing main would void the
+ *   windowed PR's fresh head-pinned approval (the treadmill the window
+ *   exists to stop). Rule 1's whole point is that IT lands.
  * - holdReasons: rule-1 holds (another gate active / window open for
  *   someone else) and rule-2 holds (BEHIND; blocking even for the gated
  *   PR — the update-merge must happen first, THI-2650 actionable form). */
 export function classifyPr(n, { pr, gate, gatesOnOtherPrs, win, nowMs }) {
-  const allowToLand = gate.active || (win !== null && win.gatedPr === n);
   const holdReasons = [];
   const behind = (pr?.mergeable_state ?? "unknown") === "behind";
+  const ws = windowState(win, nowMs);
+  const allowToLand = ws.open ? win !== null && win.gatedPr === n : gate.active;
 
   const others = gatesOnOtherPrs.filter((g) => g.prNumber !== n);
   if (others.length && !allowToLand) {
@@ -288,7 +295,6 @@ export function classifyPr(n, { pr, gate, gatesOnOtherPrs, win, nowMs }) {
         `An explicitly authorized freeze window naming this PR (ops/merge-freeze.json on branch ${STATE_BRANCH}) supersedes the ordering.`,
     });
   }
-  const ws = windowState(win, nowMs);
   if (ws.open && !allowToLand) {
     holdReasons.push({
       kind: "rule1-window",

@@ -14,7 +14,14 @@ review anywhere in the merge-to-deploy path** (board rules THI-36, THI-705 and t
    Security verdict or board card is needed for any change, in any tier. The required checks
    are the gate: `verify` (typecheck, tests, build), `Secret scan (gitleaks)`,
    `no-private-paths` and the PR added-line content markers. Never weaken or skip them to
-   get a merge through. Instead of review, a Security routine audits every PR merged in the
+   get a merge through. **Humans' fast path:** Fede and Isaac, working from their own Claude
+   Code sessions, may merge their PR right after `scripts/check-all.sh` passes locally (the
+   required checks plus the cheap CI guards, run on their machine;
+   `scripts/install-local-checks.sh` runs it on every push), using the ruleset's admin bypass
+   (`gh pr merge --admin`) instead of waiting for the self-hosted runner. CI still runs on
+   `main` after the merge; if it goes red, fix or revert at once. Agents never take the fast
+   path and never use `--admin`, even though they push as an admin account: they wait for
+   CI. Instead of review, a Security routine audits every PR merged in the
    previous 7 days each Monday and lands fixes or reverts directly. Deploys and their
    documented runbook steps (migrations, rollbacks, rebuilds) run on agent authority;
    destructive production actions outside a documented runbook still require explicit human

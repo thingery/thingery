@@ -376,3 +376,89 @@ One JSON object per line, stdout, ship path = Docker/Caddy log capture:
 - `sellerId`: resolved seller UUID (security events already log this field)
   or `null` for anonymous public reads.
 - No arguments, params, tokens, payloads or error text ever reach the log.
+
+## Opt-in PostHog product events (THI-4905)
+
+THI-4902 (owner-approved 2026-12-21) adds an **opt-in** server-side product
+telemetry channel alongside the local security log. This amends the
+"no user-level data off the VPS" posture **only for deployments that opt in**:
+unset/empty `POSTHOG_API_KEY` (the default, and the shipped `.env.example`
+state) keeps the byte-identical no-third-party-calls behavior — the PostHog
+client is never constructed, so self-hosters are unaffected.
+
+### Gate
+
+| Env var | Meaning |
+| --- | --- |
+| `POSTHOG_API_KEY` | When set: events are captured to PostHog. When unset/empty (default): telemetry is fully disabled; **zero third-party network calls**. |
+| `POSTHOG_HOST` | Optional. Defaults to `https://eu.i.posthog.com` (PostHog EU cloud). Change it to point at any self-hosted PostHog. |
+
+Placeholder values only live in `.env.example`; real keys never enter the repo
+(production value in the VPS `.env` only).
+
+### Events and fixed property contract
+
+Emitted from `src/posthog-events.ts` (fire-and-forget, bounded — same
+discipline as `src/tracking-events.ts`: a PostHog outage can never break,
+block, or slow a request; the client queue is capped and dispatch failures are
+swallowed).
+
+The property **names and shapes below are a contract** — the PostHog Telegram
+alert template (THI-4902) consumes exactly these keys. New properties require a
+reviewed spec and a `docs/metrics.md` update in the same PR (same rule
+as `src/analytics.ts` fields).
+
+| Event | Where emitted | Properties (exact) |
+| --- | --- | --- |
+| `user_signed_up` | seller creation (`createAccount`, src/auth.ts) | `method` ∈ password/oauth/chatgpt |
+| `listing_created` | `createItem` success (src/items.ts) | `category` (registry key, ≤64 chars), `source` ∈ mcp/web/import (absent caller field = mcp), `visible` (feed-visible at create) |
+| `order_created` | `createOrder` COMMIT (src/order-flow.ts) | `payment_mode` ∈ stripe/off_platform, `price_cents` (order item price) |
+| `order_paid` | the two paid transitions to `sold` (#2 stripe_payment, #24 confirm_payment) at the single `applyTransition` point (src/orders.ts) | `payment_mode`, `price_cents` |
+
+- **`distinct_id` is the seller UUID and nothing else.** Never email, IP,
+  titles, query text, item ids, or any free text. A non-UUID id is dropped,
+  not sent.
+- Enum values outside the closed sets above are dropped, not sent (fixed
+  shapes stay fixed).
+- GeoIP is disabled and no IP is ever attached; request-context header linking
+  is off (`captureTracingHeaders: false`).
+
+### Optional exception capture
+
+The `/api` terminal error middleware additionally calls `captureException`
+(src/routes.ts) under the same env gate, for 500-class server faults only
+(parser 4xxs are excluded). The payload is the error object alone (message +
+stack, PostHog-serialized); no request data — path, body, IP, session — is
+ever attached.
+
+**Hard norm (THI-5101): error messages and stacks shipped here must never
+embed user-controlled values** — no request-derived input (body, query, path,
+headers) and no user-generated content (titles, descriptions, emails, display
+names). Internal identifiers (UUIDs, payment-intent ids, registry keys, enum
+values) are fine. Errors reaching this path are built from fixed template
+text plus internal ids only. This replaces the earlier softer wording ("never
+intentionally user-identifying"): an error template that interpolates
+user-controlled values is a bug to fix at the throw site, not a tradeoff.
+Enforced by `tests/error-text-guard.test.ts` (CI greps error-message
+templates for request-derived/user-content interpolation); the full policy
+statement lives in docs/security.md §6.
+
+### Person processing and shutdown
+
+- `personProfiles: "never"` is pinned on the client (THI-5101): PostHog
+  creates **no person profiles** for this integration — not for the seller
+  UUIDs on product events, and not for the anonymous ids on `$exception`.
+  Dashboards are event-based; nothing else changes. (Without this, the SDK
+  default `identified_only` created a junk person per anonymous
+  `$exception` id.)
+- On SIGTERM/SIGINT the process drains in-flight telemetry via
+  `shutdownPosthog()` (wired in src/process-safety.ts, THI-5101), capped at
+  5 s so a degraded PostHog endpoint can never stall a container stop.
+
+### Why a third-party processor is acceptable here
+
+PostHog EU (EU cloud, DPA/GDPR posture) receives only: a random seller UUID,
+closed-enum values, a category registry key, a boolean, integer cents, and
+(opt-in gate permitting) server error text. Nothing that identifies a person,
+nothing user-generated free text, nothing about item content. Deployments that
+must not use a processor simply do not set the key.

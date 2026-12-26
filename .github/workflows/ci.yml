@@ -75,8 +75,10 @@ jobs:
           # failure reporter uses Map.groupBy (Node 21+), so a failing test on
           # Node 20 crashed the reporter ("TypeError: Map.groupBy is not a
           # function") and hid the real assertion failure. 22 also matches the
-          # Dockerfile runtime (node:22-alpine). Node 20 stays fine for package
-          # CONSUMERS (engines: ">=20") — this pins the CI runner only.
+          # Dockerfile runtime (node:22-alpine). THI-5101: the package engines
+          # floor is now ">=22.22.0" (posthog-node requires it), so Node 20 is
+          # no longer fine for package CONSUMERS either — this pins the CI
+          # runner only.
           node-version: 22
       - run: npm ci
       # Fail the build on high/critical findings in *production* dependencies.

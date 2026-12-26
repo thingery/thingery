@@ -18,7 +18,7 @@ built by a team of agents with a human architect; see [`AGENTS.md`](../AGENTS.md
 
 ## Dev environment — target: under 10 minutes
 
-You need Node 20+ and Docker (for Postgres), or any Postgres with the `vector` extension.
+You need Node 22+ (the `engines` floor, `>=22.22.0`) and Docker (for Postgres), or any Postgres with the `vector` extension.
 
 ```bash
 git clone https://github.com/thingery/thingery

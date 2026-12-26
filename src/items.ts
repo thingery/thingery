@@ -4,6 +4,7 @@ import { categoryFilterNames, resolveCategory } from "./categories.js";
 import { embedText, itemEmbeddingText } from "./embed.js";
 import { evaluateListingForIntents } from "./intents.js";
 import { logSecurityEvent, type ListingWriteLimit } from "./security-events.js";
+import { trackListingCreated, type ListingSource } from "./posthog-events.js";
 import { LIVE_ORDER_ITEM_STATUSES } from "./orders.js";
 import { markWantedResponsesPublished } from "./wanted.js";
 import {
@@ -37,6 +38,12 @@ export interface CreateItemInput {
    *  by update_listing toggles or the order machine, never by create. Absent
    *  = "active", byte-identical to the pre-stored behavior. */
   status?: (typeof CREATE_ITEM_STATUSES)[number];
+  /** THI-4905: which surface created the listing — "mcp" (tools/chat), "web"
+   *  (platform web app), "import" (bulk/import scripts). Absent = "mcp" so
+   *  every existing caller stays byte-identical; the enum is closed
+   *  (docs/metrics.md). This value feeds ONLY the opt-in PostHog event — it
+   *  is never persisted and never logged. */
+  source?: ListingSource;
 }
 
 /** Thrown by updateItem when a status change violates the ADR-0010 transition
@@ -362,6 +369,13 @@ export async function createItem(input: CreateItemInput): Promise<ItemRow> {
   // THI-112 (H4.2): successful listing create — seller id only, never the
   // title/description (no-payload rule in docs/security.md §6).
   logSecurityEvent({ type: "listing_write", action: "create", outcome: "success" }, { sellerId: input.seller_id });
+
+  // THI-4905: opt-in PostHog listing_created — fire-and-forget, gated on
+  // POSTHOG_API_KEY; fixed shape { category, source, visible }, distinct_id
+  // = seller UUID (docs/metrics.md). Emitted only after the INSERT succeeded;
+  // category is a registry key and source defaults to "mcp" for callers that
+  // predate the field (tools.ts, chat.ts, wanted-responses.ts, seed script).
+  trackListingCreated(input.seller_id, input.category, input.source ?? "mcp", visibleInFeeds(rows[0]));
 
   // THI-360 §6, publish transition 1 of 2 (PR 3): a create that is already
   // feed-visible (photo attached at create — THI-308 photo-gated visibility)

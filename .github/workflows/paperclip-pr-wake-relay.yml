@@ -32,9 +32,14 @@ on:
 permissions: {}
 
 concurrency:
-  group: paperclip-pr-wake-relay
-  # Bursts collapse to the newest event; the router run re-derives full
-  # gate state from GitHub, so dropped intermediates are safe.
+  # Keyed per event-type + PR/branch (THI-5883): a check_suite burst must
+  # not cancel an in-flight push-to-main run. With the single shared
+  # group, the #788 merge burst (~2026-12-26T00:07Z) cancelled the
+  # push-to-main relay run and swallowed its BEHIND wake. Within one
+  # (event-type, PR) group, bursts still collapse to the newest event;
+  # the router run re-derives full gate state from GitHub, so dropped
+  # intermediates are safe.
+  group: paperclip-pr-wake-relay-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.check_suite.pull_requests[0].number || github.ref_name }}
   cancel-in-progress: true
 
 jobs:

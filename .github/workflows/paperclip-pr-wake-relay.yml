@@ -1,0 +1,106 @@
+name: Paperclip PR wake relay
+
+# THI-5520 (board D5, 2026-12-24) — event-driven agent wakes.
+#
+# Relays PR lifecycle events (review_requested, review approved, pushes to
+# open PR branches, required-check completions on PR heads, pushes to main)
+# to the Paperclip "PR event wake router" routine's webhook trigger, so the
+# right owner (reviewer / merge owner / author) is woken in minutes instead
+# of by the retired 30-min review-queue driver, hourly merge-gate heal sweep,
+# per-issue merge-watch monitors and author-unblock polling.
+#
+# WAKES ONLY: this workflow never changes merge authority, required checks,
+# or any gate (board D5 constraint).
+#
+# Secrets: PAPERCLIP_PR_WAKE_FIRE_URL + PAPERCLIP_PR_WAKE_TOKEN (repo secrets;
+# the trigger secret lives only in GitHub Secrets, never in the tree).
+#
+# Rollback: `gh workflow disable paperclip-pr-wake-relay.yml -R <repo>` and
+# resume the polling routines per the inventory + resume commands on THI-5520.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [review_requested, synchronize]
+  pull_request_review:
+    types: [submitted]
+  check_suite:
+    types: [completed]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: paperclip-pr-wake-relay
+  # Bursts collapse to the newest event; the router run re-derives full
+  # gate state from GitHub, so dropped intermediates are safe.
+  cancel-in-progress: true
+
+jobs:
+  fire:
+    name: Relay event to Paperclip
+    # self-hosted: the runner shares the host/tailnet with the Paperclip API —
+    # GitHub-hosted runners cannot reach it. self-hosted also burns zero
+    # hosted Actions minutes (THI-5366 free-tier target).
+    runs-on: [self-hosted]
+    timeout-minutes: 5
+    if: >-
+      ${{ (github.event_name != 'pull_request_review' || github.event.review.state == 'approved')
+          && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository)
+          && (github.event_name != 'check_suite' || github.event.check_suite.pull_requests[0].number > 0) }}
+    steps:
+      - name: Fire webhook trigger
+        env:
+          PC_HOOK_URL: ${{ secrets.PAPERCLIP_PR_WAKE_FIRE_URL }}
+          PC_HOOK_TOKEN: ${{ secrets.PAPERCLIP_PR_WAKE_TOKEN }}
+          REPO: ${{ github.repository }}
+          EV: ${{ github.event_name }}
+          EV_ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.check_suite.head_branch || github.ref_name }}
+          REVIEW_STATE: ${{ github.event.review.state }}
+          SENDER: ${{ github.event.sender.login }}
+          HEAD_SHA: ${{ github.event.check_suite.head_sha || github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          payload=$(jq -n \
+            --arg repo "$REPO" --arg ev "$EV" --arg act "$EV_ACTION" --arg pr "$PR" \
+            --arg branch "$BRANCH" --arg rev "$REVIEW_STATE" --arg snd "$SENDER" \
+            --arg sha "$HEAD_SHA" \
+            '{relay: "pr-wake", repo: $repo, ghEvent: $ev,
+              action: (if $act == "" then null else $act end),
+              pr: (if $pr == "" then null else ($pr | tonumber) end),
+              branch: (if $branch == "" then null else $branch end),
+              reviewState: (if $rev == "" then null else $rev end),
+              sender: (if $snd == "" then null else $snd end),
+              headSha: (if $sha == "" then null else $sha end),
+              ts: (now | todateiso8601)}')
+          metrics=$(curl -sS --connect-timeout 5 --max-time 45 -o /tmp/pc-pr-wake-resp \
+            -w '%{http_code} %{time_connect}' \
+            -X POST -H "Authorization: Bearer $PC_HOOK_TOKEN" \
+            -H 'Content-Type: application/json' \
+            --data-binary "$payload" "$PC_HOOK_URL") || { echo "curl failed exit=$?"; }
+          [ -n "$metrics" ] || metrics="000 0"
+          code=${metrics%% *}
+          tconn=${metrics##* }
+          echo "paperclip fire http=$code time_connect=$tconn resp=$(head -c 200 /tmp/pc-pr-wake-resp 2>/dev/null || true)"
+          # Paperclip's fire endpoint answers HTTP 500 AFTER a successful
+          # enqueue (response-serialization bug), and under host CPU
+          # saturation (THI-5509) it stalls with NO response at all — even on
+          # the 401 path (diagnostic evidence 2026-12-24, THI-5520), so an
+          # enqueue may still complete after the client gives up.
+          # Tolerated: 2xx, 500, and response-phase timeouts (TCP+TLS
+          # established => time_connect > 0); the kept review-machine sweep
+          # (D5 watchdog) covers wakes lost to a stall. Fail loudly: no
+          # connection at all, 401/403, any other status.
+          case "$code" in
+            200|201|202|204|500) exit 0 ;;
+            000)
+              if [ "$(awk -v t="$tconn" 'BEGIN { print (t + 0 > 0) ? 1 : 0 }')" = 1 ]; then
+                echo "::warning::Paperclip fire stalled after connect (http=000); wake may be lost — review-machine sweep is the backstop (THI-5520)"
+                exit 0
+              fi
+              echo "::error::Paperclip fire failed: connection never established (time_connect=$tconn)" ; exit 1 ;;
+            *) echo "::error::Paperclip fire failed (http=$code)" ; exit 1 ;;
+          esac

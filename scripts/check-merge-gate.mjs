@@ -75,7 +75,38 @@
  *      addendum). Re-introducing v1 requires a new gated PR (Security
  *      review + CEO sign-off); it can never happen by reverting a
  *      constant.
- *   8. `--verify-pr <n>` (THI-2394): single-PR pre-merge coverage verdict —
+ *   9. Gate-integrity v2 (THI-5987): three detection classes added on top of
+ *      the per-PR reconstruction above:
+ *      a. DIRECT PUSH: every `main` commit in the window must be associated
+ *         with at least one PR (`GET /commits/{sha}/pulls`); a commit with
+ *         none landed outside the merge SOP and is reported with marker
+ *         `gate-direct-push sha=<sha>`. Limitation: a force-push that
+ *         rewrites main history hides the pre-rewrite SHAs from this list
+ *         (the rewrite itself is not detectable post-hoc from the commits
+ *         API); the desync + zero-valid-approval checks remain the controls
+ *         for rewritten-head merges.
+ *      b. DRIVER BYPASS — merge actor: `merged_by` of every merged PR in the
+ *         window must be in MERGE_ACTOR_ALLOWLIST (the sanctioned merge
+ *         identities); any other merger is reported with marker
+ *         `gate-driver-bypass pr=<n>`.
+ *      c. DRIVER BYPASS — privileged workflow actor: runs of
+ *         PRIVILEGED_WORKFLOWS in the window must have been triggered by an
+ *         allowlisted actor; schedule-event runs are exempt (no human actor
+ *         exists). Violations carry marker `gate-driver-bypass run=<id>`.
+ *      Branch-protection mutations themselves are not observable from this
+ *      runtime (the org audit log is not available on the current plan and
+ *      the Actions GITHUB_TOKEN cannot read protection config — see the
+ *      drift-check limitation below); the checks above catch the *effects*
+ *      of such mutations on any merged commit or PR.
+ *   10. Board relay (THI-5987 AC4): when a run reports NEW findings to the
+ *      tracking issue (never on dry-run, never for already-reported
+ *      markers), it also fires the Paperclip "Gate-integrity alert router"
+ *      webhook (PAPERCLIP_GATE_WATCH_FIRE_URL + PAPERCLIP_GATE_WATCH_TOKEN
+ *      repo secrets) so a board card exists within the same polling cycle.
+ *      The fire is best-effort and never crashes the scan: findings are
+ *      already durably recorded on the tracking issue. Unset secrets =
+ *      relay disabled (log line only).
+ *   11. `--verify-pr <n>` (THI-2394): single-PR pre-merge coverage verdict —
  *      the mechanical pre-merge step of the public raw-merge SOP (ADR 0007;
  *      THI-2385 scope ruling: on the public repo the sanctioned path is
  *      branch protection + pre-merge coverage verification, raw `gh pr
@@ -108,7 +139,9 @@
  *      retired set lives only in this file; the gate/freeze ACTIVE sets stay
  *      byte-identical (check-merge-freeze.mjs untouched).
  *
- * Uses only the workflow's built-in GITHUB_TOKEN — no secrets, no PATs.
+ * Uses the workflow's built-in GITHUB_TOKEN for all GitHub reads/writes; the
+ * only secrets are the two board-relay variables above (alerting-only,
+ * best-effort, unset = relay disabled). No PATs.
  *
  * Usage:
  *   node scripts/check-merge-gate.mjs [--from ISO --to ISO] [--dry-run]
@@ -134,6 +167,23 @@ const OVERLAP_MS = 10 * 60 * 1000; // re-scan margin between consecutive runs
 const FALLBACK_WINDOW_H = 24; // used when no prior successful run exists
 const MAX_PAGES = 20;
 const BOT_LOGINS = new Set(["github-actions[bot]"]);
+
+// --- gate-integrity v2 (THI-5987) ---
+// Sanctioned merge/trigger identities. All agent merges run as `isaac1972`
+// (the shared writable identity); the two human board members merge as
+// themselves. Anything else merging to main or triggering a privileged
+// workflow is outside the documented driver flow (ADR 0007 merge SOP; the
+// THI-2385 CTO ruling keeps raw `gh pr merge` sanctioned for the author
+// identity only).
+const MERGE_ACTOR_ALLOWLIST = new Set(["isaac1972", "fedealconada"]);
+// Workflows whose runs perform privileged actions (deploys, publishes); a
+// trigger from outside the allowlist is a driver-bypass signal.
+const PRIVILEGED_WORKFLOWS = ["deploy.yml", "publish-mcp.yml"];
+// Paperclip board relay (AC4): fire URL + bearer token live only in repo
+// secrets; both unset/empty = relay disabled.
+const GATE_WATCH_FIRE_URL = process.env.PAPERCLIP_GATE_WATCH_FIRE_URL ?? "";
+const GATE_WATCH_TOKEN = process.env.PAPERCLIP_GATE_WATCH_TOKEN ?? "";
+const GATE_WATCH_TIMEOUT_MS = 10_000;
 
 // ADR 0007, Decision 7 (THI-1641): bot approvals submitted at or after this
 // time must cite the verdict on the review issue; the cited timestamp must
@@ -358,6 +408,114 @@ async function listMergedPRs(fromMs, toMs) {
     );
   }
   return out;
+}
+
+// ------------------------------------------------------------- v2 (THI-5987)
+
+/** Commits on `main` in [fromMs, toMs] (commit-date windowing; the 10-min
+ * overlap margin plus marker dedupe make boundary skew harmless). */
+async function listMainCommits(fromMs, toMs) {
+  const out = [];
+  let truncated = false;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const qs = new URLSearchParams({ sha: BASE_BRANCH, since: new Date(fromMs).toISOString(), until: new Date(toMs).toISOString(), per_page: "100", page: String(page) });
+    const res = await api(`/repos/${REPO}/commits?${qs}`);
+    if (!res.ok) throw new Error(`GET commits -> HTTP ${res.status}`);
+    if (!Array.isArray(res.json)) throw new Error("GET commits -> malformed page body (expected an array)");
+    const batch = res.json;
+    if (!batch.length) break;
+    out.push(...batch);
+    if (batch.length < 100) break;
+    if (page === MAX_PAGES) truncated = true;
+  }
+  if (truncated) {
+    console.error(`gate-integrity: warning: main commit list truncated at MAX_PAGES=${MAX_PAGES} (${out.length} commits in window) — results may be incomplete`);
+  }
+  return out;
+}
+
+/** Direct-push findings (THI-5987 AC1): main commits with NO associated PR.
+ * `GET /commits/{sha}/pulls` lists every PR whose head contains the commit
+ * (verified live: PR merges list assoc=1, direct pushes list assoc=0). */
+export async function directPushFindings(fromMs, toMs) {
+  const commits = await listMainCommits(fromMs, toMs);
+  const findings = [];
+  for (const c of commits) {
+    const res = await api(`/repos/${REPO}/commits/${c.sha}/pulls`);
+    if (!res.ok) throw new Error(`GET commits/${c.sha.slice(0, 12)}/pulls -> HTTP ${res.status}`);
+    if (!Array.isArray(res.json)) throw new Error(`GET commits/${c.sha.slice(0, 12)}/pulls -> malformed body`);
+    if (res.json.length === 0) {
+      findings.push({
+        sha: c.sha,
+        author: c.author?.login ?? c.commit?.author?.email ?? "?",
+        date: c.commit?.committer?.date ?? c.commit?.author?.date ?? "?",
+        message: (c.commit?.message ?? "").split("\n")[0].slice(0, 120),
+      });
+    }
+  }
+  return findings;
+}
+
+/** Driver-bypass: merge-actor + privileged-workflow-actor findings
+ * (THI-5987 AC3). `prs` are the window's merged PRs; every PR gets one
+ * single-PR read (the list endpoint returns merged_by: null for merged PRs
+ * — enrichMergedBy pattern). */
+export async function driverBypassFindings(prs, fromMs, toMs) {
+  const findings = [];
+  for (const pr of prs) {
+    const res = await api(`/repos/${REPO}/pulls/${pr.number}`);
+    const actor = res.ok && res.json?.merged_by?.login ? res.json.merged_by.login : "?";
+    if (!MERGE_ACTOR_ALLOWLIST.has(actor)) {
+      findings.push({ kind: "merge-actor", number: pr.number, merged_at: pr.merged_at, actor });
+    }
+  }
+  const since = new Date(fromMs).toISOString();
+  const until = new Date(toMs).toISOString();
+  for (const wf of PRIVILEGED_WORKFLOWS) {
+    const qs = new URLSearchParams({ created: `${since}..${until}`, per_page: "100" });
+    const res = await api(`/repos/${REPO}/actions/workflows/${wf}/runs?${qs}`);
+    if (!res.ok) {
+      // A missing/disabled workflow is not a bypass signal; a real API failure
+      // on an existing workflow is operational and should not pass silently.
+      if (res.status !== 404) throw new Error(`GET actions/workflows/${wf}/runs -> HTTP ${res.status}`);
+      continue;
+    }
+    for (const run of res.json?.workflow_runs ?? []) {
+      if (run.event === "schedule") continue; // no human actor exists on schedule events
+      const actor = run.actor?.login ?? "?";
+      if (!MERGE_ACTOR_ALLOWLIST.has(actor)) {
+        findings.push({ kind: "wf-actor", run: run.id, workflow: wf, event: run.event, actor, date: run.created_at });
+      }
+    }
+  }
+  return findings;
+}
+
+/** Board relay (THI-5987 AC4): best-effort webhook fire to the Paperclip
+ * "Gate-integrity alert router" routine. Never throws — the finding is
+ * already durably recorded on the tracking issue when this runs. */
+export async function fireGateWatch(payload) {
+  if (!GATE_WATCH_FIRE_URL || !GATE_WATCH_TOKEN) {
+    console.log("gate-integrity: board relay disabled (secrets unset) — tracking issue is the only alert record");
+    return { fired: false };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), GATE_WATCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(GATE_WATCH_FIRE_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${GATE_WATCH_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ relay: "gate-integrity", ...payload }),
+      signal: ctrl.signal,
+    });
+    console.log(`gate-integrity: board relay -> HTTP ${res.status}`);
+    return { fired: res.ok, status: res.status };
+  } catch (err) {
+    console.error(`gate-integrity: board relay failed (non-fatal): ${err.message}`);
+    return { fired: false, error: err.message };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Latest decisional review per reviewer (PENDING/COMMENTED are transparent;
@@ -840,7 +998,7 @@ const fingerprint = (drift) =>
 
 // ---------------------------------------------------------------- reporting
 
-function printReport(window_, prs, violations, details, protection, drift, args, citations, headCoverage, desync) {
+function printReport(window_, prs, violations, details, protection, drift, args, citations, headCoverage, desync, directPushes = [], bypass = []) {
   const lines = [];
   lines.push(`gate-integrity: window ${window_.from} → ${window_.to} (${window_.source})`);
   lines.push(`gate-integrity: scanned ${prs.length} merged PRs on ${BASE_BRANCH}`);
@@ -872,6 +1030,16 @@ function printReport(window_, prs, violations, details, protection, drift, args,
       ? `gate-integrity: FLAGGED ${desync.length} merge(s) with a pull-ref desync signature — merged tip != recorded PR head (rule v2 S0-equivalent): ${desync.map((d) => `#${d.number}`).join(", ")}`
       : "gate-integrity: no desync-signature merges",
   );
+  lines.push(
+    directPushes.length
+      ? `gate-integrity: FLAGGED ${directPushes.length} direct push(es) to ${BASE_BRANCH} with no associated PR (merge SOP bypass): ${directPushes.map((d) => d.sha.slice(0, 12)).join(", ")}`
+      : "gate-integrity: no direct pushes outside the merge SOP",
+  );
+  lines.push(
+    bypass.length
+      ? `gate-integrity: FLAGGED ${bypass.length} driver-bypass event(s) (non-allowlisted merge/trigger actor): ${bypass.map((b) => (b.number ? `#${b.number}` : `run ${b.run}`)).join(", ")}`
+      : "gate-integrity: no driver-bypass events",
+  );
   if (protection.state === "read") {
     lines.push(drift.length ? `gate-integrity: branch protection DRIFTED from ADR 0007 baseline` : "gate-integrity: branch protection matches ADR 0007 baseline");
   } else if (protection.state === "unprotected") {
@@ -891,7 +1059,7 @@ function printReport(window_, prs, violations, details, protection, drift, args,
   }
 }
 
-function alertBody(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, desync) {
+function alertBody(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, desync, directPushes = [], bypass = []) {
   const runLink =
     process.env.GITHUB_SERVER_URL && process.env.GITHUB_RUN_ID
       ? `${process.env.GITHUB_SERVER_URL}/${REPO}/actions/runs/${process.env.GITHUB_RUN_ID}`
@@ -905,6 +1073,8 @@ function alertBody(window_, prs, violations, details, protection, drift, fp, cit
   out.push(`- **Merged with zero valid approvals:** ${violations.length}`);
   out.push(`- **Merged head not covered by a body-pinned SHA:** ${headCoverage?.length ?? 0}`);
   out.push(`- **Desync-signature merges (merged tip != recorded PR head, rule v2):** ${desync?.length ?? 0}`);
+  out.push(`- **Direct pushes to \`${BASE_BRANCH}\` with no associated PR (v2):** ${directPushes?.length ?? 0}`);
+  out.push(`- **Driver-bypass events — non-allowlisted merge/trigger actor (v2):** ${bypass?.length ?? 0}`);
   out.push(
     `- **Branch protection on \`${BASE_BRANCH}\`:** ${
       protection.state === "read"
@@ -1059,6 +1229,47 @@ function alertBody(window_, prs, violations, details, protection, drift, fp, cit
         ` PRs merged under it). Merges made while the gate was relaxed are individually detectable by this control.`,
     );
   }
+  if (directPushes?.length) {
+    out.push("");
+    out.push(`### Direct pushes to \`${BASE_BRANCH}\` with no associated PR (gate-integrity v2, THI-5987)`);
+    out.push("");
+    out.push("| Commit | Pushed (UTC) | Author | Subject |",
+    );
+    out.push("|---|---|---|---|");
+    for (const d of directPushes) {
+      out.push(`| \`${d.sha.slice(0, 12)}\` | ${d.date} | ${d.author} | ${d.message.replace(/\|/g, "\\|")} |`);
+      out.push(`<!-- gate-direct-push sha=${d.sha.slice(0, 7)} -->`);
+    }
+    out.push("");
+    out.push(
+      "Every commit on `main` must arrive through a pull request (ADR 0007 merge SOP; branch protection enforces " +
+        "this for non-admins). A commit with no associated PR reached `main` outside the SOP — direct push, admin " +
+        "bypass, or protection flip. Alerts deduplicate per commit marker (`gate-direct-push sha=<short-sha>`). " +
+        "Do not revert automatically: verify the diff, open a retroactive PR/review if it is legitimate, file an " +
+        "incident otherwise (ADR 0007 remediation pattern).",
+    );
+  }
+  if (bypass?.length) {
+    out.push("");
+    out.push("### Driver-bypass events — actor outside the sanctioned merge/trigger set (gate-integrity v2, THI-5987)");
+    out.push("");
+    out.push("| Kind | Ref | When (UTC) | Actor | Event |",
+    );
+    out.push("|---|---|---|---|---|");
+    for (const b of bypass) {
+      const ref = b.number ? `#${b.number}` : `run ${b.run} (${b.workflow})`;
+      const when = b.merged_at ?? b.date ?? "?";
+      out.push(`| ${b.kind} | ${ref} | ${when} | ${b.actor} | ${b.event ?? "merge"} |`);
+      out.push(`<!-- gate-driver-bypass ${b.number ? `pr=${b.number}` : `run=${b.run}`} -->`);
+    }
+    out.push("");
+    out.push(
+      "Sanctioned drivers are `isaac1972` (shared writable identity used by the agent driver per THI-36/THI-705) " +
+        "and the two human board members (`isaac1972`, `fedealconada`). Any other identity merging a PR or " +
+        "triggering a privileged workflow (deploy/publish) acted outside the documented driver flow. Verify the " +
+        "actor's authority before treating it as an incident; alerts deduplicate per `gate-driver-bypass` marker.",
+    );
+  }
   return out.join("\n");
 }
 
@@ -1076,13 +1287,15 @@ async function findTrackingIssue() {
  * table (one alert per PR — Security-confirmed). `gate-desync pr=<n>` (rule
  * v2) behaves identically for desync findings. */
 export function collectMarkers(texts) {
-  const markers = { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set() };
+  const markers = { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set(), directPush: new Set(), bypass: new Set() };
   for (const text of texts) {
     for (const m of text.matchAll(/gate-violation pr=(\d+)/g)) markers.prs.add(Number(m[1]));
     for (const m of text.matchAll(/gate-config-drift fingerprint=([0-9a-f]+)/g)) markers.fingerprints.add(m[1]);
     for (const m of text.matchAll(/gate-verdict-citation pr=(\d+)/g)) markers.citations.add(Number(m[1]));
     for (const m of text.matchAll(/gate-head-coverage pr=(\d+)/g)) markers.headCoverage.add(Number(m[1]));
     for (const m of text.matchAll(/gate-desync pr=(\d+)/g)) markers.desync.add(Number(m[1]));
+    for (const m of text.matchAll(/gate-direct-push sha=([0-9a-f]{7,40})/g)) markers.directPush.add(m[1]);
+    for (const m of text.matchAll(/gate-driver-bypass (?:pr=(\d+)|run=(\d+))/g)) markers.bypass.add(m[1] ?? m[2]);
   }
   return markers;
 }
@@ -1102,7 +1315,7 @@ async function reportedMarkers(issue) {
  * the zero-valid-approval list (THI-1989: one alert per PR; the coverage/
  * desync alert is strictly more informative). Drift is filtered by the
  * caller (fingerprint). */
-export function selectNewFindings(markers, violations, citations, headCoverage, desync = []) {
+export function selectNewFindings(markers, violations, citations, headCoverage, desync = [], directPushes = [], bypass = []) {
   const flaggedNow = new Set([...headCoverage.map((h) => h.number), ...desync.map((d) => d.number)]);
   const noDesync = markers.desync ?? new Set();
   return {
@@ -1110,10 +1323,12 @@ export function selectNewFindings(markers, violations, citations, headCoverage, 
     citations: citations.filter((c) => !markers.citations.has(c.number)),
     headCoverage: headCoverage.filter((h) => !markers.headCoverage.has(h.number)),
     desync: desync.filter((d) => !noDesync.has(d.number)),
+    directPushes: directPushes.filter((d) => !markers.directPush.has(d.sha.slice(0, 7))),
+    bypass: bypass.filter((b) => !markers.bypass.has(String(b.number ?? b.run))),
   };
 }
 
-async function deliver(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, dryRun, desync) {
+async function deliver(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, dryRun, desync, directPushes = [], bypass = []) {
   if (dryRun) {
     console.log("gate-integrity: dry run — no issue writes");
     return { reported: false };
@@ -1121,15 +1336,16 @@ async function deliver(window_, prs, violations, details, protection, drift, fp,
   const issue = await findTrackingIssue();
   const markers = issue
     ? await reportedMarkers(issue)
-    : { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set() };
-  const { violations: newViolations, citations: newCitations, headCoverage: newHeadCoverage, desync: newDesync } =
-    selectNewFindings(markers, violations, citations, headCoverage, desync);
+    : { prs: new Set(), fingerprints: new Set(), citations: new Set(), headCoverage: new Set(), desync: new Set(), directPush: new Set(), bypass: new Set() };
+  const { violations: newViolations, citations: newCitations, headCoverage: newHeadCoverage, desync: newDesync, directPushes: newDirectPushes, bypass: newBypass } =
+    selectNewFindings(markers, violations, citations, headCoverage, desync, directPushes, bypass);
   const newDrift = drift.length && !markers.fingerprints.has(fp) ? drift : [];
-  if (!newViolations.length && !newDrift.length && !newCitations.length && !newHeadCoverage.length && !newDesync.length) {
+  if (!newViolations.length && !newDrift.length && !newCitations.length && !newHeadCoverage.length && !newDesync.length && !newDirectPushes.length && !newBypass.length) {
     console.log(issue ? `gate-integrity: findings already reported on #${issue.number} — nothing to do` : "gate-integrity: nothing to report");
     return { reported: false };
   }
-  const body = alertBody(window_, prs, newViolations, details, protection, newDrift, fp, newCitations, newHeadCoverage, newDesync);
+  const body = alertBody(window_, prs, newViolations, details, protection, newDrift, fp, newCitations, newHeadCoverage, newDesync, newDirectPushes, newBypass);
+  let issueNumber;
   if (!issue) {
     const res = await fetch(`${API}/repos/${REPO}/issues`, {
       method: "POST",
@@ -1139,16 +1355,43 @@ async function deliver(window_, prs, violations, details, protection, drift, fp,
     if (!res.ok) throw new Error(`issue create -> HTTP ${res.status}`);
     const created = await res.json();
     console.log(`gate-integrity: opened tracking issue #${created.number}`);
-    return { reported: true, issue: created.number };
+    issueNumber = created.number;
+  } else {
+    const res = await fetch(`${API}/repos/${REPO}/issues/${issue.number}/comments`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+    if (!res.ok) throw new Error(`issue comment -> HTTP ${res.status}`);
+    console.log(`gate-integrity: appended alert to tracking issue #${issue.number}`);
+    issueNumber = issue.number;
   }
-  const res = await fetch(`${API}/repos/${REPO}/issues/${issue.number}/comments`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${TOKEN}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
-    body: JSON.stringify({ body }),
+  // Board relay (THI-5987 AC4): fire only after the finding is durably
+  // recorded on the tracking issue; best-effort, never fatal.
+  const relay = await fireGateWatch({
+    repo: REPO,
+    trackingIssue: issueNumber,
+    window: { from: window_.from, to: window_.to },
+    findingClasses: [
+      ...(newViolations.length ? ["zero-valid-approval"] : []),
+      ...(newDrift.length ? ["protection-drift"] : []),
+      ...(newCitations.length ? ["verdict-citation"] : []),
+      ...(newHeadCoverage.length ? ["head-coverage"] : []),
+      ...(newDesync.length ? ["desync"] : []),
+      ...(newDirectPushes.length ? ["direct-push"] : []),
+      ...(newBypass.length ? ["driver-bypass"] : []),
+    ],
+    counts: {
+      zeroValidApprovals: newViolations.length,
+      protectionDrift: newDrift.length,
+      verdictCitation: newCitations.length,
+      headCoverage: newHeadCoverage.length,
+      desync: newDesync.length,
+      directPush: newDirectPushes.length,
+      driverBypass: newBypass.length,
+    },
   });
-  if (!res.ok) throw new Error(`issue comment -> HTTP ${res.status}`);
-  console.log(`gate-integrity: appended alert to tracking issue #${issue.number}`);
-  return { reported: true, issue: issue.number };
+  return { reported: true, issue: issueNumber, relay };
 }
 
 // ---------------------------------------------------------------- main
@@ -1184,6 +1427,9 @@ export async function main(argv = process.argv.slice(2)) {
     const headCoverage = [];
     const desync = [];
     const details = [];
+    // v2 (THI-5987): collect alongside the per-PR reconstruction so one
+    // alert covers everything in the window.
+    const [directPushes, bypass] = await Promise.all([directPushFindings(fromMs, toMs), driverBypassFindings(prs, fromMs, toMs)]);
     for (const pr of prs) {
       const mergedMs = Date.parse(pr.merged_at);
       // Rule v2 is v2-ONLY (THI-4198): push evidence and the merge commit are
@@ -1238,13 +1484,13 @@ export async function main(argv = process.argv.slice(2)) {
     const drift = driftEntries(protection);
     const fp = drift.length ? fingerprint(drift) : "";
 
-    printReport(window_, prs, violations, details, protection, drift, args, citations, headCoverage, desync);
+    printReport(window_, prs, violations, details, protection, drift, args, citations, headCoverage, desync, directPushes, bypass);
 
-    await deliver(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, args.dryRun, desync);
+    await deliver(window_, prs, violations, details, protection, drift, fp, citations, headCoverage, args.dryRun, desync, directPushes, bypass);
 
     if (
       args.failOnFindings &&
-      (violations.length || drift.length || citations.length || headCoverage.length || desync.length || protection.state !== "read")
+      (violations.length || drift.length || citations.length || headCoverage.length || desync.length || directPushes.length || bypass.length || protection.state !== "read")
     )
       return 1;
     return 0;

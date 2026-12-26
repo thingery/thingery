@@ -218,6 +218,39 @@ describe("classifyPr (rule 1 hold + rule 2 BEHIND)", () => {
     expect(v.allowToLand).toBe(true);
   });
 
+  test("REGRESSION (THI-5899 window supremacy): a PR with its own active gate still holds while the window names another PR", () => {
+    // Pre-fix this read ALLOW (gate.active ||) — landing it would advance main
+    // and void the windowed PR's fresh head-pinned approval.
+    const ownGate = gateFromReviews([botApproval(`Head ${HEAD} pinned.`)], HEAD);
+    const v = classifyPr(509, { pr: pr("clean"), gate: ownGate, gatesOnOtherPrs: [otherGate], win, nowMs: now });
+    expect(v.allowToLand).toBe(false);
+    expect(v.holdReasons.map((r) => r.kind)).toEqual(["rule1-gate", "rule1-window"]);
+  });
+
+  test("REGRESSION (THI-5899 window supremacy): an open window without gatedPr freezes even own-gate PRs", () => {
+    const bareWin = parseWindowFile(JSON.stringify({ active: true, until: "2026-12-04T02:25:00Z", openedBy: "devops" })).window;
+    const ownGate = gateFromReviews([botApproval(`Head ${HEAD} pinned.`)], HEAD);
+    const v = classifyPr(509, { pr: pr("clean"), gate: ownGate, gatesOnOtherPrs: [], win: bareWin, nowMs: now });
+    expect(v.allowToLand).toBe(false);
+    expect(v.holdReasons.map((r) => r.kind)).toEqual(["rule1-window"]);
+  });
+
+  test("outside an open window an own-gate PR may land (default ordering unchanged)", () => {
+    const ownGate = gateFromReviews([botApproval(`Head ${HEAD} pinned.`)], HEAD);
+    const v = classifyPr(509, { pr: pr("clean"), gate: ownGate, gatesOnOtherPrs: [], win: null, nowMs: now });
+    expect(v.allowToLand).toBe(true);
+    expect(v.holdReasons).toHaveLength(0);
+  });
+
+  test("an expired window falls back to the default ordering (own gate active → may land)", () => {
+    const ownGate = gateFromReviews([botApproval(`Head ${HEAD} pinned.`)], HEAD);
+    const after = Date.parse("2026-12-04T02:30:00Z");
+    const v = classifyPr(509, { pr: pr("clean"), gate: ownGate, gatesOnOtherPrs: [], win, nowMs: after });
+    expect(v.allowToLand).toBe(true);
+    expect(v.holdReasons).toHaveLength(0);
+    expect(v.windowExpired).toBe(true);
+  });
+
   test("BEHIND blocks even the gated/named PR (rule 2, THI-2650 actionable form)", () => {
     const v = classifyPr(508, { pr: pr("behind"), gate: { active: false }, gatesOnOtherPrs: [], win, nowMs: now });
     expect(v.holdReasons.map((r) => r.kind)).toEqual(["rule2-behind"]);

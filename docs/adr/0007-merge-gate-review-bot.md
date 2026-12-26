@@ -1534,3 +1534,14 @@ branch-protection changes, breaking option (d)'s "no GitHub change needed" prope
 human verdicts that are not coming (0/204 in 48h). (iv) Widening `reviewer2`'s token
 with Contents "for flexibility" — would break the never-authors structural guarantee;
 rejected permanently.
+
+## Superseded for the MVP phase (board decision 2026-12-26)
+
+While Thingery is an MVP with no users, pre-merge review is dropped in every tier: no
+`thingery-review-machine` approval, no Security verdict, no board card. The `gate-coverage`
+and `merge-freeze` checks and the `gate-integrity` detector are retired, and their scripts
+are removed. A PR merges once the required automated checks pass (`verify`,
+`Secret scan (gitleaks)`, `no-private-paths`, PR added-line content markers). A weekly
+Security routine audits every merged PR after the fact. The decisions above stay on record
+as the model to restore when Thingery has real users or real money flowing. Restoring it
+means reverting the PR that removed the gates.

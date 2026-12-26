@@ -29,14 +29,14 @@ box without explicit board go (THI-5509 hold).
 
 - Every workflow carries a top-level `concurrency` group:
   - PR lanes (ci.yml, actions-security-lint, content-marker-scan,
-    no-private-paths, gate-coverage): group per ref, `cancel-in-progress`
+    no-private-paths): group per ref, `cancel-in-progress`
     on `pull_request` only — superseded PR runs cancel; main pushes and
     schedules queue, never cancel (no merged commit loses CI).
   - Release/deploy lanes (deploy.yml `group: deploy`, publish-mcp):
     `cancel-in-progress: false` — a deploy/publish is never cancelled
     mid-flight.
-  - Scheduled watchdogs (gate-integrity, pipeline-watchdog, mirror-*, and
-    merge-freeze/deps-audit-sweep): one workflow-wide group, no cancel.
+  - Scheduled watchdogs (pipeline-watchdog, mirror-*, and
+    deps-audit-sweep): one workflow-wide group, no cancel.
 - E2E/test workers stay capped as before (Playwright `workers=2` is the
   platform repo's cap; this repo's suites run single-job).
 - Scheduled pile-ups are spaced by design (cron offsets documented in each
@@ -54,7 +54,6 @@ display names, and only `runs-on` changed:
 | `Secret scan (gitleaks)` | ci.yml `secrets` |
 | `no-private-paths` | no-private-paths.yml `no-private-paths` |
 | `PR added-line content markers (docs/, scripts/)` | content-marker-scan.yml `pr-scan` |
-| `gate-coverage` | gate-coverage.yml `gate-coverage` |
 
 Security gates (gitleaks, content markers, no-private-paths, tracked-tree
 guard, zizmor/actionlint, workflow-interpolation) still run on **every PR**,

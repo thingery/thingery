@@ -24,7 +24,14 @@ for CI, then re-verify at the refreshed head. Each PR also carries a
 `merge-freeze / Freeze/gate verdict` check (advisory: green-with-warnings;
 red only after enforcement activates), and the hourly `merge-freeze` announce
 posts state transitions to the **"Merge-freeze state"** tracking issue in
-this repo.
+this repo. With auto-merge armed (`gh pr merge --auto`), the arm-time ALLOW
+verdict is the last freeze check anyone runs: GitHub's own atomic merge moment
+completes the armed PR, and this check stays advisory there. So when a gate or
+authorized window activates (or `ops/merge-freeze.json` changes) while any PR
+is armed, the activating operator must first disable every armed auto-merge
+(`gh pr list --state open --json number,autoMergeRequest` →
+`gh pr merge <n> --disable-auto` each); armed PRs re-arm only after the hold
+clears.
 
 ## Signals (all read-only)
 

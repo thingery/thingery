@@ -1535,7 +1535,7 @@ human verdicts that are not coming (0/204 in 48h). (iv) Widening `reviewer2`'s t
 with Contents "for flexibility" — would break the never-authors structural guarantee;
 rejected permanently.
 
-## Superseded for the MVP phase (board decision 2026-12-26)
+## Superseded for the MVP phase (2026-12-26)
 
 While Thingery is an MVP with no users, pre-merge review is dropped in every tier: no
 `thingery-review-machine` approval, no Security verdict, no board card. The `gate-coverage`

@@ -643,8 +643,10 @@ way to run manual recreates; scripts that invoke compose resolve the same pin vi
 runbook's own recreate step was a bare unpinned `up -d`; run ~80s after the THI-358
 live-key flip completed, it resolved the `sha-local` default, built on-box from the
 `/opt/thingery` working tree with `GIT_COMMIT` empty (healthz `commit: unknown`), and
-recreated the prod app mid-flip. Every `up -d` in this file now exports the running pin
-first — keep it that way: if you add a compose step, copy the export line above.
+recreated the prod app mid-flip. Every app-recreating `up -d` in this file now exports
+the running pin first — the deploy-wrapper arms pin inside the wrapper, and the explicit
+`--build` steps are provenance-stamped (`GIT_COMMIT`/`BUILD_TIME`), so they intentionally
+build on-box — keep it that way: if you add a compose step, copy the export line above.
 
 One-time upgrade note (THI-1706): since the compose network went IPv6-enabled
 (see the `networks:` block in `docker-compose.prod.yml`), the first
@@ -709,10 +711,14 @@ app then cannot resolve the database and `/healthz` goes red.
 - **Do not** just `docker compose restart` the affected services — aliases
   are not re-registered on restart and the failure persists.
 - **Recover:** recreate all services once (idempotent, ~1 min, volumes
-  untouched, same blast radius as a normal deploy), then re-check `DNSNames`
-  and `/healthz` over both IPv4 and IPv6:
+  untouched, same blast radius as a normal deploy). **Export the running image pin
+  first (THI-4985/THI-5061):** this recreate touches `app` too. THI-5019 aborts a
+  fully unpinned compose, but a stale explicit pin (a leftover `.env` rollback tag)
+  still recreates on the wrong image — the export makes the pin explicit. Then re-check
+  `DNSNames` and `/healthz` over both IPv4 and IPv6:
 
   ```bash
+  export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')
   docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml \
     up -d --force-recreate
   curl -4fsS https://thingery.dev/healthz && curl -6fsS https://thingery.dev/healthz
@@ -1251,10 +1257,11 @@ payments and real Connect payouts. Flip only when ALL of the following hold:
    `parseEventNotification`; unset destination secret ⇒ the v2 endpoint
    mounts as a fail-closed 503 stub.
 3. Recreate the app container (env changes need recreation, not rebuild). **Export the
-   running image pin first (THI-4985):** an unpinned `up -d` resolves compose's
-   `${APP_IMAGE_TAG:-sha-local}` default, builds on-box from the working tree with
-   `GIT_COMMIT` empty, and recreates the app on that anonymous build (healthz
-   `commit: unknown`) — the 2026-12-21T19:11Z incident did exactly this mid-flip:
+   running image pin first (THI-4985):** a stale explicit pin (a leftover `.env`
+   rollback tag or the self-host `sha-local` value) recreates the app on the wrong
+   image (healthz `commit: unknown`) — the 2026-12-21T19:11Z incident did exactly this
+   mid-flip (pre-THI-5019, via the then-existing `:-sha-local` default; THI-5019 now
+   aborts fully unpinned compose — the export keeps the pin explicit):
 
    ```bash
    cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && \
@@ -1414,7 +1421,8 @@ never double-reverse.
 **Rollback (documented path back to the kill switch).** Comment out or remove the
 `STRIPE_*` lines in `/opt/thingery/.env`, then
 `cd /opt/thingery && export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://') && docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d`
-(THI-4985: never recreate the app unpinned — the `sha-local` default builds on-box). The app
+(THI-4985: export the running pin first — THI-5019 aborts unpinned compose, but a
+stale `.env` rollback pin recreates on the wrong image). The app
 returns to `payments_not_configured` (new orders are off-platform), the webhook
 endpoint returns to its 503 stub, and live-mode events stop verifying. Orders,
 payment intents, and payouts already created in Stripe **remain real** — a
@@ -1493,7 +1501,8 @@ printf '%s\n' 'REPORT_REVIEW_CREATE_URL=<endpoint URL>' \
   'REPORT_REVIEW_ITEM_URL_TEMPLATE=https://thingery.dev/item/{id}' \
   'REPORT_REVIEW_TIMEOUT_MS=60000' >> .env
 # env changes need a container recreate, not a rebuild; export the running
-# image pin first (THI-4985 — an unpinned up -d recreates app on sha-local):
+# image pin first (THI-4985 — THI-5019 aborts unpinned compose, but a stale
+# .env rollback pin still recreates on the wrong image):
 export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')
 docker compose -f docker-compose.prod.yml -f /opt/thingery-web/docker-compose.web.yml up -d
 ```

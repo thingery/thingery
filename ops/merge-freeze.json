@@ -1,10 +1,8 @@
 {
-  "active": false,
-  "until": "2026-12-25T02:45:00Z",
-  "reason": "landing PR #795 under the merge gate (THI-5654 billing-free CI migration: all 26 hosted jobs -> thinkpad-x270 self-hosted; Security counted review THI-5657 APPROVED @ 043ed00c; GO recorded for the DevOps one-shot window — strict queue-before-flip mechanically impossible while the six queued gated PRs die at hosted allocation)",
-  "gatedPr": 795,
+  "active": true,
+  "until": "2026-12-26T14:15:00Z",
+  "reason": "landing PR #785 (THI-5496, offer_expired 409 map); fresh full machine re-review at fe9468e in flight after NON-pure hop-10 (THI-5886 courier); window protects the review→merge gap from main-side advances voiding the fresh head-pinned approval — strict queue-before-flip mechanically impossible otherwise (THI-2643/THI-5654 precedent, docs/merge-freeze.md)",
+  "gatedPr": 785,
   "openedBy": "devops",
-  "openedAt": "2026-12-25T00:42:28Z",
-  "closedAt": "2026-12-25T00:47:30Z",
-  "closedReason": "PR #795 merged (merge commit 323cdda7) — one-shot window consumed, queue resumes on the self-hosted substrate"
+  "openedAt": "2026-12-26T02:15:00Z"
 }

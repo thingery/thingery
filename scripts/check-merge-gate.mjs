@@ -100,7 +100,7 @@
  *      of such mutations on any merged commit or PR.
  *   10. Board relay (THI-5987 AC4): when a run reports NEW findings to the
  *      tracking issue (never on dry-run, never for already-reported
- *      markers), it also fires the Paperclip "Gate-integrity alert router"
+ *      markers), it also fires the board "Gate-integrity alert router"
  *      webhook (PAPERCLIP_GATE_WATCH_FIRE_URL + PAPERCLIP_GATE_WATCH_TOKEN
  *      repo secrets) so a board card exists within the same polling cycle.
  *      The fire is best-effort and never crashes the scan: findings are
@@ -179,7 +179,7 @@ const MERGE_ACTOR_ALLOWLIST = new Set(["isaac1972", "fedealconada"]);
 // Workflows whose runs perform privileged actions (deploys, publishes); a
 // trigger from outside the allowlist is a driver-bypass signal.
 const PRIVILEGED_WORKFLOWS = ["deploy.yml", "publish-mcp.yml"];
-// Paperclip board relay (AC4): fire URL + bearer token live only in repo
+// Board relay (AC4): fire URL + bearer token live only in repo
 // secrets; both unset/empty = relay disabled.
 const GATE_WATCH_FIRE_URL = process.env.PAPERCLIP_GATE_WATCH_FIRE_URL ?? "";
 const GATE_WATCH_TOKEN = process.env.PAPERCLIP_GATE_WATCH_TOKEN ?? "";
@@ -491,7 +491,7 @@ export async function driverBypassFindings(prs, fromMs, toMs) {
   return findings;
 }
 
-/** Board relay (THI-5987 AC4): best-effort webhook fire to the Paperclip
+/** Board relay (THI-5987 AC4): best-effort webhook fire to the board
  * "Gate-integrity alert router" routine. Never throws — the finding is
  * already durably recorded on the tracking issue when this runs. */
 export async function fireGateWatch(payload) {

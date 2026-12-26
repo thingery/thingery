@@ -115,5 +115,5 @@ ci.yml documents the flip-back inline at the top concurrency block.
 
 ## Platform repo
 
-thingery/platform was already 100% self-hosted (THI-5042/THI-683 lineage);
+The private platform repo was already 100% self-hosted (THI-5042/THI-683 lineage);
 THI-5654 changed nothing there.

@@ -17,7 +17,7 @@ and, as an average + count, on the item page's seller card.
 
 - The approved design boards (seller profile, item seller card, review form)
   fix the product rules restated under "Rules" below; the web UI lives in the
-  private `thingery/platform` repo (`apps/web`). Board colours are hex; any
+  private platform repo (`apps/web`). Board colours are hex; any
   code must use the colour roles from `apps/web/src/tokens`, never the hex.
   This spec covers the core: data, API, moderation. It is colour-free.
 - Orders are the `orders` table with an explicit state machine
@@ -543,7 +543,7 @@ behavior. Hidden moderation state survives a frontend revert untouched.
    `POST /api/admin/reviews/:id/hide` + tests. Protected: `db/schema.sql`,
    `src/routes.ts`.
 4. Frontend — order-page form, profile list, item-card summary (private
-   `thingery/platform` repo; consumes only the routes above).
+   platform repo; consumes only the routes above).
 
 Each backend PR states the protected-path review sign-off in its
 description (AGENTS.md rule 2); none starts before this spec is signed off.

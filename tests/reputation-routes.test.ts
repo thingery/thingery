@@ -10,6 +10,10 @@
 // (relay token 503/401, resolution ladder id → username → eias, RC4
 // all-status deletion, ambiguity fail-closed, no-match linkage, counters-only
 // response), and route-6 seller-exists probe (booleans keyed by caller ids).
+// THI-5241 hardening minors (Security review THI-5223 follow-ups): relay
+// per-IP backstop, route-2 row-derived platform label, calendar-validated
+// member_since (typed 400, no Postgres DATE 500), verified_at/captured_at
+// write bounds.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
@@ -326,6 +330,46 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
     expect(((await other.json()) as { identities: unknown[] }).identities).toHaveLength(0);
   });
 
+  it("THI-5241 bounds: non-calendar/future member_since and out-of-range verified_at/captured_at are typed 400s (no row written)", async () => {
+    // Parse failures return before the rate limiters, so s6's velocity budget
+    // is untouched by these 400s.
+    const bads = [
+      verdict({ snapshot: { ...verdict().snapshot, member_since: "2019-02-30" } }), // non-calendar day
+      verdict({ snapshot: { ...verdict().snapshot, member_since: "2019-13-01" } }), // month 13
+      verdict({ snapshot: { ...verdict().snapshot, member_since: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10) } }), // future date
+      verdict({ snapshot: { ...verdict().snapshot, captured_at: "1994-12-31T23:59:59Z" } }), // below the 1995 floor
+      verdict({ snapshot: { ...verdict().snapshot, captured_at: new Date(Date.now() + 3_600_000).toISOString() } }), // beyond the clock-skew ceiling
+      verdict({ verified_at: "1994-12-31T23:59:59Z" }), // verdict timestamp below the floor
+      verdict({ verified_at: new Date(Date.now() + 3_600_000).toISOString() }), // verdict timestamp beyond the ceiling
+    ];
+    for (const bad of bads) {
+      expect((await postVerdict(bad, "s6")).status).toBe(400);
+    }
+    const rows = await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM seller_external_identities WHERE seller_id = $1`,
+      [sellerIds.s6],
+    );
+    expect(rows.rows[0].n).toBe(0);
+  });
+
+  it("route 2 label rides the row (THI-5241): a vinted identity refresh reports platform vinted, not a hardcoded ebay", async () => {
+    const v = verdict({
+      platform: "vinted",
+      verified_via: "about_code",
+      profile_url: "https://www.vinted.com/member/testseller",
+      external_ids: {},
+    });
+    const created = (await (await postVerdict(v, "s6")).json()) as { identity: { id: string; platform: string } };
+    expect(created.identity.platform).toBe("vinted");
+    const res = await fetch(`${base}/api/me/external-identities/${created.identity.id}/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookies.s6 },
+      body: JSON.stringify({ ...v.snapshot, review_count: 1, captured_at: new Date().toISOString(), source_payload_hash: hex(64) }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { identity: { platform: string } }).identity.platform).toBe("vinted");
+  });
+
   it("route 5: relay auth — missing/incorrect token 401, invalid body 400", async () => {
     expect((await postRelay("/api/ebay-compliance/purge", { userId: "x", notificationId: "n" }, null)).status).toBe(401);
     expect((await postRelay("/api/ebay-compliance/purge", { userId: "x", notificationId: "n" }, "wrong-token")).status).toBe(401);
@@ -430,5 +474,28 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
     const body = (await res.json()) as { exists: Record<string, boolean> };
     expect(body.exists).toEqual({ [sellerIds.s6]: true, [sellerIds.s7]: true, [bogus]: false });
     expect(Object.keys(body.exists)).toHaveLength(3);
+  });
+
+  it("THI-5241: per-IP relay backstop caps wrong-token rotation — MUST stay the last test: it drains the shared per-IP bucket", async () => {
+    // Unique token per attempt ⇒ the per-token bucket never trips; the shared
+    // per-IP bucket (60/h) is the only limiter that can 429 this loop. Prior
+    // relay tests consumed ~12 of it from this address, so the drain lands
+    // mid-loop: early attempts see the normal 401 auth rejection, later ones
+    // the 429 backstop.
+    const statuses: number[] = [];
+    for (let i = 0; i < 61; i++) {
+      const res = await postRelay(
+        "/api/ebay-compliance/purge",
+        { userId: "x", notificationId: "n" },
+        `wrong-${i}-${crypto.randomBytes(4).toString("hex")}`,
+      );
+      statuses.push(res.status);
+    }
+    expect(statuses.filter((s) => s === 401).length).toBeGreaterThan(0); // pre-drain: auth rejects
+    expect(statuses.filter((s) => s === 429).length).toBeGreaterThan(0); // post-drain: per-IP backstop
+    // The backstop is token-agnostic: a VALID token from the drained address
+    // is capped too (rate_limit event; no resolution work runs).
+    const valid = await postRelay("/api/ebay-compliance/seller-exists", { seller_ids: [crypto.randomUUID()] });
+    expect(valid.status).toBe(429);
   });
 });

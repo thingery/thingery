@@ -83,9 +83,11 @@ describe("external registry — shape + provenance gate (spec §7.7)", () => {
     }
     // eBay sells across country sites: the registry lists the exact hosts,
     // never a wildcard (THI-4575 T2). THI-4858 adds the EU marketplace
-    // hosts the new queries deep-link to (it/de/fr/es; co.uk predates).
+    // hosts the queries deep-link to (it/de/fr/es; co.uk predates).
+    // THI-4886: www.ebay.com is GONE — the registry is EU-only (no US
+    // scope anywhere), and no EU-marketplace row ever deep-linked there.
     expect(getExternalSource("ebay")!.redirect_domains).toEqual([
-      "www.ebay.com", "www.ebay.co.uk", "www.ebay.de", "www.ebay.it", "www.ebay.fr", "www.ebay.es",
+      "www.ebay.co.uk", "www.ebay.de", "www.ebay.it", "www.ebay.fr", "www.ebay.es",
     ]);
   });
 });
@@ -95,7 +97,7 @@ describe("external registry — §6 cadence/retention table pinned", () => {
   // raw_retention_d, max_listings].
   const EXPECTED: Record<string, [number, number, number, number, number]> = {
     reverb: [24, 48, 168, 30, 5000],
-    ebay: [6, 24, 48, 7, 10000], // THI-4858: 10k headroom (was 5000)
+    ebay: [6, 24, 48, 7, 6900], // THI-4886: EU-only 18×385 → 6.9k headroom (was 26×385 → 10k)
     allegro: [24, 72, 168, 30, 2000],
     marktplaats: [12, 48, 168, 30, 2000],
   };
@@ -110,9 +112,9 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
   });
 
-  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay 26×385 → 10k)", () => {
+  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay EU-only 18×385 → 6.9k)", () => {
     for (const [key, queries, cap] of [
-      ["reverb", 4, 1250], ["ebay", 26, 385],
+      ["reverb", 4, 1250], ["ebay", 18, 385],
       ["allegro", 2, 1000], ["marktplaats", 2, 1000],
     ] as const) {
       const s = getExternalSource(key)!;
@@ -129,11 +131,13 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     const ebay = getExternalSource("ebay")!;
     const queries = ebay.backfill.queries;
 
-    // Marketplace mix: 8 US + 4 each DE/IT/FR/ES + 2 PT-via-EBAY_ES.
+    // Marketplace mix, EU-only (THI-4886: EBAY_US dropped): 4 each
+    // DE/IT/FR + 2 PT-via-EBAY_ES (the ES pair rides the PT filter).
     const counts: Record<string, number> = {};
     for (const q of queries) counts[q.marketplace!] = (counts[q.marketplace!] ?? 0) + 1;
-    expect(counts).toEqual({ EBAY_US: 8, EBAY_DE: 4, EBAY_IT: 4, EBAY_FR: 4, EBAY_ES: 6 });
+    expect(counts).toEqual({ EBAY_DE: 4, EBAY_IT: 4, EBAY_FR: 4, EBAY_ES: 6 });
     expect(queries.every((q) => q.marketplace !== undefined)).toBe(true);
+    expect(queries.some((q) => q.marketplace === "EBAY_US")).toBe(false);
 
     // PT has no own eBay marketplace (live-verified 2026-12-21: EBAY_PT is
     // rejected with the supported list). Its coverage rides EBAY_ES with a

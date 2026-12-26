@@ -92,6 +92,20 @@ under this posture), a fork PR simply never gets green required checks and
 cannot merge — the gate stays closed, which is the intended direction. Any
 change to that setting is a Security decision (ADR 0007 merge-gate domain).
 
+### Verification cadence (THI-5673)
+
+The opt-in (`fork-pr-workflows-private-repos`) is private-repo-only: while the
+repo is public, GitHub itself forbids fork-PR workflows on self-hosted runners
+and the settings endpoint is unreachable. The weekly sweep
+(`deps-audit-sweep.yml`) asserts this posture fail-closed: the repo must still
+be public (hard check — visibility drift fails the step and files an alert),
+and wherever the settings endpoint is readable the opt-in master switch must
+be off (403/404 on a public repo are logged as inconclusive, not failing — the
+public-visibility check carries the alert budget). DevOps re-verifies both
+levels (repo + org) with owner creds whenever org/repo Actions settings
+change, and at least quarterly. Any change to the setting is a Security
+decision (ADR 0007 merge-gate domain) — never flipped from ops tooling.
+
 ## Flip-back path (documented rollback)
 
 Re-restore a hosted lane per job by setting `runs-on: ubuntu-latest` (the

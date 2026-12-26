@@ -154,7 +154,7 @@ describe("ebay adapter — §7 mapping (fixture offline)", () => {
             title: "Mixed image sources row",
             price: { value: "10.00", currency: "EUR" },
             conditionId: "3000",
-            itemWebUrl: "https://www.ebay.com/itm/900000000001",
+            itemWebUrl: "https://www.ebay.de/itm/900000000001",
             image: { "imageUrl": "https://i.ebayimg.com/images/g/primary/s-l500.jpg" },
             additionalImages: [
               { "imageUrl": "http://i.ebayimg.com/images/g/insecure/s-l1600.jpg" }, // non-https → skipped
@@ -168,7 +168,7 @@ describe("ebay adapter — §7 mapping (fixture offline)", () => {
             title: "Additional images cap at 10",
             price: { value: "20.00", currency: "EUR" },
             conditionId: "3000",
-            itemWebUrl: "https://www.ebay.com/itm/900000000002",
+            itemWebUrl: "https://www.ebay.de/itm/900000000002",
             additionalImages: Array.from({ length: 14 }, (_, i) => ({
               "imageUrl": `https://i.ebayimg.com/images/g/cap${i}/s-l1600.jpg`,
             })),

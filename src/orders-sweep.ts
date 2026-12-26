@@ -9,7 +9,7 @@
 
 import { pool } from "./db.js";
 import type { PoolClient } from "pg";
-import type Stripe from "stripe";
+import Stripe from "stripe";
 import { orderFlowConfig, type OrderFlowConfig } from "./config.js";
 import {
   applyTransition,
@@ -68,6 +68,41 @@ async function refundFirst(order: OrderRow) {
   if (!stripe) throw new Error("payments_not_configured");
   if (!order.payment_intent_id) throw new Error("inconsistent_state: paid order missing payment intent");
   return createRefundForOrder(order, order.payment_intent_id, stripe, "exclude_label");
+}
+
+/** THI-5391: a stored payment_intent the configured Stripe key cannot see
+ *  (resource_missing on a refund/retrieve) is a pre-key-flip test-mode
+ *  artifact — the charge is unsettleable under the live key, forever. The
+ *  sweeps must not spin on it: refund-first (F3) forbids recording an unwind
+ *  transition whose refund never happened, so the order stays exactly where
+ *  it is and one deduped operator alert marks it for the data decision.
+ *  Subsequent cycles skip silently (the opalert:{ref} dedupe holds). A
+ *  resource_missing on any OTHER class of error is deliberately NOT caught
+ *  here — only the invisible-intent code routes to the skip. */
+function isInvisiblePaymentIntentError(err: unknown): boolean {
+  return err instanceof Stripe.errors.StripeInvalidRequestError && err.code === "resource_missing";
+}
+
+/** One testera:{order_id} operator alert (at-most-once per order) + console
+ *  floor. Alert failures never break the skip path (the console line above is
+ *  the floor — same posture as the operator-alert writer). */
+async function alertInvisiblePaymentIntent(order: OrderRow, rule: string): Promise<void> {
+  console.error(
+    `[sweep:${rule}] operator alert: order ${order.id} holds payment_intent ${order.payment_intent_id} invisible to this Stripe key (resource_missing) — unsettleable, skipped pending the data decision (testera_payment_intent)`,
+  );
+  await planOperatorAlert({
+    kind: "testera_payment_intent",
+    ref: `testera:${order.id}`,
+    subject: `Unsettleable payment intent: order ${order.id} — Thingery`,
+    payload: {
+      title: `Order ${order.id} holds a payment_intent this Stripe key cannot see (resource_missing)`,
+      lines: [
+        `Order: ${order.id} (status ${order.status}, created_at ${order.created_at})`,
+        `Payment intent: ${order.payment_intent_id}`,
+        "Action: order left untouched — the sweep will keep skipping it; resolve via the board-approved data decision. No money moved and none is recoverable under this key",
+      ],
+    },
+  }).catch(() => undefined);
 }
 
 /** C1a (Security THI-2921, merge gate for F2/THI-2913 — closes the
@@ -255,6 +290,12 @@ async function rule2(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
       } else if (err instanceof Error && err.message.startsWith("inconsistent_state")) {
         await alertEvent(order.id, "sweep_blocked", "stale-sale refund blocked: missing payment intent", `sweep:2:${order.id}`);
         tally(report, "2-stale-sale", "errored");
+      } else if (isInvisiblePaymentIntentError(err)) {
+        // THI-5391: unsettleable (pre-key-flip test-mode) intent — skip + one
+        // deduped operator alert instead of an every-cycle error; the order
+        // stays `sold` until the data decision resolves it.
+        await alertInvisiblePaymentIntent(order, "2");
+        tally(report, "2-stale-sale", "skipped");
       } else {
         console.error(`[sweep:2] order ${order.id}:`, err);
         tally(report, "2-stale-sale", "errored");
@@ -315,6 +356,10 @@ async function rule2b(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
         // orphaned refund and alert; C1b keeps the payout off.
         if (refund?.id) await persistRefundRaceOrphan(order, refund.id, "2b").catch((e) => console.error(`[sweep:2b] orphan persist order ${order.id}:`, e));
         tally(report, "2b-stale-label", "skipped");
+      } else if (isInvisiblePaymentIntentError(err)) {
+        // THI-5391: unsettleable intent — same class as rule 2.
+        await alertInvisiblePaymentIntent(order, "2b");
+        tally(report, "2b-stale-label", "skipped");
       } else {
         console.error(`[sweep:2b] order ${order.id}:`, err);
         tally(report, "2b-stale-label", "errored");
@@ -366,6 +411,10 @@ async function rule3(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
         // C1a (THI-2921): same class as rules 2/2b — a confirm/carrier winner
         // must carry the sweep's already-issued refund, never pay out on top.
         if (refund?.id) await persistRefundRaceOrphan(order, refund.id, "3").catch((e) => console.error(`[sweep:3] orphan persist order ${order.id}:`, e));
+        tally(report, "3-stuck-transit", "skipped");
+      } else if (isInvisiblePaymentIntentError(err)) {
+        // THI-5391: unsettleable intent — same class as rule 2.
+        await alertInvisiblePaymentIntent(order, "3");
         tally(report, "3-stuck-transit", "skipped");
       } else {
         console.error(`[sweep:3] order ${order.id}:`, err);
@@ -805,7 +854,11 @@ async function rule8(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
       tally(report, "8-never-shipped", "acted");
     } catch (err) {
       if (err instanceof IllegalTransitionError) tally(report, "8-never-shipped", "skipped");
-      else {
+      else if (isInvisiblePaymentIntentError(err)) {
+        // THI-5391: unsettleable intent — same class as rules 2/2b/3.
+        await alertInvisiblePaymentIntent(order, "8");
+        tally(report, "8-never-shipped", "skipped");
+      } else {
         console.error(`[sweep:8] order ${order.id}:`, err);
         tally(report, "8-never-shipped", "errored");
       }
@@ -866,6 +919,13 @@ async function rule10(report: SweepReport, _cfg: OrderFlowConfig, now: Date) {
       await refundLabelLineForOrder(order);
       tally(report, "10-label-line-refund", "acted");
     } catch (err) {
+      if (isInvisiblePaymentIntentError(err)) {
+        // THI-5391: unsettleable intent — the retry arm can never succeed;
+        // skip + one deduped alert (same class as rules 2/2b/3/8).
+        await alertInvisiblePaymentIntent(order, "10");
+        tally(report, "10-label-line-refund", "skipped");
+        continue;
+      }
       console.error(`[sweep:10] label line refund failed for order ${order.id}:`, err);
       await planOperatorAlert({
         kind: "label_line_refund_stuck",

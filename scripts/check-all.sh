@@ -51,7 +51,11 @@ case "${DATABASE_URL:-}" in
 esac
 npm run -s typecheck
 npm run -s build
-npx tsx scripts/migrate.ts
+npx tsx scripts/migrate.ts || {
+  echo "Cannot migrate the test database. Start it with: docker compose up -d db" >&2
+  echo "(and stop any other Postgres listening on localhost:5432)." >&2
+  exit 1
+}
 npm test
 
 step "OpenAPI bridge lint"

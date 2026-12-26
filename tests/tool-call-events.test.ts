@@ -113,7 +113,7 @@ describe("TOOL_NAMES drift check (registration capture)", () => {
         // A login-session context registers every tool, the session-only ones included.
         { seller: { id: "11111111-1111-4111-8111-111111111111", display_name: "Web User" }, credential: "session" },
       );
-      expect(registered.size).toBe(48); // flag-on: the 46 base/session surface + get_seller_balance (THI-2294 SB-8, flag-conditional)
+      expect(registered.size).toBe(51); // flag-on: the 50 base/session surface + get_seller_balance (THI-2294 SB-8, flag-conditional)
       expect([...TOOL_NAMES].sort()).toEqual([...registered].sort());
     } finally {
       delete process.env.SELLER_MANUAL_PAYOUTS;
@@ -130,7 +130,7 @@ describe("TOOL_NAMES drift check (registration capture)", () => {
       },
       { seller: { id: "11111111-1111-4111-8111-111111111111", display_name: "Web User" }, credential: "session" },
     );
-    expect(registered.size).toBe(47); // flag off: get_seller_balance absent (THI-2294 O5)
+    expect(registered.size).toBe(50); // flag off: get_seller_balance absent (THI-2294 O5)
     expect([...registered].sort()).toEqual(
       [...TOOL_NAMES].filter((n) => !FLAG_CONDITIONAL_TOOLS.has(n)).sort(),
     );

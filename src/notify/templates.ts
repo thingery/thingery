@@ -479,6 +479,49 @@ export function renderPasswordReset(params: {
   return { subject, text, html };
 }
 
+/** `account.login_code.v1` (THI-5295, spec docs/specs/passwordless-and-passkeys.md)
+ * — sent by POST /api/auth/email/start via sendMail DIRECTLY (never the
+ * outbox: outbox rows would hold the code path's payload and wait for the
+ * delivery sweep). The code appears ONLY in the body — never in the subject
+ * (DryRunMailer logs subjects) and never in the idempotency key. Bilingual
+ * EN + IT in one message, same convention as renderPasswordReset (sibling
+ * auth email; per-recipient locale stays reserved). */
+export function renderLoginCodeEmail(params: {
+  code: string;
+  ttlMinutes: number;
+}): RenderedEmail {
+  const { code, ttlMinutes } = params;
+  const subject = "Your Thingery sign-in code / Codice di accesso a Thingery";
+  const text =
+    `Hello!\n\n` +
+    `Use this code to sign in to Thingery:\n\n` +
+    `${code}\n\n` +
+    `The code expires in ${ttlMinutes} minutes and can be used once. If you didn't request it, ignore this email — your account stays unchanged.\n\n` +
+    `— — —\n\n` +
+    `Ciao!\n\n` +
+    `Usa questo codice per accedere a Thingery:\n\n` +
+    `${code}\n\n` +
+    `Il codice scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non l'hai richiesto, ignora questa email: il tuo account resta invariato.\n\n` +
+    `— ${CANONICAL_SENTENCE}\n`;
+  const codePanel = fullWidthTable(
+    `<tr><td class="th-muted" style="padding:16px 16px 0;${bodyText(14, COLORS.muted)}">Ciao! Usa questo codice per accedere a Thingery: scade tra ${ttlMinutes} minuti e può essere usato una sola volta. Se non l'hai richiesto, ignora questa email: il tuo account resta invariato.</td></tr>` +
+      `<tr><td align="center" class="th-ink" style="padding:20px 16px;font-size:32px;font-weight:700;letter-spacing:8px;${bodyText(32, COLORS.ink)}">${escapeHtml(code)}</td></tr>`,
+    `background-color:${COLORS.panel}`,
+    "th-panel",
+  );
+  const html = layoutHtml({
+    tag: "Sign-in code",
+    tone: "normal",
+    heading: "Your sign-in code.",
+    paragraph:
+      "Use the code below to sign in to Thingery. It expires in " +
+      `${ttlMinutes} minutes and works once. If you didn't request it, ignore this email — your account stays unchanged.`,
+    origin: "",
+    rawPanelHtml: codePanel,
+  });
+  return { subject, text, html };
+}
+
 // ---------------------------------------------------------------------------
 // Phase 1 order emails (THI-760 plan §1/§6, THI-763 PR 2). One pure function
 // per `{role}.{event}.v1` key — the notifications.event_type carries the key
@@ -1313,6 +1356,114 @@ export function renderSecurityAccountEmailChange(p: { baseUrl?: string }): Rende
   return { subject, text, html };
 }
 
+/** `security.login_takeover.v1` (THI-5295) — a first successful email-code
+ *  sign-in closed an UNVERIFIED account's earlier credentials (password,
+ *  tokens, API key, sessions, OAuth, stored LLM credentials) and blocked
+ *  payout-account changes until the owner reconfirms. Delivered to the
+ *  PROVEN address (the code-holder). Spec copy: what was closed, why, and
+ *  that payouts are blocked pending reconfirm. */
+export function renderSecurityLoginTakeover(p: { baseUrl?: string }): RenderedEmail {
+  const subject = "Security action taken on your Thingery account — Thingery";
+  const paragraph =
+    "You signed in to Thingery with an email code, and the account had never been verified. " +
+    "Because that can happen to an account anyone opened in your name, Thingery closed every earlier way into the account: " +
+    "any password, pending verification or reset links, the API key, connected apps, linked assistants and their stored keys. " +
+    "You are signed in now and can set a new password in Settings. " +
+    "If this account had a payout account connected, payout changes are paused until you confirm them once with your password. " +
+    "If you did NOT just sign in with an email code, reply to this email immediately.";
+  const text = paragraph + `\n\n— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Security notice",
+    tone: "problem",
+    heading: "Earlier account access was closed.",
+    paragraph,
+    origin: p.baseUrl ?? "",
+    button: p.baseUrl ? { label: "Open Thingery", url: p.baseUrl } : undefined,
+  });
+  return { subject, text, html };
+}
+
+/** `security.passkey_added.v1` (THI-5295) — a passkey was registered on the
+ *  account. Announces the 24-hour payout wait when the seller HAS a
+ *  connected payout account (a credential added without fresh payout
+ *  authority stays payout-inert for 24 h — spec "Confirming payout
+ *  changes"); no wait line when there is no payout account (first setup is
+ *  immediate, Security-review accepted). Planned in the SAME transaction as
+ *  the passkey INSERT — it commits or aborts with the credential it
+ *  announces. The label is private Settings text; it stays in the body and
+ *  never the subject. */
+export function renderSecurityPasskeyAdded(p: {
+  baseUrl?: string;
+  label: string;
+  payout_wait_hours: number;
+}): RenderedEmail {
+  const subject = "A passkey was added to your Thingery account — Thingery";
+  const waitLine =
+    p.payout_wait_hours > 0
+      ? ` Until ${p.payout_wait_hours} hours after it was added, this passkey cannot confirm payout-account changes — that pause protects the account if someone else added this passkey with access to this mailbox.`
+      : "";
+  const paragraph =
+    `A passkey${p.label ? ` ("${p.label}")` : ""} was added to your Thingery account. ` +
+    "You can now sign in with it — no email or password needed. Your password, if you still have one, keeps working." +
+    waitLine +
+    " If you did NOT add a passkey, reply to this email immediately and remove the passkey in Settings → Security.";
+  const text = paragraph + `\n\n— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Security notice",
+    tone: "problem",
+    heading: "Passkey added.",
+    paragraph,
+    origin: p.baseUrl ?? "",
+    button: p.baseUrl ? { label: "Open Settings", url: `${p.baseUrl}/account/settings` } : undefined,
+  });
+  return { subject, text, html };
+}
+
+/** `security.passkey_removed.v1` (THI-5295) — a passkey was removed.
+ *  Planned in the SAME transaction as the DELETE. Email codes remain the
+ *  recovery path, so the notice states what still opens the account. */
+export function renderSecurityPasskeyRemoved(p: {
+  baseUrl?: string;
+  label: string;
+}): RenderedEmail {
+  const subject = "A passkey was removed from your Thingery account — Thingery";
+  const paragraph =
+    `The passkey${p.label ? ` ("${p.label}")` : ""} was removed from your Thingery account and can no longer sign in. ` +
+    "Your other sign-in methods (email codes and any remaining passkeys or your password) are unchanged. " +
+    "If you did NOT remove a passkey, reply to this email immediately — someone with access to your account may be trying to lock you out.";
+  const text = paragraph + `\n\n— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Security notice",
+    tone: "problem",
+    heading: "Passkey removed.",
+    paragraph,
+    origin: p.baseUrl ?? "",
+    button: p.baseUrl ? { label: "Open Settings", url: `${p.baseUrl}/account/settings` } : undefined,
+  });
+  return { subject, text, html };
+}
+
+/** `security.password_removed.v1` (THI-5295) — the account's password was
+ *  cleared (the passwordless end-state; only possible with a passkey on the
+ *  account and fresh credential auth — the route enforces). Planned in the
+ *  SAME transaction as the password NULL. */
+export function renderSecurityPasswordRemoved(p: { baseUrl?: string }): RenderedEmail {
+  const subject = "Your Thingery password was removed — Thingery";
+  const paragraph =
+    "The password on your Thingery account was removed. You now sign in with a passkey or an email code sent to this address. " +
+    "If you did NOT remove your password, reply to this email immediately — sign in with a passkey or an email code, then check Settings → Security.";
+  const text = paragraph + `\n\n— ${CANONICAL_SENTENCE}\n`;
+  const html = layoutHtml({
+    tag: "Security notice",
+    tone: "problem",
+    heading: "Password removed.",
+    paragraph,
+    origin: p.baseUrl ?? "",
+    button: p.baseUrl ? { label: "Open Settings", url: `${p.baseUrl}/account/settings` } : undefined,
+  });
+  return { subject, text, html };
+}
+
 /** `security.email_change.v1` — the Thingery sign-in email changed (N4).
  *  The same notice goes to the previous address (the alarm) and the new one
  *  (the confirmation); `perspective` says which copy this row renders. */
@@ -1658,6 +1809,20 @@ export function renderOrderEmail(
       });
     case "security.account_email_change":
       return renderSecurityAccountEmailChange({ baseUrl });
+    // THI-5295: first email-code login closed an unverified account's earlier
+    // credentials + blocked payout changes. Account-less row, delivered to
+    // the proven address (planSecurityEmailRows bypasses account gates).
+    case "security.login_takeover":
+      return renderSecurityLoginTakeover({ baseUrl });
+    // THI-5295 PR 3: passkey add/remove + password removal notices. Planned
+    // into email_outbox in the same transaction as the change they describe
+    // (planSecurityEmailRows bypasses account gates — account-less rows).
+    case "security.passkey_added":
+      return renderSecurityPasskeyAdded({ baseUrl, label: str("label") ?? "", payout_wait_hours: num("payout_wait_hours") ?? 0 });
+    case "security.passkey_removed":
+      return renderSecurityPasskeyRemoved({ baseUrl, label: str("label") ?? "" });
+    case "security.password_removed":
+      return renderSecurityPasswordRemoved({ baseUrl });
     case "security.email_change":
       return renderSecurityEmailChange({
         baseUrl,
@@ -1722,7 +1887,10 @@ export function renderOrderEmail(
     case "operator.deadline_withhold": // RA5 fail-secure branch (fraud indicator — never pays)
     case "operator.holding_override": // RA5 audited override (no indicator — payout released)
     case "operator.sweep_payout_error":
-    case "operator.balance_sweep_backlog": { // THI-2294 §S4 (SB-6): holding-limit ladder alerts
+    case "operator.balance_sweep_backlog": // THI-2294 §S4 (SB-6): holding-limit ladder alerts
+    // THI-5391: unsettleable payment_intent (invisible to the configured key —
+    // pre-key-flip test-mode artifact); sweep skips + one deduped alert.
+    case "operator.testera_payment_intent": {
       const lines = Array.isArray(payload.lines)
         ? (payload.lines as unknown[]).map(String)
         : [];
@@ -1733,7 +1901,10 @@ export function renderOrderEmail(
     case "operator.payout_requirements":
     case "operator.payout_bank_change":
     case "operator.payout_account_email_change":
-    case "operator.payout_schedule_not_manual": {
+    case "operator.payout_schedule_not_manual":
+    // THI-5295: takeover left a connected payout account with pending funds —
+    // ops review before release (the takeover block itself holds anyway).
+    case "operator.payout_takeover_review": {
       const lines = Array.isArray(payload.lines)
         ? (payload.lines as unknown[]).map(String)
         : [];

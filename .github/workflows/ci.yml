@@ -11,9 +11,21 @@ on:
 permissions:
   contents: read
 
+# THI-5654 billing-free CI: every job in this repo runs on the thinkpad-x270
+# self-hosted runner (labels: [self-hosted, linux, x64]) — GitHub-hosted lanes
+# stay off by default (board decision 2026-12-24, THI-5446: no paid Actions
+# billing; free-quota exhaustion kills hosted jobs at allocation). One runner
+# process executes one job at a time, so workflow-level concurrency only
+# shapes the queue: cancel superseded runs on PR pushes (the same PR's older
+# run is always stale); main pushes queue instead of cancelling so no merged
+# commit is ever dropped from CI. House pattern: platform ci.yml (THI-683).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     services:
       postgres:
         # THI-4401: verbatim ghcr mirror of pgvector/pgvector:pg16 (kept in sync
@@ -30,14 +42,20 @@ jobs:
           POSTGRES_PASSWORD: thingery
           POSTGRES_DB: thingery_test
         ports:
-          - 5432:5432
+          # THI-5654: host port 5432 is PERMANENTLY occupied on the self-hosted
+          # runner host (a live compose Postgres binds 0.0.0.0:5432), so the
+          # service container maps an otherwise-unused high port instead. The
+          # single runner serializes jobs, so the mapping can never collide
+          # with itself; hosted runners have every port free, so the flip-back
+          # lane stays identical (still 55432 on both).
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U thingery"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgres://thingery:thingery@localhost:5432/thingery_test
+      DATABASE_URL: postgres://thingery:thingery@localhost:55432/thingery_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +105,7 @@ jobs:
   # uses (npm run openapi:lint).
   openapi-lint:
     name: OpenAPI bridge lint (Redocly recommended, THI-4233)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,7 +118,7 @@ jobs:
 
   ignore-matrix:
     name: Ignore-pattern matrix (.env* / metrics)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,7 +138,7 @@ jobs:
   # path filtering would be how this gate gets silently skipped.
   docker-runtime:
     name: Docker build (runtime stage)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -169,6 +187,32 @@ jobs:
               exit 1
             fi
           done
+      # THI-5654 runner-host hygiene: the gate image carries a fixed tag that is
+      # overwritten every run, so the previous build becomes a dangling image
+      # on the PERSISTENT self-hosted host. Remove it after the checks so the
+      # runner disk stays flat (deterministic, no prune -a, no other image is
+      # touched); the next run rebuilds from the BuildKit cache in seconds.
+      - name: Remove gate image from the persistent runner host (THI-5654)
+        if: always()
+        run: docker rmi thi2333-runtime-gate:ci >/dev/null 2>&1 || true
+
+  # Prod-compose guards (THI-5019): the app image line is a hard interpolation
+  # guard (no silent on-box build / stale sha-local reuse), the POSTGRES_PASSWORD
+  # guard still fires, and the resolved config never carries INTERNAL_API_TOKEN
+  # (self-hoster contract — the token lives only in the VPS-only platform web
+  # overlay). Also exercises scripts/app-image-pin.inc.sh (env -> pin file ->
+  # running container -> abort) with a stubbed docker, and syntax-checks the
+  # scripts that source it. Needs only the docker CLI + compose plugin that
+  # ships on ubuntu runners; no daemon containers started (config is offline).
+  compose-guard:
+    name: Prod compose guards (THI-5019)
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker-compose.prod.yml guard matrix + app-image-pin helper
+        run: bash tests/compose-prod.test.sh
 
   # Workflow script-injection guard (THI-2220): GitHub Actions substitutes
   # expressions into run:/script: strings before the shell sees them, so any
@@ -180,7 +224,7 @@ jobs:
   # CI run; milliseconds.
   workflow-interpolation:
     name: Workflow script-injection guard (CWE-78)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -188,19 +232,32 @@ jobs:
       - run: bash scripts/check-workflow-interpolation.sh
 
   # Secret scanning: gitleaks (official release binary, pinned by SHA-256) over
-  # the full git history, with the default ruleset plus a custom rule for the
+  # the ref under test, with the default ruleset plus a custom rule for the
   # `thg_` seller-key prefix (.gitleaks.toml). We run the pinned binary instead
   # of gitleaks/gitleaks-action because that Action hard-fails on organization
   # repos unless a GITLEAKS_LICENSE secret is set (free key from gitleaks.io,
   # requires a human request). Swap to the Action (pinned by full commit SHA)
   # once the license secret exists.
+  # THI-5449 (class fix; Security decision in THI-5438): the scan is scoped to
+  # the ref under test. gitleaks defaults to `git log --all`, so with
+  # fetch-depth: 0 EVERY fetched ref was scanned in EVERY run — one flagged
+  # literal on any open branch (accidental or planted) red-lit the secrets job
+  # of every CI run on the repo, including main's own: within-repo cross-branch
+  # poisoning (the 2026-10-14/2026-12-16 .gitleaks.toml allowlist entries are
+  # exactly this failure mode). Now a branch can only fail its own run:
+  #   - PR runs scan origin/<base>..HEAD — the PR's new commits only.
+  #   - main pushes scan the checked-out SHA's full ancestry.
+  # The "keys must never hide in old commits" guarantee is preserved: every
+  # commit reaches main and every main push re-scans its full ancestry.
   secrets:
     name: Secret scan (gitleaks)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # full history: keys must never hide in old commits
+          # THI-5449: full fetch stays — PR scans resolve origin/<base>; push
+          # scans need the checked-out SHA's full ancestry.
+          fetch-depth: 0
           persist-credentials: false
       - name: Download and verify gitleaks v8.30.1
         run: |
@@ -209,8 +266,28 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum --check
           tar -xzf gitleaks.tar.gz gitleaks
-      - name: Scan git history for secrets
-        run: ./gitleaks git . --config .gitleaks.toml --redact --verbose --no-banner
+      - name: Scan the ref under test for secrets
+        # THI-2221: event context passes through the environment — never as
+        # shell interpolation in the run block: `${{ }}` inside `run:` is text
+        # spliced into a bash command line, while an env var is inert data
+        # expanded quoted at use.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="origin/${BASE_REF:-main}"
+            git rev-parse --verify -q "$base^{commit}" >/dev/null || {
+              echo "::error::[gitleaks-scope] cannot resolve $base after full fetch"; exit 1;
+            }
+            scope="${base}..HEAD"
+          else
+            # Push: full ancestry of the checked-out SHA, never other refs.
+            scope="$(git rev-parse HEAD)"
+          fi
+          echo "gitleaks scope: $scope"
+          ./gitleaks git . --config .gitleaks.toml --redact --verbose --no-banner --log-opts="$scope"
 
   # Claude Desktop bundle gate (THI-4229): builds the .mcpb extension with the
   # official MCPB CLI, then independently unpacks the artifact and secret-greps
@@ -220,7 +297,7 @@ jobs:
   # No DB service needed: the bundle is a dependency-free stdio proxy.
   mcpb:
     name: MCPB bundle (build + validate + secret scan)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

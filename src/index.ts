@@ -9,6 +9,8 @@ import { mcpRoutes } from "./mcp-gate.js";
 import { openapiBridgeRoutes } from "./openapi-bridge.js";
 import { asyncHandler, mountOauthRoutes } from "./oauth.js";
 import { startOauthSweepTimer } from "./oauth-sweep.js";
+import { startLoginChallengeSweepTimer } from "./login-codes.js";
+import { assertPasskeysBootConfig, startWebauthnChallengeSweepTimer } from "./passkeys.js";
 import { startIntentSweepTimer } from "./intent-sweep.js";
 import { startWantedSweepTimer } from "./wanted-sweep.js";
 import { startBalanceSweepTimer } from "./balance-sweep.js";
@@ -45,6 +47,7 @@ import {
 } from "./web-pages.js";
 import { wantedDemandHandler, wantedDemandRateLimit } from "./wanted-feed.js";
 import { uploadsDir } from "./images.js";
+import { imageVariantHandler } from "./image-variants.js";
 import { agentsJsonHandler } from "./agents-json.js";
 import { llmsTxtHandler } from "./llms-txt.js";
 import { securityHeaders } from "./security-headers.js";
@@ -118,6 +121,11 @@ function runHttp(): void {
   // Stripe webhook (spec THI-3 §4.3): raw-body mount BEFORE the global JSON
   // parser — signatures are computed over raw bytes. Fail-closed 503 stub
   // until STRIPE_WEBHOOK_SECRET is set (F1); see config boot report.
+  // Passkey RP validation (THI-5295): with AUTH_PASSKEYS_ENABLED on, a
+  // broken WebAuthn configuration (no/invalid RP ID vs origin) fails BOOT —
+  // a misconfiguration must not surface request by request later (spec).
+  // Flag off: no check, byte-identical boot.
+  assertPasskeysBootConfig();
   const cfg = logConfigBootReport();
   app.use(stripeWebhookRouter(cfg));
 
@@ -227,6 +235,15 @@ function runHttp(): void {
   app.get("/order/:id", orderPageRateLimit, asyncHandler(orderReturnPage));
 
   // Uploaded item images (files under UPLOADS_DIR, served at /img/...)
+  // THI-4896: resized srcset variants ({stored}.w{W}.{webp|avif|jpg}, spec
+  // docs/specs/responsive-item-photos.md). Registered BEFORE the static mount:
+  // non-variant names fall through and are served byte-identically to before.
+  // Direct registration (not asyncHandler) because the handler needs next() for
+  // the fallthrough; the .catch(next) keeps the same rejection-to-error-middleware
+  // contract.
+  app.get("/img/items/:name", (req, res, next) => {
+    imageVariantHandler(req, res, next).catch(next);
+  });
   app.use("/img", express.static(uploadsDir(), { maxAge: "30d", immutable: true }));
 
   // Account page, its scripts and assets + discovery files (llms.txt,
@@ -296,6 +313,14 @@ function runHttp(): void {
     // shop runs + verify-TTL sweep + click-404 hook, every SYNC_TICK_MINUTES
     // (5 default), unref'd. Dark unless SYNC_ENABLED=true (spec §6 rollout).
     startSyncScheduler();
+    // Login-challenge retention (THI-5295): expired unconsumed rows hold
+    // addresses of people without an account — 24h sweep, boot + hourly,
+    // unref'd. Inert table until AUTH_EMAIL_CODE_ENABLED turns on.
+    startLoginChallengeSweepTimer();
+    // WebAuthn-challenge retention (THI-5295 PR 3): consumed rows die at
+    // use; this sweep reclaims only rows that expired unconsumed — boot +
+    // hourly, unref'd. Inert table until AUTH_PASSKEYS_ENABLED turns on.
+    startWebauthnChallengeSweepTimer();
     console.log(`Thingery MCP server listening on http://localhost:${PORT}`);
     console.log(`  MCP endpoint:     http://localhost:${PORT}/mcp`);
     console.log(`  Health check:     http://localhost:${PORT}/healthz`);

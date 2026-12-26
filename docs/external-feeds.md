@@ -27,14 +27,19 @@ For the decision record see [ADR 0014](adr/0014-external-feed-ingestion.md).
   that maps to the Thingery category registry. Unmappable categories and
   stated-but-unmapped conditions are dropped and counted, never guessed.
 - **Launch caps.** Per-source listing caps (registry-tunable) bound the initial
-  backfill. eBay: 18 curated queries across the EU marketplaces — DE/IT/FR/ES
-  (4 local-language queries each via the `X-EBAY-C-MARKETPLACE-ID` header) and
-  Portugal (no own eBay marketplace: 2 queries riding EBAY_ES with an
-  `itemLocationCountry:PT` Browse filter) — capped at 385 listings/query within
-  a 6,900-listings-per-run headroom. **Scope is EU-only** (ADR 0015, scope
-  decision 2026-12-21): the former EBAY_US query set is gone and `www.ebay.com`
-  is no longer an allowed deep-link host. Reverb ingest is SUSPENDED (cron
-  unscheduled) until the source can be scoped to EU-located listings — its
+  backfill. eBay: 53 curated queries across the EU marketplaces — DE/IT/FR/ES
+  and Portugal (no own eBay marketplace: PT slots ride EBAY_ES with an
+  `itemLocationCountry:PT` Browse filter). THI-4886 set the original EU-only
+  18-query product watchlist; THI-6022 extended it to the full Mac line —
+  Mac Studio / Mac mini / MacBook Air on all 5 slots, plus chip aliases
+  (Studio M1/M2, mini M2/M4 on the 4 marketplaces; Air M1–M4 on EBAY_DE) —
+  capped at 500 listings/query within a 16,000-listings-per-run headroom so
+  per-run replenishment covers observed churn (~7k demotions/run). `category`
+  is the §7.3 mapping/drop key only (Browse `categoryIds` proved inert in a
+  2026-12-26 live probe); Mac queries reuse `177` → computers. **Scope is
+  EU-only** (ADR 0015, scope decision 2026-12-21): no EBAY_US query set and
+  `www.ebay.com` is not an allowed deep-link host. Reverb ingest is SUSPENDED
+  (cron unscheduled) until the source can be scoped to EU-located listings — its
   public API carries no location on `/listings/all` rows and no country/region
   filter (`ships_to` is delivery destination, not origin), so origin cannot be
   verified (ADR 0015).

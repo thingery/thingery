@@ -109,7 +109,12 @@ const backfillQuerySchema = z.strictObject({
 
 const backfillSchema = z
   .strictObject({
-    queries: z.array(backfillQuerySchema).min(1).max(32),
+    // THI-6022: 32 → 64. The old ceiling was PR-2-era headroom (18 ebay
+    // queries); the product watchlist (3 models × 5 slots + chip aliases)
+    // needs 53. Arithmetic safety stays with the refine below: max_listings
+    // ≤ cap_per_query × queries bounds total pages/run regardless of the
+    // query count.
+    queries: z.array(backfillQuerySchema).min(1).max(64),
     cap_per_query: z.number().int().min(1).max(2000),
     max_listings: z.number().int().min(1).max(16000),
   })

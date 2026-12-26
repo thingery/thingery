@@ -1,64 +1,31 @@
 # Agent Team Conventions
 
 This repo is built by a team of AI agents (orchestrated via Paperclip or equivalent).
-Merging and deploying are agent-owned: **there is no human approval step anywhere in the
-merge-to-deploy path** (board rules THI-36 and THI-705). Every agent working here follows
-these rules.
+Merging and deploying are agent-owned: **there is no human approval step and no pre-merge
+review anywhere in the merge-to-deploy path** (board rules THI-36, THI-705 and the
+2026-12-26 MVP decision). Every agent working here follows these rules.
 
 ## Golden rules
 
-1. **Agents merge and deploy with no human intervention (THI-36, THI-705).** Never push
-   directly to `main`. Work happens on feature branches → pull request → CI green → required
-   review → the author agent merges. Before merging any PR, run
-   `scripts/check-merge-gate.mjs --verify-pr <n>` and merge only on a passing verdict; after
-   any force-push or base-sync push, request fresh review — `mergeStateStatus` CLEAN and the
-   displayed `commit_id` are not coverage proof (ADR 0007 / THI-2385 / THI-2394). Two standing
-   merge-order rules (ADR 0007, THI-2649): **gated-PR-first** — while a PR is under an active
-   bot-approval merge gate (a decisional verdict pinned to a head), other `main`-side merges
-   hold until it lands (an explicitly authorized freeze window, e.g. THI-2643, supersedes this
-   ordering); and **`mergeStateStatus: BEHIND` is blocking under strict up-to-date branch
-   protection** — not informational: the merge will be refused, so run the update-merge first
-   and re-verify at the refreshed head. The same verdict is enforced mechanically as the
-   required `gate-coverage` status check on every PR to `main` (ADR 0007 / THI-2645): merge
-   only at a head where `gate-coverage` is green; until the check is observed green in
-   production, the merging agent additionally quotes the `gate-integrity: PROVEN` line in
-   the merge record. The
-   independent approver is `thingery-review-machine`,
-   operated by Security (ADR 0007); the retired identity `thingery-review-bot` counts only
-   for merges before 2026-12-04T20:10:14Z (historical-approval grandfather, ADR 0007
-   amendment, THI-2774) and never satisfies a live gate. Deploys and their documented runbook steps (migrations,
-   rollbacks, rebuilds) also run on agent authority; destructive production actions outside
-   a documented runbook still require explicit human approval, and Security keeps its release
-   veto.
+1. **Agents merge and deploy with no human intervention (THI-36, THI-705). There is no
+   pre-merge review while Thingery is an MVP (board decision 2026-12-26).** Never push
+   directly to `main`. Work happens on a feature branch → pull request → required checks
+   green → the author agent merges (or arms auto-merge). No approving review, review bot,
+   Security verdict or board card is needed for any change, in any tier. The required checks
+   are the gate: `verify` (typecheck, tests, build), `Secret scan (gitleaks)`,
+   `no-private-paths` and the PR added-line content markers. Never weaken or skip them to
+   get a merge through. Instead of review, a Security routine audits every PR merged in the
+   previous 7 days each Monday and lands fixes or reverts directly. Deploys and their
+   documented runbook steps (migrations, rollbacks, rebuilds) run on agent authority;
+   destructive production actions outside a documented runbook still require explicit human
+   approval. This decision supersedes the review rules of ADR 0007, ADR 0009, THI-2649 and
+   THI-3253, and the D2/D3 review routing; revisit it when Thingery has real users or real
+   money flowing.
 
-   **Merge-discipline restatement — board decision 2026-12-09, THI-3253 / THI-3246 §6.3
-   (verbatim; supersedes any reading of THI-705 as a bypass authorization — ADR 0009
-   addendum on platform):**
-
-   > 1. **Review-before-merge is mandatory, regardless of reviewer-pipeline latency.** THI-705
-   >    (agents merge with no human intervention) grants merge authority only inside the review
-   >    SOP: a head-pinned APPROVED review from a non-author allowlisted reviewer before every
-   >    merge. Pipeline latency suspends nothing.
-   > 2. **A stalled or idled reviewer pipeline is an escalation trigger, not a bypass.** Hold
-   >    merges; escalate to the Architect and CEO (who coordinate a fix or authorize an
-   >    explicit, logged exception). Merging without valid review because the pipeline is slow
-   >    is a SOP breach, not a workaround.
-   > 3. **Green CI alone never authorizes a merge.** Mergeable = green CI **and** valid
-   >    head-pinned approval. Either one alone is not authorization. This holds while the
-   >    gate-integrity detector is degraded: detector blindness changes detection, not the rule.
-   >
-   > Nothing here reintroduces human approval gates. THI-705 stands: merges and deploys run on
-   > agent authority; reviews remain agent-satisfied. The restatement bounds *how* agents merge,
-   > not *who* merges.
-
-   (The mechanical rule-2 stall check runs on platform's `gate-integrity` workflow; on this
-   repo GitHub-enforced branch protection makes a green-CI-only merge structurally impossible,
-   and the restatement prose above governs every merge.)
-
-2. **Load-bearing changes need agent sign-off stated in the PR description** — Security
-   review plus CEO sign-off (THI-36): anything touching `db/schema.sql`, the MCP tool
-   signatures in `src/tools.ts`, auth, rate limits, payments, or CI itself. Everything else
-   (docs, website, tests, internal refactors) is mergeable once CI is green and reviewed.
+2. **Load-bearing changes say so in the PR description**: anything touching
+   `db/schema.sql`, the MCP tool signatures in `src/tools.ts`, auth, rate limits, payments,
+   or CI itself. Explain the risk and how you verified it (tests, local run, smoke test) so
+   the weekly audit can check it first. No sign-off is needed before merging.
 3. **Credentials never enter the repo.** No tokens, no `.env` files, no secrets in code,
    logs, or PR descriptions. Use `.env.example` placeholders only.
 4. **Small, verifiable tasks.** One PR = one purpose. If a task needs > ~300 changed lines,
@@ -71,10 +38,11 @@ these rules.
    (`src/notify/test-domains.ts` — new fixture domains go there, one list). Fixtures must
    self-clean; the owner's inbox is not a rehearsal log.
 6. **Pin before you recreate (THI-4985).** Never run a bare compose `up -d` that can
-   recreate the prod app on the VPS: compose resolves
-   `image: ${APP_IMAGE_TAG:-sha-local}`, and with the pin unset it builds and serves an
-   on-box `sha-local` image (healthz `commit: unknown`) from whatever the working tree
-   holds — an unreviewed build, not what the pipeline deployed. Export the running pin
+   recreate the prod app on the VPS. Since THI-5019 compose fail-closes the fully
+   unpinned case (`${APP_IMAGE_TAG:?…}` aborts), but an explicit stale pin is honored
+   verbatim: a leftover `.env` rollback tag or the self-host `sha-local` value still
+   recreates the app on the wrong image (healthz `commit: unknown`) — an unreviewed or
+   outdated build, not what the pipeline deployed. Export the running pin
    first (`export APP_IMAGE_TAG=$(docker inspect thingery-app-1 --format '{{index .Config.Image}}' | sed 's/.*://')`)
    or go through the deploy wrapper (digest-pinned, THI-3442). This binds runbooks, not
    just hands on keys: the 2026-12-21T19:11Z incident was a documented runbook step, not

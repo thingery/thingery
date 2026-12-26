@@ -66,6 +66,7 @@ import {
   verifyPasskeyLogin,
 } from "./passkeys.js";
 import { screenDisplayName, DISPLAY_NAME_CONTACT_MESSAGE } from "./contact-scrub.js";
+import { validateProfileUrl } from "./external/reputation-url.js";
 import { renderEmailVerification, renderPasswordReset } from "./notify/templates.js";
 import { parseNotificationPrefs, sanitizePrefsUpdate } from "./notify/prefs.js";
 import { verifyDigestUnsubscribeToken } from "./notify/digest.js";
@@ -1755,6 +1756,7 @@ function sendOfferError(res: Response, e: unknown): boolean {
       own_item: 409,
       item_unavailable: 409,
       illegal: 409,
+      offer_expired: 409,
       offer_too_low: 422,
       offer_limit_open: 422,
       offer_limit_listing: 422,
@@ -5690,7 +5692,16 @@ const identityVerdictSchema = z
       (v.platform === "vinted" && v.verified_via === "about_code") ||
       (v.platform === "ebay" && v.verified_via === "oauth"),
     { message: "platform/verification-path pairing not allowed (D5)" },
-  );
+  )
+  /** THI-5240 write-path pin (spec rev 5 Δ13): `profile_url` must be https on
+   *  the platform's exact-host allowlist (src/external/registry.json
+   *  `reputation.profile_hosts` — single source of truth). zod's `.url()`
+   *  alone admits `javascript:`/`data:`/`http://`/arbitrary hosts; a stored
+   *  unsafe URL would go live at the first render/MCP emission (OWASP LLM01).
+   *  Failure rides the route's uniform typed 400 below. */
+  .refine((v) => validateProfileUrl(v.platform, v.profile_url).ok, {
+    message: "profile_url must be https on the platform's allowlisted hosts (THI-5240)",
+  });
 
 /** Route 5 purge body (Δ8): eBay's exact deletion-payload identifiers plus
  *  the subscription notification id (compliance key). userId is the primary

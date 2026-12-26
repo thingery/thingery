@@ -43,12 +43,16 @@ jobs:
           POSTGRES_DB: thingery_test
         ports:
           # THI-5654: host port 5432 is PERMANENTLY occupied on the self-hosted
-          # runner host (a live compose Postgres binds 0.0.0.0:5432), so the
+          # runner host (a live compose Postgres binds 127.0.0.1:5432), so the
           # service container maps an otherwise-unused high port instead. The
           # single runner serializes jobs, so the mapping can never collide
           # with itself; hosted runners have every port free, so the flip-back
           # lane stays identical (still 55432 on both).
-          - 55432:5432
+          # THI-5690: bind the publish to loopback — Actions jobs connect
+          # services on localhost, so a 0.0.0.0 default bind served no purpose
+          # except exposing the ephemeral CI DB to the runner host's LAN
+          # segment (THI-5671 R3 remediation).
+          - 127.0.0.1:55432:5432
         options: >-
           --health-cmd "pg_isready -U thingery"
           --health-interval 5s

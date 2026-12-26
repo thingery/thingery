@@ -1,8 +1,9 @@
 {
-  "active": true,
-  "until": "2026-12-26T23:59:00Z",
-  "reason": "landing PR #807 (THI-6022, board-approved high priority, same-day acceptance tied to the 6h ebay cron); queue deadlocked behind armed gates #797/#763 whose landing requires update-merges that void their approvals (multi-hour Security re-review chain) — window protects the review→merge gap per THI-2643/THI-5654 and PR #785 precedent; ordering supersession only, all coverage checks unchanged (docs/merge-freeze.md)",
+  "active": false,
+  "until": null,
+  "reason": "one-shot window closed — gated PR #807 (THI-6022) landed 2026-12-26T23:27:30Z (merge d72c144d) before expiry; ordering supersession no longer needed (docs/merge-freeze.md)",
   "gatedPr": 807,
   "openedBy": "devops",
-  "openedAt": "2026-12-26T18:49:39Z"
+  "openedAt": "2026-12-26T18:49:39Z",
+  "closedAt": "2026-12-26T23:40:00Z"
 }

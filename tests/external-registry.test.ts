@@ -11,10 +11,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { adapterSourceKeys } from "../src/external/adapters/index.js";
 import {
+  coverageGaps,
   externalSourceKeys,
   getExternalSource,
   loadExternalRegistry,
   parseExternalRegistry,
+  queryCountry,
   REGISTRY_CATEGORY_SLUGS,
   resetExternalRegistryForTests,
 } from "../src/external/registry.js";
@@ -234,6 +236,43 @@ describe("external registry — §7 filtering data", () => {
         expect(["new", "like_new", "good", "fair", "poor"]).toContain(slug);
       }
     }
+  });
+});
+
+describe("external registry — declared coverage", () => {
+  it("every source that declares coverage reaches every declared (country, category) pair", () => {
+    for (const src of loadExternalRegistry()) {
+      expect({ source: src.key, gaps: coverageGaps(src) }).toEqual({ source: src.key, gaps: [] });
+    }
+  });
+
+  it("ebay declares the EU markets it is meant to cover", () => {
+    expect(Object.keys(getExternalSource("ebay")!.coverage ?? {}).sort()).toEqual(["DE", "ES", "FR", "IT", "PT"]);
+  });
+
+  it("queryCountry reads the location filter first, then the eBay marketplace", () => {
+    expect(queryCountry({ q: "iphone usado", marketplace: "EBAY_ES", filter: "itemLocationCountry:PT" })).toBe("PT");
+    expect(queryCountry({ q: "iphone gebraucht", marketplace: "EBAY_DE" })).toBe("DE");
+    expect(queryCountry({ q: "techno vinyl" })).toBeNull();
+  });
+
+  it("reports a gap when the only query for a declared pair is removed", () => {
+    const raw = base();
+    const backfill = (raw.ebay as Record<string, unknown>).backfill as { queries: Record<string, unknown>[]; max_listings: number };
+    backfill.queries = backfill.queries.filter((q) => !(q.marketplace === "EBAY_IT" && q.category === "139971"));
+    backfill.max_listings = 1000; // keep the max ≤ cap × queries invariant with one query fewer
+    const ebay = parseExternalRegistry(raw).find((s) => s.key === "ebay")!;
+    expect(coverageGaps(ebay)).toEqual([{ country: "IT", category: "games" }]);
+  });
+
+  it("rejects a lowercase country key and an unknown category slug", () => {
+    const raw = base();
+    (raw.ebay as Record<string, unknown>).coverage = { de: ["phones"] };
+    expect(() => parseExternalRegistry(raw)).toThrow(/ebay\.coverage\.de/);
+
+    const raw2 = base();
+    (raw2.ebay as Record<string, unknown>).coverage = { DE: ["spaceships"] };
+    expect(() => parseExternalRegistry(raw2)).toThrow(/ebay\.coverage\.DE/);
   });
 });
 

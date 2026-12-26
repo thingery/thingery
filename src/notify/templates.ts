@@ -1890,7 +1890,10 @@ export function renderOrderEmail(
     case "operator.deadline_withhold": // RA5 fail-secure branch (fraud indicator — never pays)
     case "operator.holding_override": // RA5 audited override (no indicator — payout released)
     case "operator.sweep_payout_error":
-    case "operator.balance_sweep_backlog": { // THI-2294 §S4 (SB-6): holding-limit ladder alerts
+    case "operator.balance_sweep_backlog": // THI-2294 §S4 (SB-6): holding-limit ladder alerts
+    // THI-5391: unsettleable payment_intent (invisible to the configured key —
+    // pre-key-flip test-mode artifact); sweep skips + one deduped alert.
+    case "operator.testera_payment_intent": {
       const lines = Array.isArray(payload.lines)
         ? (payload.lines as unknown[]).map(String)
         : [];

@@ -5594,6 +5594,15 @@ const identityRefreshDailyLimiter = new RateLimiter(4, 24 * 60 * 60_000);
 // §4.6.5 compliance relay: shared per-caller-token bucket (one hour); sizing
 // leaves headroom for eBay notification redelivery without becoming a free API.
 const complianceRelayLimiter = new RateLimiter(30, 60 * 60_000);
+// THI-5241 per-IP backstop (Security review THI-5223 finding, defense in
+// depth): the token bucket keys on the presented token, so rotating wrong-
+// token guesses never trips it. This shared per-IP bucket bounds total relay
+// attempts from one address. Sized at 2× the token budget: the legit caller
+// spends its whole 30/h token budget from one IP and must never see the
+// backstop; everything else from that IP (including valid-token traffic once
+// the bucket is drained) is capped. Caller is internal-only; every drained
+// invocation still carries a per-invocation security event.
+const complianceRelayIpLimiter = new RateLimiter(60, 60 * 60_000);
 
 /** RC7 write-path pin (Δ8): external_ids keys restricted to the v1 allowlist
  *  — eias_token only, per eBay's exact deletion-payload naming (Δ7) — so the
@@ -5602,6 +5611,50 @@ const complianceRelayLimiter = new RateLimiter(30, 60 * 60_000);
 const externalIdentityIdsSchema = z
   .object({ eias_token: z.string().min(1).max(256).optional() })
   .strict();
+
+/** THI-5241 calendar-validated DATE parse (Security review THI-5223 finding):
+ *  the shape regex alone admits non-calendar strings (2026-02-30), which
+ *  Postgres DATE rejects with a raw error → sanitized 500 after rollback.
+ *  Validate the components round-trip through the UTC calendar so a bad date
+ *  dies in the typed 400 path instead. */
+function isReputationCalendarDate(s: string): boolean {
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+/** THI-5241 write bounds (Security review THI-5223 finding): verdict and
+ *  snapshot timestamps were format-checked only; read-time derivation bounds
+ *  display, but write-time sanity closes the gap at the door. Floor = eBay's
+ *  founding (1995-01-01) — both v1 platforms postdate it, so earlier values
+ *  are garbage; ceiling = now + skew allowance for caller clock drift. */
+const REPUTATION_TIME_FLOOR_MS = Date.parse("1995-01-01T00:00:00Z");
+const REPUTATION_FUTURE_SKEW_MS = 5 * 60_000;
+
+function reputationTimestampInRange(s: string): boolean {
+  const t = Date.parse(s);
+  return (
+    Number.isFinite(t) &&
+    t >= REPUTATION_TIME_FLOOR_MS &&
+    t <= Date.now() + REPUTATION_FUTURE_SKEW_MS
+  );
+}
+
+const reputationBoundedTimestamp = () =>
+  z.string().datetime().refine(reputationTimestampInRange, {
+    message: "timestamp outside the accepted range",
+  });
+
+/** THI-5241: member_since is calendar-validated and may not sit in the
+ *  future — a registration date ahead of the server clock is bogus input,
+ *  not clock skew worth tolerating. */
+const reputationCalendarDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine(isReputationCalendarDate, { message: "not a calendar date" })
+  .refine((s) => Date.parse(`${s}T00:00:00Z`) <= Date.now() + REPUTATION_FUTURE_SKEW_MS, {
+    message: "member_since is in the future",
+  });
 
 /** Snapshot body (§4.6.1/§4.6.2): the platform's parsed summary. Bounds
  *  mirror the reputation_snapshots columns (NUMERIC(6,3)/(5,2), DATE,
@@ -5612,12 +5665,8 @@ const reputationSnapshotSchema = z.object({
   score_scale: z.number().min(0).max(9999.999).nullable().optional(),
   positive_pct: z.number().min(0).max(100).nullable().optional(),
   review_count: z.number().int().min(0).max(2_147_483_647),
-  member_since: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .nullable()
-    .optional(),
-  captured_at: z.string().datetime(),
+  member_since: reputationCalendarDateSchema.nullable().optional(),
+  captured_at: reputationBoundedTimestamp(),
   source_payload_hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
@@ -5631,7 +5680,7 @@ const identityVerdictSchema = z
     handle: z.string().min(1).max(256),
     profile_url: z.string().url().max(2048),
     external_ids: externalIdentityIdsSchema,
-    verified_at: z.string().datetime(),
+    verified_at: reputationBoundedTimestamp(),
     evidence_hash: z.string().regex(/^[0-9a-f]{64}$/),
     badge_opt_in: z.boolean(),
     snapshot: reputationSnapshotSchema,
@@ -5906,8 +5955,10 @@ api.post("/me/external-identities/:id/refresh", asyncHandler(async (req: Request
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)", [REPUTATION_IDENTITY_LOCK_KEY]);
-    const found = await client.query<{ id: string }>(
-      `SELECT id FROM seller_external_identities
+    // Platform label rides the row (THI-5241): the response must not
+    // hardcode "ebay" — a v1 pull of a non-ebay row would mislabel it.
+    const found = await client.query<{ id: string; platform: string }>(
+      `SELECT id, platform FROM seller_external_identities
         WHERE id = $1 AND seller_id = $2 AND status = 'verified'
         FOR UPDATE`,
       [identityId.data, seller.id],
@@ -5928,7 +5979,7 @@ api.post("/me/external-identities/:id/refresh", asyncHandler(async (req: Request
     await client.query("COMMIT");
     res.set("Cache-Control", "no-store");
     res.json({
-      identity: { id: found.rows[0].id, platform: "ebay", status: "verified" },
+      identity: { id: found.rows[0].id, platform: found.rows[0].platform, status: "verified" },
       latest_snapshot: {
         review_count: parsed.data.review_count,
         captured_at: parsed.data.captured_at,
@@ -6090,7 +6141,9 @@ api.post("/ebay-compliance/purge", asyncHandler(async (req: Request, res: Respon
   }
   const presented = complianceRelayTokenFrom(req);
   const relayKey = `relay:${crypto.createHash("sha256").update(presented ?? "", "utf8").digest("hex").slice(0, 16)}`;
-  if (!complianceRelayLimiter.allow(relayKey)) {
+  // THI-5241: per-IP backstop checked first, so wrong-token rotation drains
+  // the caller's address bucket before it can spin per-token buckets.
+  if (!complianceRelayIpLimiter.allow(`ip:${clientIp(req)}`) || !complianceRelayLimiter.allow(relayKey)) {
     logSecurityEvent({ type: "rate_limit", route: "/api/ebay-compliance" }, { ip: clientIp(req) });
     res.set("Cache-Control", "no-store");
     res.status(429).json({ error: "Too many attempts — try again later." });
@@ -6226,7 +6279,8 @@ api.post("/ebay-compliance/seller-exists", asyncHandler(async (req: Request, res
   }
   const presented = complianceRelayTokenFrom(req);
   const relayKey = `relay:${crypto.createHash("sha256").update(presented ?? "", "utf8").digest("hex").slice(0, 16)}`;
-  if (!complianceRelayLimiter.allow(relayKey)) {
+  // THI-5241: per-IP backstop checked first (see route 5).
+  if (!complianceRelayIpLimiter.allow(`ip:${clientIp(req)}`) || !complianceRelayLimiter.allow(relayKey)) {
     logSecurityEvent({ type: "rate_limit", route: "/api/ebay-compliance" }, { ip: clientIp(req) });
     res.set("Cache-Control", "no-store");
     res.status(429).json({ error: "Too many attempts — try again later." });

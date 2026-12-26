@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs scripts/check-all.sh before a push, for clones that opted in with
+# scripts/install-local-checks.sh (Fede and Isaac's fast path, AGENTS.md rule 1).
+# Agent clones never set thingery.localChecks, so their pushes are untouched.
+set -eu
+[ "$(git config --bool thingery.localChecks 2>/dev/null || echo false)" = "true" ] || exit 0
+exec bash scripts/check-all.sh

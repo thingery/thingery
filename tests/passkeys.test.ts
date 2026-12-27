@@ -575,7 +575,7 @@ describe.skipIf(!available)("passkey sign-in + management (THI-5295 PR 3)", () =
     });
     expect(wrongOrigin.status).toBe(400);
     // Duplicate credential: the SAME authenticator registered on another
-    // account — the UNIQUE credential_id refuses it (23505 → fixed 400).
+    // account — the UNIQUE credential_id refuses it (23505 → 409).
     const other = await signup();
     const otherSession = await passwordLogin(other);
     const opts3 = await fetch(`${base}/api/me/passkeys/options`, { method: "POST", headers: hdrs({ cookie: otherSession }) });
@@ -585,7 +585,7 @@ describe.skipIf(!available)("passkey sign-in + management (THI-5295 PR 3)", () =
       headers: hdrs({ cookie: otherSession }),
       body: JSON.stringify(registrationResponse(auth, challenge3)),
     });
-    expect(dup.status).toBe(400);
+    expect(dup.status).toBe(409);
     expect(((await dup.json()) as { error: string }).error).toMatch(/already registered/i);
     // The duplicate attempt must not have consumed A's credential state.
     const rows = await db.query<{ seller_id: string }>(`SELECT seller_id::text AS seller_id FROM seller_passkeys WHERE credential_id = $1`, [b64u(auth.credentialId)]);

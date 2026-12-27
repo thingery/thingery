@@ -1,7 +1,6 @@
 # Spec: saved shipping addresses
 
-Status: accepted (rollout in progress — thingery steps 1–4 shipped; platform steps
-pending). Touches protected paths
+Status: accepted (rollout complete — steps 1–6 shipped). Touches protected paths
 `db/schema.sql`, `src/tools.ts`, `src/routes.ts`. See
 AGENTS.md for the review those need.
 
@@ -77,6 +76,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS account_addresses_one_default
 ### Saving is always explicit
 
 An address is never saved as a side effect of an order.
+
 - **Web:** the buy form gains a "Save this address" checkbox, off by default. The settings screen adds,
   edits and deletes addresses.
 - **Chat:** after an order with a typed address, the assistant may offer to save it. Saving asks
@@ -85,6 +85,7 @@ An address is never saved as a side effect of an order.
 ### Using a saved address
 
 `create_order` gains `address_id` (UUID), mutually exclusive with `shipping_address`:
+
 - The server loads the address. It must belong to the caller; otherwise it answers 404, never 403, so
   no other account's ids are revealed.
 - The server copies the address into `orders.shipping_address`, as if it had been typed, and sets
@@ -96,8 +97,18 @@ An address is never saved as a side effect of an order.
 A new read tool, `list_addresses`, returns a summary only:
 
 ```json
-{ "addresses": [ { "id": "…", "label": "Home", "city": "Milano", "country": "IT",
-                   "is_default": true, "verification": "verified" } ] }
+{
+  "addresses": [
+    {
+      "id": "…",
+      "label": "Home",
+      "city": "Milano",
+      "country": "IT",
+      "is_default": true,
+      "verification": "verified"
+    }
+  ]
+}
 ```
 
 - The assistant asks "Ship to Home (Milano, IT)?" and orders with `address_id`.
@@ -108,12 +119,12 @@ A new read tool, `list_addresses`, returns a summary only:
 
 ### New MCP tools (protected surface)
 
-| Tool | Auth | Notes |
-|---|---|---|
-| `list_addresses` | account | Summary only, as above |
-| `save_address` | account | Chat: user confirms the write. Returns the verification result |
-| `delete_address` | account | Chat: user confirms the write |
-| `create_order` | account | Adds optional `address_id` (additive; no existing field changes) |
+| Tool             | Auth    | Notes                                                            |
+| ---------------- | ------- | ---------------------------------------------------------------- |
+| `list_addresses` | account | Summary only, as above                                           |
+| `save_address`   | account | Chat: user confirms the write. Returns the verification result   |
+| `delete_address` | account | Chat: user confirms the write                                    |
+| `create_order`   | account | Adds optional `address_id` (additive; no existing field changes) |
 
 Setting the default and editing are web-only in the first version: one form, no chat flow to design.
 
@@ -141,17 +152,18 @@ interface** (`verifyAddress` + capability flag; Shippo when `SHIPPING_PROVIDER=s
 paragraph above describes the retired path; the statuses, storage, and caps below are
 unchanged and remain authoritative.
 
-| `status` | Meaning | UI |
-|---|---|---|
-| `verified` | Deliverable as written | Nothing extra |
-| `suggested` | Deliverable with corrections | "Did you mean …?" with the suggestion; one tap to accept it |
-| `unverified` | The provider could not confirm it | A warning; the address can still be saved and used |
-| `not_checked` | No key, provider down, or limit reached | Nothing extra |
+| `status`      | Meaning                                 | UI                                                          |
+| ------------- | --------------------------------------- | ----------------------------------------------------------- |
+| `verified`    | Deliverable as written                  | Nothing extra                                               |
+| `suggested`   | Deliverable with corrections            | "Did you mean …?" with the suggestion; one tap to accept it |
+| `unverified`  | The provider could not confirm it       | A warning; the address can still be saved and used          |
+| `not_checked` | No key, provider down, or limit reached | Nothing extra                                               |
 
 On `unverified` records an optional provider-prefixed `reason` code (max 80 chars, e.g.
 `shippo_address_invalid`) may ride along — value-free, never address content.
 
 Rules for the check:
+
 - **Advisory only:** carrier data has gaps in some countries, so a valid address must never be
   refused.
 - **When it runs:** on save and edit only. Never on list, and never on every order.
@@ -194,10 +206,13 @@ consumer app ship in the private platform repo.
 3. ✅ HTTP routes for the web. (thingery, #306)
 4. ✅ EasyPost verification, the advisory statuses and the privacy-page text — **split**:
    the verification code, the advisory statuses and the docs/security.md entry shipped in
-   thingery together (#310); the privacy-page text ships in platform (pending).
-5. Web: the settings screen and the buy form's picker and "Save this address" checkbox.
-   The design is drawn and approved first. (platform)
-6. Chat prompt: offer saved addresses before asking for a typed one. (platform)
+   thingery together (#310); the privacy-page text shipped in platform (thingery/platform#760).
+5. ✅ Web: the settings screen and the buy form's picker and "Save this address" checkbox.
+   The design was drawn and approved first (thingery/platform#276). Shipped in
+   thingery/platform#761.
+6. ✅ Chat prompt: offer saved addresses before asking for a typed one. Shipped in
+   thingery core (#826) — the spec's "(platform)" label was stale; the board ruled on
+   THI-1414 (2026-12-24) that the chat prompt is a thingery-core change.
 
 ## Open questions
 

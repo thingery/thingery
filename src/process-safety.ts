@@ -1,4 +1,7 @@
 // THI-54: process-level safety net for unhandled promise rejections.
+// THI-5101: graceful-shutdown wiring — SIGTERM/SIGINT drain in-flight telemetry
+// (shutdownPosthog) behind a hard timeout cap, then exit. See the shutdown
+// block below.
 //
 // Every HTTP surface already converts its own async faults into responses:
 // the /mcp gate has a full try/catch (THI-27), /api (THI-58) and /oauth
@@ -28,5 +31,63 @@ export function logUnhandledRejection(reason: unknown): void {
 export function installProcessSafetyNet(): void {
   if (!process.listeners("unhandledRejection").includes(logUnhandledRejection)) {
     process.on("unhandledRejection", logUnhandledRejection);
+  }
+}
+
+// --- THI-5101: graceful shutdown -------------------------------------------------
+//
+// Docker (`docker compose stop/down`) and process supervisors deliver
+// SIGTERM; interactive runs get SIGINT. Without a handler, Node's default
+// action exits immediately and whatever in-flight best-effort work exists is
+// dropped — concretely: an in-flight PostHog POST at signal time (flushAt: 1
+// means events dispatch immediately, so the window is one HTTP round-trip).
+// The drain below is bounded: a degraded/hung PostHog endpoint must never
+// stall a container stop, so the wait is capped and exit is unconditional.
+
+/** Upper bound on the shutdown drain, milliseconds. Larger than any sane
+ *  in-flight POST to the telemetry endpoint; smaller than Docker's default
+ *  10 s stop grace, so the cap never turns a stop into a SIGKILL wait. */
+export const SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000;
+
+/** Drain in-flight telemetry (best-effort, capped), then exit. The exit
+ *  callback is injectable so tests never kill the runner. Never throws:
+ *  shutdown bookkeeping must not turn a stop into a crash. */
+export async function gracefulShutdown(
+  signal: string,
+  opts: { exit?: (code: number) => void; drainTimeoutMs?: number } = {},
+): Promise<void> {
+  const exit = opts.exit ?? ((code: number) => process.exit(code));
+  const drainTimeoutMs = opts.drainTimeoutMs ?? SHUTDOWN_DRAIN_TIMEOUT_MS;
+  try {
+    // Lazy import: keeps the module graph acyclic (posthog-events imports no
+    // lifecycle module) and lets tests of this file run without telemetry.
+    const { shutdownPosthog } = await import("./posthog-events.js");
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      shutdownPosthog(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, drainTimeoutMs);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  } catch {
+    // Swallow: the drain is best-effort; exit unconditionally.
+  }
+  exit(0);
+}
+
+/** The registered SIGTERM/SIGINT listener, exported separately for unit
+ *  testing (same pattern as logUnhandledRejection above). */
+export function onShutdownSignal(signal: NodeJS.Signals): void {
+  void gracefulShutdown(String(signal));
+}
+
+/** Installs SIGTERM/SIGINT handlers on the current process. Idempotent:
+ *  calling it again (e.g. from tests) never stacks duplicate listeners. */
+export function installGracefulShutdown(): void {
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    if (!process.listeners(signal).includes(onShutdownSignal)) {
+      process.on(signal, onShutdownSignal);
+    }
   }
 }

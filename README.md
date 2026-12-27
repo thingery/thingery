@@ -21,7 +21,7 @@ proposes the best one. Thingery is the shared database and the MCP tools underne
 - **Free** for everyone. No take rate, no platform lock-in.
 - **Open source** (Apache-2.0). Self-host the whole thing, or use the flagship instance.
 - **Agent-native**: every capability is an MCP tool; any LLM can drive it.
-- **Self-hostable**: Postgres + pgvector + Node 20.
+- **Self-hostable**: Postgres + pgvector + Node 22.
 
 Chinese-market name: 物坊 (Wùfāng).
 

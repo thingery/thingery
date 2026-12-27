@@ -78,6 +78,14 @@ function resolveClient(): PostHog | null {
         // nothing and plain bodies keep the wire shape inspectable (tests assert
         // the exact contract below).
         captureCompression: "none",
+        // THI-5101 person noise: the SDK default (identified_only) creates a
+        // person profile for every distinct_id it sees — including the
+        // anonymous ids on $exception events — which junks up the PostHog
+        // workspace with persons this integration never uses (no identify(),
+        // no person properties; dashboards are event-based). 'never' stops
+        // profile creation at ingestion for ALL our events; capture payloads
+        // are unchanged, so the fixed property contract above is unaffected.
+        personProfiles: "never",
       })
     : null;
   return client;
@@ -205,8 +213,9 @@ export function captureServerException(err: unknown): void {
   }
 }
 
-/** Drain queued events (best-effort) — for future graceful-shutdown wiring;
- *  unused call sites today keep the queue effectively empty (flushAt: 1). */
+/** Drain queued events (best-effort). Wired into the SIGTERM/SIGINT graceful
+ *  shutdown in src/process-safety.ts (THI-5101): at flushAt: 1 events dispatch
+ *  immediately, but an in-flight POST at signal time would otherwise be lost. */
 export async function shutdownPosthog(): Promise<void> {
   const ph = resolveClient();
   if (!ph) return;
@@ -215,6 +224,14 @@ export async function shutdownPosthog(): Promise<void> {
   } catch {
     // Never let shutdown bookkeeping throw.
   }
+}
+
+/** Test/diagnostic seam: the person-processing mode the client was built with
+ *  (THI-5101 'never' — no person profiles created in the PostHog workspace). */
+export function posthogPersonProfilesForTests(): string | undefined {
+  const ph = resolveClient();
+  return (ph as unknown as { options?: { personProfiles?: string } } | null)?.options
+    ?.personProfiles;
 }
 
 /** Test seam: forget the resolved client so env changes re-resolve. */

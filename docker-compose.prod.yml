@@ -273,6 +273,13 @@ services:
     volumes:
       # Uploaded item images survive redeploys
       - uploads:/app/uploads
+      # THI-6155: structured payout outcome log (one JSON line per non-200
+      # /api/payouts/account-session outcome + every THI-5319 fail-safe
+      # stored-account clear) at /app/logs/payout-outcomes.jsonl. A compose
+      # recreate DELETES the old container — on stdout alone the THI-5588
+      # incident evidence was lost; on this named volume it survives. The app
+      # self-caps the file (5 MiB, rotated to .1 — ~10 MiB disk ceiling).
+      - payout_logs:/app/logs
     # THI-312: keep stdout/stderr (security events, startup) on disk. THI-1330:
     # the app writes to the host's persistent systemd journal instead of the
     # json-file driver, because json-file is per-container and every deploy
@@ -340,3 +347,4 @@ volumes:
   caddy_data:
   caddy_config:
   uploads:
+  payout_logs:

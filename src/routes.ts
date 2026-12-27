@@ -231,6 +231,7 @@ import {
   stripeConfigured,
   type PayoutAccountPrefill,
 } from "./stripe.js";
+import { logAccountSessionOutcome } from "./payout-outcome-log.js";
 import { normalizeCountryCode } from "./iso3166.js";
 import { reverseTransferForOrder } from "./reversal.js";
 
@@ -1215,14 +1216,21 @@ const payoutPrefillSchema = z
  *  never unlocks bank-detail editing). The schedule assertion runs per mint
  *  (fail closed on drift). */
 api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Response) => {
-  if (manualPayoutsOff(res)) return;
+  if (manualPayoutsOff(res)) {
+    // THI-6155: one structured line per non-200 outcome (route slug + code +
+    // status + seller id ONLY — no-payload rule §6/C5).
+    logAccountSessionOutcome("manual_payouts_off", 404);
+    return;
+  }
   const seller = await sellerFromCookieOrBearer(req);
   if (!seller) {
+    logAccountSessionOutcome("session_required", 401);
     res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
     return;
   }
   if (!payoutAccountSessionLimiter.allow(`seller:${seller.id}`)) {
     logSecurityEvent({ type: "rate_limit", route: "/api/payouts/account-session" }, { sellerId: seller.id });
+    logAccountSessionOutcome("rate_limited", 429, seller.id);
     res.status(429).json({ error: "Too many account-session mints — try again later.", code: "rate_limited" });
     return;
   }
@@ -1230,6 +1238,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   const set = typeof body.set === "string" ? body.set : "activation";
   const country = typeof body.country === "string" ? body.country : undefined;
   if (set !== "activation" && set !== "balance") {
+    logAccountSessionOutcome("invalid_set", 400, seller.id);
     res.status(400).json({ error: 'set must be "activation" or "balance".', code: "invalid_set" });
     return;
   }
@@ -1243,6 +1252,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   // fields, display_name or address-book defaults are never sourced (F1).
   const prefillParsed = payoutPrefillSchema.safeParse(req.body ?? {});
   if (!prefillParsed.success) {
+    logAccountSessionOutcome("prefill_invalid", 400, seller.id);
     res.status(400).json({
       error: prefillParsed.error.issues[0]?.message ?? "Invalid prefill payload.",
       code: "prefill_invalid",
@@ -1253,6 +1263,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   if (prefillParsed.data.selling_as === "individual") {
     const p = prefillParsed.data.profile;
     if (!p) {
+      logAccountSessionOutcome("prefill_required", 400, seller.id);
       res.status(400).json({
         error: "selling_as individual requires the seller-confirmed profile (name, date of birth, address, business URL).",
         code: "prefill_required",
@@ -1271,6 +1282,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     const address = addr.rows[0];
     if (!address) {
       // Fail closed: unknown or not-owned address — no account is created.
+      logAccountSessionOutcome("prefill_address_invalid", 400, seller.id);
       res.status(400).json({ error: "Confirm one of your saved addresses first.", code: "prefill_address_invalid" });
       return;
     }
@@ -1279,6 +1291,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     // — sandbox-verified 400 otherwise). Same resolution the create will use.
     const resolved = await resolvePayoutCountry(seller.id, country);
     if (!resolved || normalizeCountryCode(address.country) !== resolved) {
+      logAccountSessionOutcome("prefill_address_country", 400, seller.id);
       res.status(400).json({
         error: "The chosen address is in a different country than the payout account.",
         code: "prefill_address_country",
@@ -1310,6 +1323,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   // explicit reconfirm with fresh credential auth (POST /api/payouts/reconfirm
   // below) — a 403 payout_takeover_blocked always names that route.
   if (await payoutTakeoverBlocked(seller.id)) {
+    logAccountSessionOutcome("payout_takeover_blocked", 403, seller.id);
     res.status(403).json({
       error: "Payout changes are paused — reconfirm your payout account with a fresh password sign-in first.",
       code: "payout_takeover_blocked",
@@ -1322,13 +1336,17 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     set === "activation" &&
     !(await hasFreshCredentialAuth(seller.id, orderFlowConfig().payout.reauthWindowMinutes))
   ) {
+    logAccountSessionOutcome("reauth_required", 403, seller.id);
     res.status(403).json({
       error: "This action needs a fresh sign-in — verify your password first.",
       code: "reauth_required",
     });
     return;
   }
-  if (paymentsUnconfigured(res)) return;
+  if (paymentsUnconfigured(res)) {
+    logAccountSessionOutcome("payments_not_configured", 503, seller.id);
+    return;
+  }
   try {
     const accountId = await getOrCreateStripeAccount(seller.id, getStripe()!, country, prefill);
     const session = await createAccountSession(accountId, set);
@@ -1339,6 +1357,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     // the form and retries. The response + audit line carry machine field
     // PATHS only (never values, never the Stripe body — C5/F2).
     if (isPayoutPrefillRejected(e)) {
+      logAccountSessionOutcome("prefill_rejected", 422, seller.id);
       logSecurityEvent(
         { type: "payout_prefill_rejected", route: "/api/payouts/account-session" },
         { sellerId: seller.id, fields: e.fields },
@@ -1353,6 +1372,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     if (e instanceof PayoutPrefillNotAllowedError) {
       // C6 guard fired (transfers already active / legacy account): loud, not
       // user-facing retry — the account is past prefill by definition.
+      logAccountSessionOutcome("prefill_not_allowed", 409, seller.id);
       logSecurityEvent(
         { type: "payout_prefill_not_allowed", route: "/api/payouts/account-session" },
         { sellerId: seller.id },
@@ -1366,20 +1386,24 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     // THI-1681: recoverable seller-side gap (no contact email on the
     // connected account) — same machine code the MCP surface returns.
     if (e instanceof PayoutSetupEmailRequiredError) {
+      logAccountSessionOutcome("email_required", 409, seller.id);
       res.status(409).json({ error: "Your account has no email address — set one and retry.", code: "email_required" });
       return;
     }
     if (e instanceof PayoutSetupCountryRequiredError) {
+      logAccountSessionOutcome("country_required", 409, seller.id);
       res.status(409).json({ error: "Choose your country, then retry.", code: "country_required" });
       return;
     }
     if (e instanceof PayoutSetupCountryNotSupportedError) {
+      logAccountSessionOutcome("country_not_supported", 400, seller.id);
       res.status(400).json({ error: "Payments are not available in that country.", code: "country_not_supported" });
       return;
     }
     // §S2: schedule assertion failed — refuse the mint, never silently
     // render payout components on an automatic-schedule account.
     if (e instanceof PayoutScheduleNotManualError) {
+      logAccountSessionOutcome("payout_schedule_not_manual", 409, seller.id);
       res.status(409).json({ error: "Payout schedule could not be set to manual.", code: "payout_schedule_not_manual" });
       return;
     }
@@ -1392,6 +1416,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
     // codes; 4xx-shaped Stripe errors are NOT transport failures and still
     // throw — real bugs stay loud.
     if (isStripeTransportError(e)) {
+      logAccountSessionOutcome("stripe_mint_failed", 503, seller.id);
       logSecurityEvent({ type: "stripe_mint_failed", route: "/api/payouts/account-session" }, { sellerId: seller.id });
       res.status(503).json({
         error: "Stripe could not start the payments setup — try again in a moment.",
@@ -1400,6 +1425,9 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
       });
       return;
     }
+    // THI-6155: an unhandled throw still gets its structured line (the
+    // Express error handler answers 500) — every non-200 outcome is logged.
+    logAccountSessionOutcome("internal_error", 500, seller.id);
     throw e;
   }
 }));

@@ -11,7 +11,7 @@
 // to keep pg out of the CLI's module graph; tests/import-cli/assert-constants
 // pins the copies to the server constants so they cannot drift.
 
-export const CONDITIONS = ["new", "like_new", "good", "fair", "poor"] as const;
+export const CONDITIONS = ["new", "like_new", "very_good", "good", "fair", "poor"] as const;
 export const SHIPPING_TIERS = ["locker", "parcel", "bulky", "local", "unknown"] as const;
 export type Condition = (typeof CONDITIONS)[number];
 export type ShippingTier = (typeof SHIPPING_TIERS)[number];
@@ -179,8 +179,10 @@ const CONDITION_SYNONYMS: Record<string, Condition> = {
   // canonical passthrough handled separately
   new: "new", neu: "new",
   nuovo: "new", nuova: "new", sigillato: "new", "sealed": "new", "brand new": "new",
-  "like new": "like_new", mint: "like_new", "near mint": "like_new", "open box": "like_new", excellent: "like_new",
-  "come nuovo": "like_new", "come da nuovo": "like_new", ottimo: "like_new", "ottimo stato": "like_new", perfetto: "like_new",
+  "like new": "like_new", mint: "like_new", "near mint": "like_new", "open box": "like_new",
+  "come nuovo": "like_new", "come da nuovo": "like_new", perfetto: "like_new",
+  "very good": "very_good", excellent: "very_good", "molto buono": "very_good",
+  ottimo: "very_good", "ottimo stato": "very_good", "ottime condizioni": "very_good",
   good: "good", "used good": "good", used: "good",
   buono: "good", "buono stato": "good", "buone condizioni": "good", usato: "good", funzionante: "good",
   fair: "fair", "accettabile": "fair", discreto: "fair", "discreto stato": "fair", "segni d'uso": "fair", "segni di usura": "fair",

@@ -83,6 +83,9 @@ describe("normalizeCondition", () => {
   it("maps Italian condition words to canonical values", () => {
     expect(normalizeCondition("Nuovo").value).toBe("new");
     expect(normalizeCondition("come nuovo").value).toBe("like_new");
+    expect(normalizeCondition("very good").value).toBe("very_good");
+    expect(normalizeCondition("Ottimo stato").value).toBe("very_good");
+    expect(normalizeCondition("VERY_GOOD").value).toBe("very_good");
     expect(normalizeCondition("buone condizioni").value).toBe("good");
     expect(normalizeCondition("discreto").value).toBe("fair");
   });

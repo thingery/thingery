@@ -11,7 +11,7 @@
 export type ExternalListingStatus = "active" | "stale" | "removed" | "blocked";
 
 /** items-compatible condition enum (same 5 slugs as first-party items). */
-export type ExternalCondition = "new" | "like_new" | "good" | "fair" | "poor";
+export type ExternalCondition = "new" | "like_new" | "very_good" | "good" | "fair" | "poor";
 
 /** external_listings.price_basis (auctions carry ends_at). */
 export type ExternalPriceBasis = "fixed" | "auction" | "cash" | "credit" | "exchange";

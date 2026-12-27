@@ -40,7 +40,7 @@ const CATEGORY_SLUGS = [
   "instruments", "bikes", "outdoor",
 ] as const;
 
-const CONDITION_SLUGS = ["new", "like_new", "good", "fair", "poor"] as const;
+const CONDITION_SLUGS = ["new", "like_new", "very_good", "good", "fair", "poor"] as const;
 
 /** Source-registry key: lowercase slug (provenance gate token). */
 const KEY_RE = /^[a-z][a-z0-9-]*$/;

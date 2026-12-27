@@ -182,7 +182,7 @@ CREATE TABLE IF NOT EXISTS items (
   description   TEXT NOT NULL DEFAULT '',
   category      TEXT NOT NULL DEFAULT 'other',
   condition     TEXT NOT NULL DEFAULT 'good'
-                CHECK (condition IN ('new','like_new','good','fair','poor')),
+                CHECK (condition IN ('new','like_new','very_good','good','fair','poor')),
   brand         TEXT,
   price_cents   INTEGER NOT NULL CHECK (price_cents >= 0),
   currency      CHAR(3) NOT NULL DEFAULT 'EUR',
@@ -999,7 +999,7 @@ CREATE TABLE IF NOT EXISTS buyer_intents (
   buyer_id         UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
   q                TEXT CHECK (char_length(q) BETWEEN 3 AND 400),
   category         TEXT,
-  condition        TEXT CHECK (condition IS NULL OR condition IN ('new','like_new','good','fair','poor')),
+  condition        TEXT CHECK (condition IS NULL OR condition IN ('new','like_new','very_good','good','fair','poor')),
   min_price_cents  INTEGER CHECK (min_price_cents IS NULL OR min_price_cents >= 0),
   max_price_cents  INTEGER CHECK (max_price_cents IS NULL OR max_price_cents >= 0),
   currency         CHAR(3) NOT NULL DEFAULT 'EUR',
@@ -1046,7 +1046,7 @@ CREATE TABLE IF NOT EXISTS wanted_items (
   title             TEXT NOT NULL CHECK (char_length(title) BETWEEN 3 AND 200),
   notes             TEXT NOT NULL DEFAULT '' CHECK (char_length(notes) <= 2000),
   category          TEXT NOT NULL DEFAULT 'other',
-  condition         TEXT CHECK (condition IS NULL OR condition IN ('new','like_new','good','fair','poor')),
+  condition         TEXT CHECK (condition IS NULL OR condition IN ('new','like_new','very_good','good','fair','poor')),
   budget_min_cents  INTEGER CHECK (budget_min_cents IS NULL OR budget_min_cents >= 0),
   budget_max_cents  INTEGER CHECK (budget_max_cents IS NULL OR budget_max_cents >= 0),
   currency          CHAR(3) NOT NULL DEFAULT 'EUR',
@@ -1580,7 +1580,7 @@ CREATE TABLE IF NOT EXISTS external_listings (
   category       TEXT NOT NULL DEFAULT 'other',   -- Thingery category registry slug (unmappable source categories are dropped at ingest, spec §7.3)
   source_category TEXT,                      -- raw source category, kept for cheap re-mapping (spec §4.1)
   condition      TEXT NOT NULL DEFAULT 'good'     -- same enum as items (mapping per spec §7.5: stated-but-unmapped conditions drop, never guess)
-                 CHECK (condition IN ('new','like_new','good','fair','poor')),
+                 CHECK (condition IN ('new','like_new','very_good','good','fair','poor')),
   source_condition TEXT,                     -- raw source condition (re-map audit trail, spec §4.1)
   brand          TEXT,
   model          TEXT,
@@ -1605,6 +1605,37 @@ CREATE TABLE IF NOT EXISTS external_listings (
   CONSTRAINT external_listings_blocked_reason_pair_check
     CHECK ((status = 'blocked') = (blocked_reason IS NOT NULL))
 );
+-- Widen the condition CHECK with 'very_good' (six-level condition scale,
+-- aligned with Vinted's grades: new, like_new, very_good, good, fair, poor).
+-- The four tables carrying the enum get the same idempotent widening as the
+-- items status blocks: databases created before this change carry the
+-- five-value CHECK, so drop/re-add when the existing constraint lacks the new
+-- value. Skipped when already widened, so replays are no-ops. Purely
+-- additive: no row changes, no updated_at stamps.
+DO $$
+DECLARE
+  target RECORD;
+BEGIN
+  FOR target IN
+    SELECT * FROM (VALUES
+      ('items', 'items_condition_check', 'condition IN (''new'',''like_new'',''very_good'',''good'',''fair'',''poor'')'),
+      ('buyer_intents', 'buyer_intents_condition_check', 'condition IS NULL OR condition IN (''new'',''like_new'',''very_good'',''good'',''fair'',''poor'')'),
+      ('wanted_items', 'wanted_items_condition_check', 'condition IS NULL OR condition IN (''new'',''like_new'',''very_good'',''good'',''fair'',''poor'')'),
+      ('external_listings', 'external_listings_condition_check', 'condition IN (''new'',''like_new'',''very_good'',''good'',''fair'',''poor'')')
+    ) AS t(tbl, conname, def)
+  LOOP
+    IF EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conname = target.conname
+        AND conrelid = target.tbl::regclass
+        AND pg_get_constraintdef(oid) NOT LIKE '%very_good%'
+    ) THEN
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', target.tbl, target.conname);
+      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I CHECK (%s)', target.tbl, target.conname, target.def);
+    END IF;
+  END LOOP;
+END $$;
+
 CREATE INDEX IF NOT EXISTS external_listings_status_category_idx ON external_listings (status, category);
 CREATE INDEX IF NOT EXISTS external_listings_source_observed_idx ON external_listings (source_id, observed_at);
 -- Dedup diagnostics (spec §4.1): same canonical URL re-observed under a new

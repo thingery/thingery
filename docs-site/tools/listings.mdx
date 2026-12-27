@@ -36,10 +36,10 @@ Find used and second-hand items for sale: search the marketplace's active listin
   Category slug — matches itself plus its entire subtree (a department reaches every leaf beneath it); aliases (e.g. trainers) resolve. See describe_category. Up to 40 characters.
 </ParamField>
 <ParamField body="condition" type="string">
-  One of `new`, `like_new`, `good`, `fair`, `poor`.
+  One of `new`, `like_new`, `very_good`, `good`, `fair`, `poor`.
 </ParamField>
 <ParamField body="conditions" type="string[]">
-  Match any of these conditions (values as for condition), e.g. ["new", "like_new"]. If condition is also set, it is added to this list. Up to 5 items.
+  Match any of these conditions (values as for condition), e.g. ["new", "like_new"]. If condition is also set, it is added to this list. Up to 6 items.
 </ParamField>
 <ParamField body="min_price_cents" type="integer">
 </ParamField>
@@ -155,7 +155,7 @@ Sell a used item: create a second-hand listing in this marketplace. Requires sel
   Lowercase slug; aliases (e.g. trainers) resolve to canonical. Call describe_category for the list. Up to 40 characters. Default `"other"`.
 </ParamField>
 <ParamField body="condition" type="string">
-  new: never used, original packaging or tags. like_new: used once or twice, no visible wear, works fully. good: light signs of wear, works as it should. fair: clear wear such as scratches or marks, works. poor: heavy wear or faults, sold as is, faults described. One of `new`, `like_new`, `good`, `fair`, `poor`. Default `"good"`.
+  new: never used and unopened, original packaging or tags. like_new: never used, but opened or without original packaging. very_good: lightly used, minor imperfections that do not affect look or use. good: regularly used, visible wear, works as it should. fair: well used, clear wear and imperfections, still works. poor: heavy wear, faults, or broken or missing parts, sold as is, faults described. One of `new`, `like_new`, `very_good`, `good`, `fair`, `poor`. Default `"good"`.
 </ParamField>
 <ParamField body="brand" type="string">
   Up to 80 characters.
@@ -251,7 +251,7 @@ Update one of your own listings: flip between stored (private inventory) and act
   Up to 5000 characters.
 </ParamField>
 <ParamField body="condition" type="string">
-  One of `new`, `like_new`, `good`, `fair`, `poor`.
+  One of `new`, `like_new`, `very_good`, `good`, `fair`, `poor`.
 </ParamField>
 <ParamField body="attributes" type="object">
   Replaces the whole attributes object (read-modify-write).

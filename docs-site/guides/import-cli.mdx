@@ -87,7 +87,7 @@ Listing rows with no usable image URL import as **pending** — hidden from buye
 | `quantity` | `via: "quantity"` | zero-stock rows are skipped, not failed |
 | `weight_grams` | `via: "weight_kg"` | `"2,5"` kg → 2500 g |
 | `images` | `via: "images"` | splits multi-URL cells; `also_from` appends extra columns (eBay's `Image 2 URL`) |
-| `condition` | `synonyms` | `{"usato buone condizioni": "good"}`; canonical values: new, like_new, good, fair, poor |
+| `condition` | `synonyms` | `{"usato buone condizioni": "good"}`; canonical values: new, like_new, very_good, good, fair, poor |
 | `attributes` | `type: auto/string/number/boolean` | validated against the category's declared fields before anything is written |
 
 Categories must exist in the Thingery taxonomy (`describe_category` lists them); a row with an unknown category is reported in the dry-run instead of failing mid-sync.

@@ -145,7 +145,7 @@ type Dict = {
 const DICTS: Record<Language, Dict> = {
   it: {
     intlLocale: "it-IT",
-    conditionLabels: { new: "nuovo", like_new: "come nuovo", good: "buono", fair: "discreto", poor: "usato" },
+    conditionLabels: { new: "nuovo", like_new: "come nuovo", very_good: "ottimo", good: "buono", fair: "discreto", poor: "usato" },
     shipping: {
       locker: "Consegna a locker",
       parcel: "Spedizione",
@@ -177,7 +177,7 @@ const DICTS: Record<Language, Dict> = {
   },
   en: {
     intlLocale: "en-IE",
-    conditionLabels: { new: "new", like_new: "like new", good: "good", fair: "fair", poor: "used" },
+    conditionLabels: { new: "new", like_new: "like new", very_good: "very good", good: "good", fair: "fair", poor: "used" },
     shipping: {
       locker: "Locker delivery",
       parcel: "Shipping",

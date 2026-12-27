@@ -69,7 +69,7 @@ export interface SellerRow {
   display_name: string;
 }
 
-export const CONDITIONS = ["new", "like_new", "good", "fair", "poor"] as const;
+export const CONDITIONS = ["new", "like_new", "very_good", "good", "fair", "poor"] as const;
 /** Full item status domain (ADR 0010). `stored` is owner-private inventory:
  *  in the CHECK (db/schema.sql), visible to its owner only, and every public
  *  surface filters it out. `reserved`/`sold` stay order-machine-owned; only

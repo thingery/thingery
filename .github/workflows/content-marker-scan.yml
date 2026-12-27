@@ -30,7 +30,7 @@ jobs:
   pr-scan:
     name: PR added-line content markers (docs/, scripts/)
     if: github.event_name == 'pull_request'
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,7 +44,7 @@ jobs:
   tree-scan:
     name: Weekly full-tree content markers (docs/, scripts/)
     if: github.event_name != 'pull_request'
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

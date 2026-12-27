@@ -33,19 +33,22 @@ import type { NormalizedListing, ExternalSource } from "./types.js";
 
 // THI-6024: the probe budget is bounded by the eBay Browse daily call quota,
 // not by run-slot time. Measured on prod 2026-12-27: sustained probe_http_429
-// started after ~3.2k Browse calls in one PT day (reset ~08:00 UTC); the
-// historical cadence (~2.2k calls/day: 500 probes x 4 runs + search pages)
-// never logged a 429. Probes share that quota with the search phase, so the
-// per-run cap must keep 4 x PROBE_BATCH_LIMIT + searches below the quota.
-// 650 x 4 = 2.6k probe calls/day = +30% re-verification coverage vs 500
-// (2k/day), staying inside the quota envelope with margin for THI-6022's
-// expanded query set. At today's inventory (~9.5k active rows) the oldest
-// unprobed row still ages well past 24h - closing that gap fully needs an
-// eBay quota-tier raise (Compatible Application Check, see THI-6024),
-// not a bigger constant: any cap whose daily probe total exceeds ~2.6k
-// starts burning quota and 429s the tail of the day's runs.
+// started after ~3.2k Browse calls in one PT day (reset ~08:00 UTC). Probes
+// share that quota with the search phase - since #815 all 83 eBay queries
+// run every time (~166 result pages/run, ~660 calls/day) - so the per-run
+// cap must keep 4 x (searches + PROBE_BATCH_LIMIT x ~1.2) below the quota.
+// The ~1.2 calls/probe multiplier: multi-variation listings cost 2 calls
+// (get_item_by_legacy_id 400 -> get_items_by_item_group fallback), and the
+// bulk get_items endpoint is not available to us (404 / errorId 11001,
+// limited-release), so batching probes is not an option. 475 x 4 x 1.2 +
+// 660 = ~2.9k calls/day, inside the ~3.2k wall with ~8% margin (650 would
+// have been ~3.8k). The rate-limit analytics API is NOT a live counter
+// (verified 2026-12-27: `remaining` did not move across ~30 intervening
+// calls) - quota enforcement is only observable as 429s. At current
+// inventory the 24h re-verification duty still needs an eBay quota-tier
+// raise (Compatible Application Check, THI-6091), not a bigger constant.
 // Step-down on any probe_http_429 in run reasons: cut the constant ~25%.
-const PROBE_BATCH_LIMIT = 650;
+const PROBE_BATCH_LIMIT = 475;
 
 export interface ExternalSyncDeps {
   pool?: Pool;

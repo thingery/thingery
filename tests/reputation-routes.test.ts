@@ -10,6 +10,10 @@
 // (relay token 503/401, resolution ladder id → username → eias, RC4
 // all-status deletion, ambiguity fail-closed, no-match linkage, counters-only
 // response), and route-6 seller-exists probe (booleans keyed by caller ids).
+// THI-5241 hardening minors (Security review THI-5223 follow-ups): relay
+// per-IP backstop, route-2 row-derived platform label, calendar-validated
+// member_since (typed 400, no Postgres DATE 500), verified_at/captured_at
+// write bounds.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import pg from "pg";
@@ -48,7 +52,7 @@ const verdict = (over: Record<string, unknown> = {}) => ({
   verified_via: "oauth",
   external_user_id: `euid-${crypto.randomBytes(6).toString("hex")}`,
   handle: `h-${crypto.randomBytes(6).toString("hex")}`,
-  profile_url: "https://www.ebay.com/usr/testseller",
+  profile_url: "https://www.ebay.co.uk/usr/testseller", // EU-only host since the THI-4886 merge (the allowlist tracks ebay redirect_domains exactly)
   external_ids: { eias_token: `eias-${crypto.randomBytes(6).toString("hex")}` },
   verified_at: new Date().toISOString(),
   evidence_hash: hex(64),
@@ -87,7 +91,7 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
       sellerIds[name] = r.rows[0].id;
       cookies[name] = `${SESSION_COOKIE}=${signSession(r.rows[0].id)}`;
     };
-    for (const name of ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13"]) {
+    for (const name of ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15"]) {
       await mk(name);
     }
 
@@ -162,7 +166,7 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
   });
 
   it("C2 then C4: verdict creates identity + first snapshot; same seller re-assert refreshes in place", async () => {
-    const v = verdict({ profile_url: "https://www.ebay.com/usr/c2seller" });
+    const v = verdict({ profile_url: "https://www.ebay.co.uk/usr/c2seller" });
     const res = await postVerdict(v, "s1");
     expect(res.status).toBe(201);
     const body = (await res.json()) as { verdict: string; identity: { id: string; platform: string; status: string } };
@@ -239,6 +243,51 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
       [sellerIds.s5],
     );
     expect(rows.rows[0].n).toBe(0);
+  });
+
+  it("THI-5240 write-path pin: profile_url must be https on the platform's registry-sourced exact-host allowlist (no row on rejection)", async () => {
+    // Regression: zod's bare .url() admits every one of these pre-pin.
+    for (const bad of [
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "http://www.vinted.fr/member/1" }),
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "javascript:alert(1)" }),
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "data:text/html;base64,PHNjcmlwdD4=" }),
+      verdict({ profile_url: "https://evil.com/usr/x" }), // wrong host
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://www.vinted.fr@evil.com/" }), // userinfo spoof
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://www.vinted.fr:8443/member/1" }), // odd port
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://vinted.fr/member/1" }), // bare domain — exact hosts only
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://www.ebay.com/usr/x" }), // cross-platform host
+    ]) {
+      const res = await postVerdict(bad, "s14");
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { error?: string };
+      expect(body.error).toBe("Invalid identity verdict payload."); // uniform typed 400 — no enumeration oracle
+    }
+    const rows = await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM seller_external_identities WHERE seller_id = $1`,
+      [sellerIds.s14],
+    );
+    expect(rows.rows[0].n).toBe(0);
+
+    // The same pin admits the legitimate shapes on each platform's own hosts
+    // (one live identity per (seller, platform) — vinted and ebay coexist).
+    const okVinted = await postVerdict(
+      verdict({ platform: "vinted", verified_via: "about_code", profile_url: "https://www.vinted.fr/member/12345" }),
+      "s15",
+    );
+    expect(okVinted.status).toBe(201);
+    const okEbay = await postVerdict(
+      verdict({ profile_url: "https://www.ebay.co.uk/usr/market-seller" }),
+      "s15",
+    );
+    expect(okEbay.status).toBe(201);
+    const stored = await db.query<{ profile_url: string }>(
+      `SELECT profile_url FROM seller_external_identities WHERE seller_id = $1 ORDER BY platform`,
+      [sellerIds.s15],
+    );
+    expect(stored.rows.map((r) => r.profile_url)).toEqual([
+      "https://www.ebay.co.uk/usr/market-seller",
+      "https://www.vinted.fr/member/12345",
+    ]);
   });
 
   it("velocity: > 2 identity-create calls per seller per day ⇒ 429; one_identity_per_platform typed 409", async () => {
@@ -324,6 +373,46 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
     // Other sellers see none of s5's rows.
     const other = await fetch(`${base}/api/me/external-identities`, { headers: { Cookie: cookies.s6 } });
     expect(((await other.json()) as { identities: unknown[] }).identities).toHaveLength(0);
+  });
+
+  it("THI-5241 bounds: non-calendar/future member_since and out-of-range verified_at/captured_at are typed 400s (no row written)", async () => {
+    // Parse failures return before the rate limiters, so s6's velocity budget
+    // is untouched by these 400s.
+    const bads = [
+      verdict({ snapshot: { ...verdict().snapshot, member_since: "2019-02-30" } }), // non-calendar day
+      verdict({ snapshot: { ...verdict().snapshot, member_since: "2019-13-01" } }), // month 13
+      verdict({ snapshot: { ...verdict().snapshot, member_since: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10) } }), // future date
+      verdict({ snapshot: { ...verdict().snapshot, captured_at: "1994-12-31T23:59:59Z" } }), // below the 1995 floor
+      verdict({ snapshot: { ...verdict().snapshot, captured_at: new Date(Date.now() + 3_600_000).toISOString() } }), // beyond the clock-skew ceiling
+      verdict({ verified_at: "1994-12-31T23:59:59Z" }), // verdict timestamp below the floor
+      verdict({ verified_at: new Date(Date.now() + 3_600_000).toISOString() }), // verdict timestamp beyond the ceiling
+    ];
+    for (const bad of bads) {
+      expect((await postVerdict(bad, "s6")).status).toBe(400);
+    }
+    const rows = await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM seller_external_identities WHERE seller_id = $1`,
+      [sellerIds.s6],
+    );
+    expect(rows.rows[0].n).toBe(0);
+  });
+
+  it("route 2 label rides the row (THI-5241): a vinted identity refresh reports platform vinted, not a hardcoded ebay", async () => {
+    const v = verdict({
+      platform: "vinted",
+      verified_via: "about_code",
+      profile_url: "https://www.vinted.com/member/testseller",
+      external_ids: {},
+    });
+    const created = (await (await postVerdict(v, "s6")).json()) as { identity: { id: string; platform: string } };
+    expect(created.identity.platform).toBe("vinted");
+    const res = await fetch(`${base}/api/me/external-identities/${created.identity.id}/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookies.s6 },
+      body: JSON.stringify({ ...v.snapshot, review_count: 1, captured_at: new Date().toISOString(), source_payload_hash: hex(64) }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { identity: { platform: string } }).identity.platform).toBe("vinted");
   });
 
   it("route 5: relay auth — missing/incorrect token 401, invalid body 400", async () => {
@@ -430,5 +519,28 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
     const body = (await res.json()) as { exists: Record<string, boolean> };
     expect(body.exists).toEqual({ [sellerIds.s6]: true, [sellerIds.s7]: true, [bogus]: false });
     expect(Object.keys(body.exists)).toHaveLength(3);
+  });
+
+  it("THI-5241: per-IP relay backstop caps wrong-token rotation — MUST stay the last test: it drains the shared per-IP bucket", async () => {
+    // Unique token per attempt ⇒ the per-token bucket never trips; the shared
+    // per-IP bucket (60/h) is the only limiter that can 429 this loop. Prior
+    // relay tests consumed ~12 of it from this address, so the drain lands
+    // mid-loop: early attempts see the normal 401 auth rejection, later ones
+    // the 429 backstop.
+    const statuses: number[] = [];
+    for (let i = 0; i < 61; i++) {
+      const res = await postRelay(
+        "/api/ebay-compliance/purge",
+        { userId: "x", notificationId: "n" },
+        `wrong-${i}-${crypto.randomBytes(4).toString("hex")}`,
+      );
+      statuses.push(res.status);
+    }
+    expect(statuses.filter((s) => s === 401).length).toBeGreaterThan(0); // pre-drain: auth rejects
+    expect(statuses.filter((s) => s === 429).length).toBeGreaterThan(0); // post-drain: per-IP backstop
+    // The backstop is token-agnostic: a VALID token from the drained address
+    // is capped too (rate_limit event; no resolution work runs).
+    const valid = await postRelay("/api/ebay-compliance/seller-exists", { seller_ids: [crypto.randomUUID()] });
+    expect(valid.status).toBe(429);
   });
 });

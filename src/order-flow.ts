@@ -16,9 +16,11 @@ import { pool } from "./db.js";
 import type { OrderRow, OrderStatus } from "./orders.js";
 import { applyTransition, IllegalTransitionError, settleNothingDueRefund } from "./orders.js";
 import { orderFlowConfig, type OrderFlowConfig } from "./config.js";
+import { fireLabelRefundHook } from "./label-void.js";
 import { buyerProtectionBaseCents as buyerProtectionBase, buyerProtectionFeeCents as buyerProtectionFee } from "./fees.js";
 import { RateLimiter } from "./rate-limit.js";
 import { logSecurityEvent } from "./security-events.js";
+import { trackOrderCreated } from "./posthog-events.js";
 import { AddressSuggestedError, verifyOrderAddress, type ShippingVerificationRecord } from "./address-verification.js";
 import {
   getSellerDefaultOrigin,
@@ -626,6 +628,11 @@ export async function createOrder(
     }
 
     await db.query("COMMIT");
+    // THI-4905: opt-in PostHog order_created — fire-and-forget, gated on
+    // POSTHOG_API_KEY; fixed shape { payment_mode, price_cents } (the order
+    // row's item price), distinct_id = seller UUID (docs/metrics.md). Emitted
+    // only after COMMIT succeeded, so a failed order is never counted.
+    trackOrderCreated(order.seller_id, mode, order.price_cents);
     return {
       order: {
         ...order,
@@ -1050,12 +1057,22 @@ export async function cancelOrder(orderId: string, actorId: string, reason?: str
       orderId, trigger: "cancel_order", actor: { type: actorType, id: actorId }, reason,
       ...(refund.id ? { sets: { refund_id: refund.id } } : {}),
     });
+    // D4 (label-void spec rev 10): the #11 exit from label_issued leaves a
+    // live carrier label behind — recover its postage best-effort through
+    // the shared registry. Fail-visible (R7): never blocks or rethrows into
+    // the cancel; the buyer's Stripe refund above is already committed.
+    if (order.status === "label_issued") await fireLabelRefundHook(order, `carrier_refund:${order.id}`);
     return (await settleNothingDueRefund(next, refund)) ?? next;
   }
 
   // #3 / #8b / #11b — off_platform twins and stripe pre-payment cancel.
   try {
-    return await applyTransition({ orderId, trigger: "cancel_order", actor: { type: actorType, id: actorId }, reason });
+    const next = await applyTransition({ orderId, trigger: "cancel_order", actor: { type: actorType, id: actorId }, reason });
+    // D4 — #11b (label_issued → cancelled, off_platform): same hook. #3/#8b
+    // have no live platform label (label_purchase is NULL on pending/sold
+    // rows) and the hook's R8 null gate returns without provider calls.
+    if (order.status === "label_issued") await fireLabelRefundHook(order, `carrier_refund:${order.id}`);
+    return next;
   } catch (err) {
     if (err instanceof IllegalTransitionError) {
       throw new OrderFlowError("invalid_transition", err.message);

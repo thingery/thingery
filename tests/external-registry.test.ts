@@ -17,7 +17,9 @@ import {
   loadExternalRegistry,
   parseExternalRegistry,
   queryCountry,
+  parseReputationProfileHosts,
   REGISTRY_CATEGORY_SLUGS,
+  reputationProfileHostsFor,
   resetExternalRegistryForTests,
 } from "../src/external/registry.js";
 
@@ -99,7 +101,9 @@ describe("external registry — §6 cadence/retention table pinned", () => {
   // raw_retention_d, max_listings].
   const EXPECTED: Record<string, [number, number, number, number, number]> = {
     reverb: [24, 48, 168, 30, 5000],
-    ebay: [6, 24, 48, 7, 6900], // THI-4886: EU-only 18×385 → 6.9k headroom (was 26×385 → 10k)
+    // THI-6022: 53×500 → 16k run cap (schema ceiling) so per-run replenishment
+    // can cover observed Mac-era churn (~7k demotions/run); was 18×385 → 6.9k.
+    ebay: [6, 24, 48, 7, 16000],
     allegro: [24, 72, 168, 30, 2000],
     marktplaats: [12, 48, 168, 30, 2000],
   };
@@ -114,9 +118,9 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
   });
 
-  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay EU-only 18×385 → 6.9k)", () => {
+  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay THI-6022 53×500 → 16k)", () => {
     for (const [key, queries, cap] of [
-      ["reverb", 4, 1250], ["ebay", 18, 385],
+      ["reverb", 4, 1250], ["ebay", 53, 500],
       ["allegro", 2, 1000], ["marktplaats", 2, 1000],
     ] as const) {
       const s = getExternalSource(key)!;
@@ -133,24 +137,42 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     const ebay = getExternalSource("ebay")!;
     const queries = ebay.backfill.queries;
 
-    // Marketplace mix, EU-only (THI-4886: EBAY_US dropped): 4 each
-    // DE/IT/FR + 2 PT-via-EBAY_ES (the ES pair rides the PT filter).
+    // Marketplace mix, EU-only (THI-4886: EBAY_US dropped). THI-6022 adds
+    // Mac Studio/Mini/Air: base 3×(DE/IT/FR/ES+PT-via-ES), aliases studio
+    // M1/M2 + mini M2/M4 on all 4 marketplaces + mba M1-M4 on DE only.
     const counts: Record<string, number> = {};
     for (const q of queries) counts[q.marketplace!] = (counts[q.marketplace!] ?? 0) + 1;
-    expect(counts).toEqual({ EBAY_DE: 4, EBAY_IT: 4, EBAY_FR: 4, EBAY_ES: 6 });
+    expect(counts).toEqual({ EBAY_DE: 15, EBAY_IT: 11, EBAY_FR: 11, EBAY_ES: 16 });
     expect(queries.every((q) => q.marketplace !== undefined)).toBe(true);
     expect(queries.some((q) => q.marketplace === "EBAY_US")).toBe(false);
+
+    // THI-6022 watchlist: the 3 base Mac models are present on all 5 slots
+    // (DE/IT/FR/ES + PT-via-ES) and every requested chip alias is present.
+    const macBase = queries.filter((q) => ["mac studio", "mac mini", "macbook air"].includes(q.q));
+    expect(macBase.length).toBe(15);
+    for (const model of ["mac studio", "mac mini", "macbook air"]) {
+      const slots = macBase.filter((q) => q.q === model);
+      expect(slots.length).toBe(5);
+      expect(new Set(slots.map((q) => q.marketplace)).size).toBe(4);
+      expect(slots.some((q) => q.filter === "itemLocationCountry:PT")).toBe(true);
+    }
+    const aliasQs = new Set([
+      "mac studio m1", "mac studio m2", "mac mini m2", "mac mini m4",
+      "macbook air m1", "macbook air m2", "macbook air m3", "macbook air m4",
+    ]);
+    expect(queries.filter((q) => aliasQs.has(q.q)).length).toBe(20);
+    expect(macBase.every((q) => q.category === "177")).toBe(true);
 
     // PT has no own eBay marketplace (live-verified 2026-12-21: EBAY_PT is
     // rejected with the supported list). Its coverage rides EBAY_ES with a
     // single-country location filter (braces form is silently ignored).
     const pt = queries.filter((q) => q.filter !== undefined);
-    expect(pt.length).toBe(2);
+    expect(pt.length).toBe(5); // 2 legacy + 3 THI-6022 Mac PT slots
     for (const q of pt) {
       expect(q.marketplace).toBe("EBAY_ES");
       expect(q.filter).toMatch(/^itemLocationCountry:[A-Z]{2}$/);
     }
-    expect(queries.filter((q) => q.marketplace === "EBAY_ES").length).toBe(4 + pt.length);
+    expect(queries.filter((q) => q.marketplace === "EBAY_ES").length).toBe(11 + pt.length);
 
     // End-to-end mapping guarantee: every query's category id has a
     // category_map entry — otherwise the quality gate would silently drop
@@ -160,8 +182,12 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
     // New product families map into the existing registry slugs (nearest
     // category, no schema extension): consoles → games, watches →
-    // accessories, drones → cameras, EU phones (9355) → phones.
-    expect(ebay.category_map).toMatchObject({ "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones" });
+    // accessories, drones → cameras, EU phones (9355) → phones. THI-6022:
+    // Mac queries reuse "177" (PC notebooks) → computers. Live probe
+    // 2026-12-26: Browse `categoryIds` is INERT (identical totals across
+    // category values) — `category` is the §7.3 mapping/drop key only, so
+    // unmapped Apple-desktop categories (171833/111418) need no new entries.
+    expect(ebay.category_map).toMatchObject({ "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones", "177": "computers" });
   });
 
   it("auth modes + env NAMES match the spec (values can never enter the file)", () => {
@@ -359,5 +385,57 @@ describe("external registry — T5 fail-closed loader", () => {
 
   it("succeeds on a clean deep clone (validation is structural, not identity)", () => {
     expect(() => parseExternalRegistry(base())).not.toThrow();
+  });
+});
+
+describe("external registry — reputation profile-host allowlist (THI-5240, spec rev 5 Δ13)", () => {
+  it("the reserved section is not a listing source; GREEN source count stays 4", () => {
+    expect(externalSourceKeys()).toEqual(["allegro", "ebay", "marktplaats", "reverb"]);
+    expect(getExternalSource("reputation")).toBeNull();
+  });
+
+  it("exposes exact-host allowlists: vinted 26 markets (platform canonical list), ebay 5 markets (EU-only, = ebay redirect_domains)", () => {
+    const vinted = reputationProfileHostsFor("vinted");
+    expect(vinted).not.toBeNull();
+    expect(vinted!.size).toBe(26);
+    for (const h of ["www.vinted.fr", "www.vinted.de", "www.vinted.co.uk", "www.vinted.com", "www.vinted.lt", "www.vinted.lv"]) {
+      expect(vinted!.has(h)).toBe(true);
+    }
+    const ebay = reputationProfileHostsFor("ebay");
+    expect(ebay).not.toBeNull();
+    expect(ebay!.size).toBe(5);
+    expect([...ebay!].sort()).toEqual([...getExternalSource("ebay")!.redirect_domains].sort());
+    expect(ebay!.has("www.ebay.com")).toBe(false); // THI-4886 EU-only: the US host is gone from redirect_domains and the allowlist tracks it exactly
+    expect(reputationProfileHostsFor("grailed")).toBeNull(); // unknown platform ⇒ fail closed
+    expect(reputationProfileHostsFor("reverb")).toBeNull(); // listed source ≠ reputation platform
+  });
+
+  it("section absent ⇒ empty allowlist map, sources still parse (dark-by-default posture)", () => {
+    const raw = base();
+    delete raw.reputation;
+    expect(parseReputationProfileHosts(raw)).toEqual({});
+    expect(() => parseExternalRegistry(raw)).not.toThrow();
+  });
+
+  it("rejects invalid sections (T5 fail-closed): wildcard/uppercase/pathed host, duplicate host, unknown field, empty map, non-slug platform", () => {
+    const bad = (mutate: (section: Record<string, unknown>) => void) => {
+      const raw = base();
+      mutate(raw.reputation as Record<string, unknown>);
+      return raw;
+    };
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).vinted = ["*.vinted.fr"]; }))).toThrow(/profile host|exact lowercase host/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).ebay = ["WWW.EBAY.COM"]; }))).toThrow(/profile host|exact lowercase host/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).ebay = ["www.ebay.com/members"]; }))).toThrow(/profile host|exact lowercase host/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).ebay = ["www.ebay.com", "www.ebay.com"]; }))).toThrow(/unique/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s as Record<string, unknown>).unknown_field = true; }))).toThrow(/unknown_field|Unrecognized key/);
+    expect(() => parseReputationProfileHosts(bad((s) => { s.profile_hosts = {}; }))).toThrow(/at least one platform/);
+    expect(() => parseReputationProfileHosts(bad((s) => { (s.profile_hosts as Record<string, unknown>).Vinted = ["www.vinted.fr"]; }))).toThrow(/Invalid key in record/);
+  });
+
+  it("the shipped file's section parses and equals the accessor's map (loader reads the same artifact)", () => {
+    const shipped = parseReputationProfileHosts(base());
+    expect(shipped.vinted).toEqual([...reputationProfileHostsFor("vinted")!].sort());
+    expect(shipped.ebay).toEqual([...reputationProfileHostsFor("ebay")!].sort());
+    expect(Object.keys(shipped).sort()).toEqual(["ebay", "vinted"]);
   });
 });

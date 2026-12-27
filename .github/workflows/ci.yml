@@ -11,21 +11,20 @@ on:
 permissions:
   contents: read
 
-# THI-5654 billing-free CI: every job in this repo runs on the thinkpad-x270
-# self-hosted runner (labels: [self-hosted, linux, x64]) — GitHub-hosted lanes
-# stay off by default (board decision 2026-12-24, THI-5446: no paid Actions
-# billing; free-quota exhaustion kills hosted jobs at allocation). One runner
-# process executes one job at a time, so workflow-level concurrency only
-# shapes the queue: cancel superseded runs on PR pushes (the same PR's older
-# run is always stale); main pushes queue instead of cancelling so no merged
-# commit is ever dropped from CI. House pattern: platform ci.yml (THI-683).
+# Runners: this repository is public, so GitHub-hosted minutes are free and
+# unlimited. The PR-facing jobs here run on ubuntu-latest again (flip-back of
+# THI-5654, 2026-12-27) so they stop queueing behind the single self-hosted
+# runner. Deploy, mirror, publish and Paperclip relay workflows stay on the
+# self-hosted runner. See docs/billing-free-ci.md. Concurrency still cancels
+# superseded runs on PR pushes; main pushes queue so no merged commit is
+# ever dropped from CI.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     services:
       postgres:
         # THI-4401: verbatim ghcr mirror of pgvector/pgvector:pg16 (kept in sync
@@ -109,7 +108,7 @@ jobs:
   # uses (npm run openapi:lint).
   openapi-lint:
     name: OpenAPI bridge lint (Redocly recommended, THI-4233)
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,7 +121,7 @@ jobs:
 
   ignore-matrix:
     name: Ignore-pattern matrix (.env* / metrics)
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,7 +141,7 @@ jobs:
   # path filtering would be how this gate gets silently skipped.
   docker-runtime:
     name: Docker build (runtime stage)
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -210,7 +209,7 @@ jobs:
   # ships on ubuntu runners; no daemon containers started (config is offline).
   compose-guard:
     name: Prod compose guards (THI-5019)
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,7 +227,7 @@ jobs:
   # CI run; milliseconds.
   workflow-interpolation:
     name: Workflow script-injection guard (CWE-78)
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -255,7 +254,7 @@ jobs:
   # commit reaches main and every main push re-scans its full ancestry.
   secrets:
     name: Secret scan (gitleaks)
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -301,7 +300,7 @@ jobs:
   # No DB service needed: the bundle is a dependency-free stdio proxy.
   mcpb:
     name: MCPB bundle (build + validate + secret scan)
-    runs-on: [self-hosted, linux, x64] # THI-5654 billing-free CI
+    runs-on: ubuntu-latest # public repo: GitHub-hosted minutes are free (flip-back of THI-5654)
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

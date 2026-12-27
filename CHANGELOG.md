@@ -12,6 +12,15 @@ may change without a major version bump.
 
 ### Added
 
+- **Sixth condition grade `very_good` (six-level scale, Vinted-aligned).** The
+  condition enum across the MCP tools, docs and schema is now `new, like_new,
+  very_good, good, fair, poor`. Additive: existing values stay valid and
+  write-side accepts the new value everywhere (`create_listing`,
+  `update_listing`, `search_items` filters, wanted, intents — the `conditions`
+  array cap moved 5 -> 6). If your client strictly validates response enums
+  against the old five-value list, items can now carry `very_good` — refresh
+  your validators.
+
 - **Structured payout outcome log (THI-6155).** `POST /api/payouts/account-session`
   now emits one structured JSON line per non-200 outcome (route slug, machine
   `code`, HTTP status, seller id — never Stripe error bodies, messages or request

@@ -14,6 +14,7 @@
 // carrier/stripe bookkeeping, operator_alert) carry no user-facing news in
 // Phase 1 and are skipped.
 
+import { captureServerException } from "../posthog-events.js";
 import type { PoolClient } from "pg";
 import { pool } from "../db.js";
 import { notifyConfig, orderFlowConfig, type NotifyConfig, type OrderFlowConfig } from "../config.js";
@@ -328,6 +329,7 @@ export function startNotifyFanoutTimer(cfg: NotifyConfig = notifyConfig()): () =
       }
     } catch (err) {
       console.error("[notify-fanout] sweep failed:", err);
+      captureServerException(err, { job: "notify-fanout" });
     } finally {
       running = false;
     }

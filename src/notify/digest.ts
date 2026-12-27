@@ -14,6 +14,7 @@
 // recipients are only considered on Mondays (UTC), daily dedupe makes the
 // hourly cadence send at most once per day.
 
+import { captureServerException } from "../posthog-events.js";
 import crypto from "node:crypto";
 import { pool } from "../db.js";
 import { notifyConfig, type NotifyConfig } from "../config.js";
@@ -192,6 +193,7 @@ export function startNotifyDigestTimer(cfg: NotifyConfig = notifyConfig()): () =
       if (r.digestsPlanned > 0) console.log(`[notify-digest] ${JSON.stringify(r)}`);
     } catch (err) {
       console.error("[notify-digest] sweep failed:", err);
+      captureServerException(err, { job: "notify-digest" });
     } finally {
       running = false;
     }

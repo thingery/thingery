@@ -6354,6 +6354,15 @@ api.post("/ebay-compliance/seller-exists", asyncHandler(async (req: Request, res
   res.json({ exists });
 }));
 
+/** The matched route as written in code ("GET /api/items/:id"), never the
+ *  concrete URL. Only /api errors reach the capture below, and every api
+ *  route is mounted under the literal "/api". undefined when no route matched
+ *  (body-parser faults); captureServerException re-validates the shape. */
+function apiRoutePattern(req: Request): string | undefined {
+  const routePath: unknown = (req.route as { path?: unknown } | undefined)?.path;
+  return typeof routePath === "string" ? `${req.method} /api${routePath}` : undefined;
+}
+
 /**
  * Mounts the browser API and its terminal error middleware (spec THI-58 §2
  * D2, PR-1). The middleware is app-level and registered AFTER the router
@@ -6402,7 +6411,7 @@ export function mountApiRoutes(app: Express): void {
     // The error object is the only payload; no request data (path, body, IP,
     // session) is attached (docs/metrics.md). Fire-and-forget, no-op unless
     // POSTHOG_API_KEY is set.
-    if (status === 500) captureServerException(err);
+    if (status === 500) captureServerException(err, { route: apiRoutePattern(req), status });
     if (res.headersSent) {
       res.destroy();
       return;

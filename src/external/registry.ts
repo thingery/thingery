@@ -104,6 +104,15 @@ const COUNTRY_RE = /^[A-Z]{2}$/;
 const EBAY_MARKETPLACE_COUNTRY_RE = /^EBAY_([A-Z]{2})$/;
 const LOCATION_FILTER_COUNTRY_RE = /^itemLocationCountry:([A-Z]{2})$/;
 
+function isTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const backfillQuerySchema = z.strictObject({
   q: z.string().trim().min(3).max(200),
   category: z.string().trim().min(1).max(64).optional(),
@@ -163,6 +172,12 @@ const sourceSchema = z
     remove_after_hours: z.number().int().min(2).max(8760),
     raw_retention_days: z.number().int().min(1).max(365),
     rate_limit_rps: z.number().min(0.5).max(10),
+    daily_call_budget: z
+      .strictObject({
+        calls: z.number().int().min(100).max(1_000_000),
+        reset_timezone: z.string().refine(isTimeZone, "reset_timezone must be an IANA time zone (e.g. America/Los_Angeles)"),
+      })
+      .optional(),
     backfill: backfillSchema,
     condition_map: z.record(z.string().min(1).max(64), z.enum(CONDITION_SLUGS)),
     condition_default_when_absent: z.enum(CONDITION_SLUGS),

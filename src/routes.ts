@@ -775,7 +775,7 @@ api.post("/me/passkeys/verify", asyncHandler(async (req: Request, res: Response)
   if (outcome.status === "duplicate_credential") {
     logSecurityEvent({ type: "passkey_rejected", surface: "register", reason: "invalid" }, { sellerId: seller.id, ip: clientIp(req) });
     res.set("Cache-Control", "no-store");
-    res.status(400).json({ error: "This passkey is already registered on an account." });
+    res.status(409).json({ error: "This passkey is already registered on an account." });
     return;
   }
   res.set("Cache-Control", "no-store");

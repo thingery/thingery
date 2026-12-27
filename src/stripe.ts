@@ -696,9 +696,11 @@ export interface IndividualPayoutPrefill {
   tosIp: string;
 }
 
-/** Explicit prefill options for account creation. Absent ⇒ today's baseline
- *  create with byte-identical params — every existing caller (MCP
- *  get_payout_setup, hosted-link mode) is unchanged (API evolution). */
+/** Explicit prefill options for account creation. Absent ⇒ the baseline
+ *  create (no entity declaration, no identity prefill) — every existing caller
+ *  (MCP get_payout_setup, hosted-link mode) is unchanged apart from the fixed
+ *  private-seller product description every non-company account carries
+ *  (THI-6161). */
 export interface PayoutAccountPrefill {
   entity: PayoutEntityType;
   /** Required when entity is "individual" (C2: never applied silently);
@@ -880,6 +882,38 @@ async function payoutCountryFor(sellerId: string): Promise<string | null> {
     [sellerId],
   );
   return r.rows[0]?.country ?? null;
+}
+
+/** THI-6161: Stripe asks every connected account for a business profile (a
+ *  website or a product description) under "Business details". A private
+ *  seller on a C2C marketplace has neither, so the platform states it once:
+ *  fixed text, no seller data. Never sent for a declared company, whose
+ *  business is its own to describe. */
+export const PRIVATE_SELLER_PRODUCT_DESCRIPTION =
+  "Private individual selling their own used personal items to other individuals on Thingery, a second-hand marketplace.";
+
+/** THI-6161 backfill for accounts created before the description was sent at
+ *  create: while onboarding has NOT completed, a v2 account whose profile has
+ *  neither a URL nor a description gets the fixed one. Best effort, like
+ *  syncPayoutCountry: a failure must never break session minting. */
+async function prefillPrivateSellerProfile(
+  accountId: string,
+  stripe: Stripe,
+  entityType: string | null,
+  prefetched?: Stripe.Account,
+): Promise<void> {
+  if (entityType === "company") return;
+  try {
+    const acct = prefetched ?? (await stripe.accounts.retrieve(accountId));
+    if (acct.type !== "none") return; // legacy v1 account — hands off
+    if (acct.details_submitted || acct.capabilities?.transfers === "active") return;
+    if (acct.business_profile?.url || acct.business_profile?.product_description) return;
+    await stripe.v2.core.accounts.update(accountId, {
+      defaults: { profile: { product_description: PRIVATE_SELLER_PRODUCT_DESCRIPTION } },
+    });
+  } catch {
+    // Prefill-only best effort: never fail payout setup over it.
+  }
 }
 
 /** Keep an existing account's identity.country aligned with the seller's
@@ -1111,8 +1145,9 @@ export function redactStripeAccount(account: unknown): Record<string, unknown> {
  * arbitration keeps exactly one stored — the loser account stays unused in
  * Stripe (harmless; cleaned up by the seller's own Stripe dashboard).
  * THI-5447: an explicit `prefill` pre-declares the entity (C2 — never applied
- *  silently; absent prefill keeps byte-identical baseline params so the MCP
- *  surface and hosted-link mode are unchanged) and, for individuals, prefills
+ *  silently; absent prefill keeps the baseline params, plus the THI-6161
+ *  product description, so the MCP surface and hosted-link mode are
+ *  unchanged) and, for individuals, prefills
  *  ONLY the seller-confirmed legal name + explicitly chosen address (C3) plus
  *  the profile URL, then writes DOB + ToS attestation server-side. C1: any
  *  Stripe rejection of the declaration or preludes throws
@@ -1127,8 +1162,8 @@ export async function getOrCreateStripeAccount(
   chosenCountry?: string,
   prefill?: PayoutAccountPrefill,
 ): Promise<string> {
-  const existing = await pool.query<{ stripe_account_id: string | null }>(
-    "SELECT stripe_account_id FROM sellers WHERE id = $1",
+  const existing = await pool.query<{ stripe_account_id: string | null; payout_entity_type: string | null }>(
+    "SELECT stripe_account_id, payout_entity_type FROM sellers WHERE id = $1",
     [sellerId],
   );
   const current = existing.rows[0]?.stripe_account_id;
@@ -1158,7 +1193,9 @@ export async function getOrCreateStripeAccount(
           `[payouts] stored-account usability probe failed transiently (${probe.reason}) — keeping stored id ${current} for seller ${sellerId}`,
         );
       }
-      await syncPayoutCountry(current, sellerId, stripe, chosenCountry, probe.usable ? probe.account : undefined);
+      const prefetched = probe.usable ? probe.account : undefined;
+      await syncPayoutCountry(current, sellerId, stripe, chosenCountry, prefetched);
+      await prefillPrivateSellerProfile(current, stripe, existing.rows[0]?.payout_entity_type ?? null, prefetched);
       return current;
     }
   }
@@ -1205,6 +1242,12 @@ export async function getOrCreateStripeAccount(
     throw new PayoutPrefillRejectedError([], "individual entity requested without seller-confirmed prefill fields");
   }
   const individual = prefill?.entity === "individual" ? prefill.individual : undefined;
+  // THI-6161: every non-company account carries the fixed private-seller
+  // description, so Stripe's "Business details" step has nothing left to ask.
+  const profile = {
+    ...(individual ? { business_url: individual.businessUrl } : {}),
+    ...(prefill?.entity === "company" ? {} : { product_description: PRIVATE_SELLER_PRODUCT_DESCRIPTION }),
+  };
   const createParams: Stripe.V2.Core.AccountCreateParams = {
     dashboard: manualPayouts ? ("none" as const) : ("express" as const),
     identity: individual
@@ -1227,7 +1270,7 @@ export async function getOrCreateStripeAccount(
     metadata: { seller_id: sellerId },
     defaults: {
       responsibilities: { fees_collector: "application" as const, losses_collector: "application" as const },
-      ...(individual ? { profile: { business_url: individual.businessUrl } } : {}),
+      ...(Object.keys(profile).length > 0 ? { profile } : {}),
     },
     configuration: {
       recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } },

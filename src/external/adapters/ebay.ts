@@ -99,6 +99,10 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
     rateGate: gate,
   });
 
+  // Browse quota counter: every data request counts, including the ones eBay
+  // rejects, so the runner's budget never undercounts.
+  let apiCalls = 0;
+
   async function get(
     path: string,
     endpoint: string,
@@ -106,6 +110,7 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
   ): Promise<Record<string, unknown>> {
     const token = await tokens.token();
     await gate.pass();
+    apiCalls++;
     const { body } = await fetchJson(
       `${src.api_base}${path}`,
       { method: "GET", headers: { Accept: "application/json", Authorization: `Bearer ${token}`, ...extraHeaders } },
@@ -170,6 +175,7 @@ export function createEbayAdapter(deps: AdapterDeps = {}): ExternalAdapter {
 
   return {
     sourceKey: "ebay",
+    apiCalls: () => apiCalls,
     async search(query: ExternalBackfillQuery, page: number): Promise<AdapterPage> {
       const p = Math.max(1, Math.trunc(page));
       const qs = new URLSearchParams({

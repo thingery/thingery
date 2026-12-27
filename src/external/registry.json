@@ -73,6 +73,7 @@
     "remove_after_hours": 48,
     "raw_retention_days": 7,
     "rate_limit_rps": 1,
+    "daily_call_budget": { "calls": 3000, "reset_timezone": "America/Los_Angeles" },
     "backfill": {
       "queries": [
         { "q": "iphone gebraucht", "category": "9355", "marketplace": "EBAY_DE" },

@@ -31,24 +31,21 @@ import { externalSourceKeys, getExternalSource } from "./registry.js";
 import { validateSourceUrl, type AdapterDrops } from "./quality-gate.js";
 import type { NormalizedListing, ExternalSource } from "./types.js";
 
-// THI-6024: the probe budget is bounded by the eBay Browse daily call quota,
-// not by run-slot time. Measured on prod 2026-12-27: sustained probe_http_429
-// started after ~3.2k Browse calls in one PT day (reset ~08:00 UTC). Probes
-// share that quota with the search phase - since #815 all 83 eBay queries
-// run every time (~166 result pages/run, ~660 calls/day) - so the per-run
-// cap must keep 4 x (searches + PROBE_BATCH_LIMIT x ~1.2) below the quota.
-// The ~1.2 calls/probe multiplier: multi-variation listings cost 2 calls
-// (get_item_by_legacy_id 400 -> get_items_by_item_group fallback), and the
-// bulk get_items endpoint is not available to us (404 / errorId 11001,
-// limited-release), so batching probes is not an option. 475 x 4 x 1.2 +
-// 660 = ~2.9k calls/day, inside the ~3.2k wall with ~8% margin (650 would
-// have been ~3.8k). The rate-limit analytics API is NOT a live counter
-// (verified 2026-12-27: `remaining` did not move across ~30 intervening
-// calls) - quota enforcement is only observable as 429s. At current
-// inventory the 24h re-verification duty still needs an eBay quota-tier
-// raise (Compatible Application Check, THI-6091), not a bigger constant.
-// Step-down on any probe_http_429 in run reasons: cut the constant ~25%.
-const PROBE_BATCH_LIMIT = 475;
+// Per-run ceiling on revalidation probes, so one run cannot spend the whole
+// day's quota and leave nothing for the later runs (4 eBay runs a day). The
+// hard stop is the source's registry daily_call_budget, counted below: when
+// other callers share the key, the budget closes the run early, and the
+// oldest unprobed rows wait for the first run after the quota resets.
+// Measured envelope (prod 2026-12-27): sustained 429s start past ~3.2k
+// Browse calls per PT day; probes cost ~1.2 calls each (multi-variation
+// listings 400 -> item_group fallback; bulk get_items unavailable to us).
+// Tuning on sustained 429s: adjust daily_call_budget.calls in
+// src/external/registry.json, not this constant - 650 is only a per-run
+// fair share; the budget is the hard stop. (The earlier hand-tuned
+// step-down of this constant is retired by #821.) Real fix for coverage:
+// eBay quota-tier raise (THI-6091). The rate-limit analytics API is not a
+// live counter - only 429s observe the quota.
+const PROBE_BATCH_LIMIT = 650;
 
 export interface ExternalSyncDeps {
   pool?: Pool;
@@ -61,11 +58,35 @@ export interface ExternalSyncDeps {
   sourceOverride?: ExternalSource;
 }
 
+/** The source answered 429: its quota is spent, so every further call in
+ *  this run would fail too. */
+function isQuotaRejection(err: unknown): boolean {
+  return err instanceof AdapterHttpError && err.status === 429;
+}
+
+// Calls already spent today, in the source's quota day. Runs recorded before
+// api_calls existed count probes + pages (one call each, a lower bound).
+const QUOTA_USED_SQL = `SELECT COALESCE(SUM(COALESCE(
+    (details->'counts'->>'api_calls')::int,
+    (details->'counts'->>'probes')::int + (details->'counts'->>'pages')::int
+  )), 0)::int AS used
+  FROM external_sync_runs
+  WHERE source_id = $1 AND id <> $2
+    AND started_at >= (date_trunc('day', $3::timestamptz AT TIME ZONE $4) AT TIME ZONE $4)`;
+
+// Search pages of the last finished run: what the search phase will need
+// again, held back from the probe phase.
+const LAST_SEARCH_PAGES_SQL = `SELECT (details->'counts'->>'pages')::int AS pages
+  FROM external_sync_runs
+  WHERE source_id = $1 AND id <> $2 AND finished_at IS NOT NULL
+    AND details->'counts'->>'pages' IS NOT NULL
+  ORDER BY started_at DESC LIMIT 1`;
+
 export type ExternalSyncOutcome = "ok" | "partial" | "error";
 
 /** Counts/reasons/state only (T4). No payloads, no per-listing URLs. */
 export interface ExternalSyncDetails {
-  counts: { queries: number; pages: number; seen: number; upserted: number; probes: number; probe_errors: number };
+  counts: { queries: number; pages: number; seen: number; upserted: number; probes: number; probe_errors: number; api_calls: number };
   drops: Required<AdapterDrops> & { invalid_source_url: number };
   transitions: { to_active: number; to_stale: number; to_removed_source_gone: number; to_removed_ttl: number };
   purge: { raw_purged: number };
@@ -90,7 +111,7 @@ export class ExternalSourceRefusedError extends Error {
 
 function emptyDetails(): ExternalSyncDetails {
   return {
-    counts: { queries: 0, pages: 0, seen: 0, upserted: 0, probes: 0, probe_errors: 0 },
+    counts: { queries: 0, pages: 0, seen: 0, upserted: 0, probes: 0, probe_errors: 0, api_calls: 0 },
     drops: { unmapped_category: 0, unmapped_condition: 0, quality: 0, malformed: 0, invalid_source_url: 0 },
     transitions: { to_active: 0, to_stale: 0, to_removed_source_gone: 0, to_removed_ttl: 0 },
     purge: { raw_purged: 0 },
@@ -184,7 +205,24 @@ export async function runExternalSync(
   const runId = run.rows[0]!.id;
   let outcome: ExternalSyncOutcome = "ok";
 
+  const callsAtStart = adapter.apiCalls?.() ?? 0;
+  const callsThisRun = (): number =>
+    adapter.apiCalls !== undefined ? adapter.apiCalls() - callsAtStart : details.counts.probes + details.counts.pages;
+  let quotaRejected = false;
+
   try {
+    // Daily quota (registry daily_call_budget): what is left today bounds
+    // this run, and the search phase's usual need is held back from probes.
+    let callsLeft = Number.POSITIVE_INFINITY;
+    let searchReserve = 0;
+    if (src.daily_call_budget !== undefined) {
+      const used = await db.query<{ used: number }>(QUOTA_USED_SQL, [sourceKey, runId, now(), src.daily_call_budget.reset_timezone]);
+      callsLeft = Math.max(0, src.daily_call_budget.calls - used.rows[0]!.used);
+      const last = await db.query<{ pages: number }>(LAST_SEARCH_PAGES_SQL, [sourceKey, runId]);
+      searchReserve = last.rows[0]?.pages ?? backfill.queries.length;
+    }
+    const probeCallLimit = callsLeft - searchReserve;
+
     // Phase A — revalidate probes (active rows past revalidate_hours). The
     // cadence arithmetic runs against the INJECTED clock, not DB now().
     const due = await db.query<{ id: string; external_id: string }>(
@@ -194,6 +232,12 @@ export async function runExternalSync(
       [sourceKey, now(), src.revalidate_hours, PROBE_BATCH_LIMIT],
     );
     for (const row of due.rows) {
+      if (quotaRejected) break;
+      if (callsThisRun() >= probeCallLimit) {
+        details.reasons.push("probe_budget_exhausted");
+        outcome = "partial";
+        break;
+      }
       details.counts.probes++;
       try {
         const verdict = await adapter.fetchOne(row.external_id);
@@ -210,20 +254,34 @@ export async function runExternalSync(
         details.counts.probe_errors++;
         outcome = "partial"; // errors > 0 ⇒ partial (schema contract)
         details.reasons.push(err instanceof AdapterHttpError ? `probe_http_${err.status ?? err.kind}` : "probe_error");
+        if (isQuotaRejection(err)) {
+          quotaRejected = true;
+          details.reasons.push("quota_rejected");
+        }
       }
     }
 
     // Phase B — backfill upserts (caps: per query + per run; §6).
     let totalUpserted = 0;
-    for (const query of backfill.queries) {
+    queries: for (const query of backfill.queries) {
       let queryUpserted = 0;
       for (let page = 1; ; page++) {
+        if (quotaRejected) break queries;
+        if (callsThisRun() >= callsLeft) {
+          details.reasons.push("daily_budget_exhausted");
+          outcome = "partial";
+          break queries;
+        }
         let result;
         try {
           result = await adapter.search(query, page);
         } catch (err) {
           details.reasons.push(err instanceof AdapterHttpError ? `search_http_${err.status ?? err.kind}` : "search_error");
           outcome = "partial";
+          if (isQuotaRejection(err)) {
+            quotaRejected = true;
+            details.reasons.push("quota_rejected");
+          }
           break;
         }
         details.counts.pages++;
@@ -263,6 +321,7 @@ export async function runExternalSync(
       }
     }
     details.counts.upserted = totalUpserted;
+    details.counts.api_calls = callsThisRun();
 
     // Phase C — stale sweep (active past stale_after_hours, injected clock).
     const stale = await db.query(
@@ -295,6 +354,7 @@ export async function runExternalSync(
     );
     for (const row of state.rows) details.state[row.status] = Number(row.n);
   } catch (fatal) {
+    details.counts.api_calls = callsThisRun();
     outcome = "error";
     details.reasons.push("run_failed");
     await finishRun(db, runId, outcome, details, now);

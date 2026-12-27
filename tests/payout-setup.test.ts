@@ -11,6 +11,7 @@ import type Stripe from "stripe";
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import {
   getOrCreateStripeAccount,
+  PRIVATE_SELLER_PRODUCT_DESCRIPTION,
   PayoutSetupCountryNotSupportedError,
   ensureTransferable,
   chargeTotalCents,
@@ -439,6 +440,60 @@ describe.skipIf(!available)("get_payout_setup (DB)", () => {
     fake3.client.accounts.retrieve = (async () => ({ id: "acct_v1_old", type: "express", country: "EE", capabilities: { transfers: "inactive" } })) as never;
     await getOrCreateStripeAccount(syncId, fake3.client as Stripe);
     expect(fake3.calls.filter((c) => c.method === "v2.core.accounts.update")).toHaveLength(0);
+  });
+
+  it("THI-6161: a new baseline account carries the fixed private-seller product description", async () => {
+    await client.query("INSERT INTO sellers (api_key_hash, display_name, email) VALUES ('thg_desc_new', 'descnew', 'descnew@t.dev')");
+    const newId = (await client.query<{ id: string }>("SELECT id FROM sellers WHERE api_key_hash = 'thg_desc_new'")).rows[0].id;
+    const fake = fakeStripe();
+    await getOrCreateStripeAccount(newId, fake.client as Stripe, "PT");
+    const create = fake.calls.find((c) => c.method === "v2.core.accounts.create")!;
+    expect(create.arg).toMatchObject({
+      defaults: { profile: { product_description: PRIVATE_SELLER_PRODUCT_DESCRIPTION } },
+    });
+  });
+
+  it("THI-6161: a stored not-yet-onboarded account with no business profile gets the description; others are untouched", async () => {
+    await client.query(
+      "INSERT INTO sellers (api_key_hash, display_name, email, stripe_account_id) VALUES ('thg_desc', 'desc', 'desc@t.dev', 'acct_v2_desc')",
+    );
+    const descId = (await client.query<{ id: string }>("SELECT id FROM sellers WHERE api_key_hash = 'thg_desc'")).rows[0].id;
+    const updatesFor = async (account: Record<string, unknown>) => {
+      const fake = fakeStripe();
+      fake.client.accounts.retrieve = (async () => ({ id: "acct_v2_desc", type: "none", country: "EE", ...account })) as never;
+      await getOrCreateStripeAccount(descId, fake.client as Stripe, "EE");
+      return fake.calls.filter((c) => c.method === "v2.core.accounts.update");
+    };
+
+    const filled = await updatesFor({ capabilities: { transfers: "inactive" }, details_submitted: false });
+    expect(filled).toHaveLength(1);
+    expect(filled[0].arg).toBe("acct_v2_desc");
+    expect(filled[0].opts).toEqual({ defaults: { profile: { product_description: PRIVATE_SELLER_PRODUCT_DESCRIPTION } } });
+
+    // Already described (URL or description), submitted, or onboarded: no update.
+    expect(await updatesFor({ capabilities: {}, business_profile: { url: "https://thingery.dev/u/x" } })).toHaveLength(0);
+    expect(await updatesFor({ capabilities: {}, business_profile: { product_description: "mine" } })).toHaveLength(0);
+    expect(await updatesFor({ capabilities: {}, details_submitted: true })).toHaveLength(0);
+    expect(await updatesFor({ capabilities: { transfers: "active" } })).toHaveLength(0);
+    // Legacy v1 account: never touched.
+    expect(await updatesFor({ type: "express", capabilities: {} })).toHaveLength(0);
+
+    // A declared company describes its own business.
+    await client.query("UPDATE sellers SET payout_entity_type = 'company' WHERE id = $1", [descId]);
+    expect(await updatesFor({ capabilities: {} })).toHaveLength(0);
+  });
+
+  it("THI-6161: a failed description update never blocks the account lookup", async () => {
+    await client.query(
+      "INSERT INTO sellers (api_key_hash, display_name, email, stripe_account_id) VALUES ('thg_desc_fail', 'descfail', 'descfail@t.dev', 'acct_v2_fail')",
+    );
+    const failId = (await client.query<{ id: string }>("SELECT id FROM sellers WHERE api_key_hash = 'thg_desc_fail'")).rows[0].id;
+    const fake = fakeStripe();
+    fake.client.accounts.retrieve = (async () => ({ id: "acct_v2_fail", type: "none", country: "EE", capabilities: {} })) as never;
+    fake.client.v2.core.accounts.update = (async () => {
+      throw new Error("stripe down");
+    }) as never;
+    await expect(getOrCreateStripeAccount(failId, fake.client as Stripe, "EE")).resolves.toBe("acct_v2_fail");
   });
 
   it("THI-1681: ensureTransferable — active/unknown pass, explicitly restricted throws before transfers.create", async () => {

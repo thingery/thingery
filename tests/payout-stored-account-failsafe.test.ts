@@ -208,10 +208,18 @@ describe.skipIf(!available)("stored-account usability fail-safe (THI-5319, DB)",
     // the seller re-onboards (the activation state machine's last step).
     expect(row.stripe_onboarded_at).toBeNull();
     expect(row.payout_ready).toBe(false);
-    // The mismatch is logged (never silent).
-    expect(
-      errSpy.mock.calls.some((c) => String(c[0]).includes("NOT usable by the active key")),
-    ).toBe(true);
+    // The mismatch is logged (never silent) — THI-6155 structured line.
+    const clearLines = errSpy.mock.calls
+      .map((c) => String(c[0]))
+      .filter((s) => s.includes("stored_account_mismatch_cleared"));
+    expect(clearLines).toHaveLength(1);
+    expect(JSON.parse(clearLines[0])).toMatchObject({
+      route: "stripe.getOrCreateStripeAccount",
+      code: "stored_account_mismatch_cleared",
+      sellerId,
+      accountId: "acct_stale_test_mode",
+      reason: "account_invalid",
+    });
   });
 
   it("usable stored id ⇒ unchanged behavior: same id returned, row untouched, no new account", async () => {
@@ -538,8 +546,19 @@ describe.skipIf(!available)("get_payout_setup account-links fail-safe (THI-5319 
     expect(row.stripe_account_id).toBe(creates[0]);
     expect(row.stripe_onboarded_at).toBeNull();
     expect(row.payout_ready).toBe(false);
-    // The fail-safe is loud (never silent).
-    expect(errSpy.mock.calls.some((c) => String(c[0]).includes("DEFINITIVE account mismatch"))).toBe(true);
+    // The fail-safe is loud (never silent) — THI-6155 structured line
+    // (console + durable JSONL), codes only.
+    const clearLines = errSpy.mock.calls
+      .map((c) => String(c[0]))
+      .filter((s) => s.includes("stored_account_mismatch_cleared"));
+    expect(clearLines).toHaveLength(1);
+    expect(JSON.parse(clearLines[0])).toMatchObject({
+      route: "tools.get_payout_setup",
+      code: "stored_account_mismatch_cleared",
+      sellerId,
+      accountId: "acct_revoked_express",
+      reason: "account_invalid",
+    });
   });
 
   it("transient account_links failure ⇒ NOT a mismatch: generic tool error, stored id + onboarded flag untouched, no new account", async () => {

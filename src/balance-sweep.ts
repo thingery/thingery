@@ -25,10 +25,12 @@ import {
   PayoutFraudHoldError,
   fraudFlagFromMetadata,
   isDefinitiveAccountMismatch,
+  accountMismatchReasonCode,
   clearUnusableStoredAccount,
   scrubStripeSecrets,
 } from "./stripe.js";
 import { planOperatorAlert } from "./notify/operator.js";
+import { logPayoutOutcome } from "./payout-outcome-log.js";
 import { planAccountNotification } from "./notify/items.js";
 import type Stripe from "stripe";
 
@@ -320,9 +322,15 @@ export async function runBalanceSweep(opts: BalanceSweepOptions = {}): Promise<S
         // flips false on every surface and re-onboarding starts clean, then
         // classify account_not_ready — the seller's true state, not an error.
         await clearUnusableStoredAccount(candidate.sellerId, candidate.accountId);
-        console.error(
-          `[balance-sweep] stored account ${candidate.accountId} not usable by the active key — cleared for seller ${candidate.sellerId}, re-onboarding required (THI-5319 fail-safe)`,
-        );
+        // THI-6155: structured audit line (console + durable JSONL file) —
+        // codes only; a container recreate must not eat this evidence.
+        logPayoutOutcome({
+          route: "balance-sweep",
+          code: "stored_account_mismatch_cleared",
+          sellerId: candidate.sellerId,
+          accountId: candidate.accountId,
+          reason: accountMismatchReasonCode(err),
+        });
         states.push({
           sellerId: candidate.sellerId,
           accountId: candidate.accountId,

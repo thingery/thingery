@@ -30,6 +30,7 @@ import { ISO3166_ALPHA2, normalizeCountryCode } from "./iso3166.js";
 import { planOperatorAlert } from "./notify/operator.js";
 import { RateLimiter } from "./rate-limit.js";
 import { BUYER_PROTECTION_LINE_NAME } from "./fees.js";
+import { logPayoutOutcome } from "./payout-outcome-log.js";
 
 /** Per-seller mint throttle for get_payout_setup (THI-875, residual finding
  *  from the THI-871 security review): every call mints a single-use Stripe
@@ -956,7 +957,15 @@ export function isDefinitiveAccountMismatch(err: unknown): boolean {
 
 export type StoredAccountProbe =
   | { usable: true; account: Stripe.Account }
-  | { usable: false; mismatch: boolean; reason: string };
+  | { usable: false; mismatch: boolean; reason: string; reasonCode: string };
+
+/** THI-6155: machine reason code for a definitive mismatch (the fail-safe
+ *  clear log line carries CODES only — never the error message text). The
+ *  Stripe `code` when present, else "unknown". */
+export function accountMismatchReasonCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" && code ? code : "unknown";
+}
 
 /** Read-only probe: can the ACTIVE key actually use this stored
  *  connected-account id? Returns the retrieved account when usable, or why
@@ -975,6 +984,8 @@ export async function checkStoredAccountUsable(
     return {
       usable: false,
       mismatch: isDefinitiveAccountMismatch(err),
+      // THI-6155: machine reason code for the structured clear line.
+      reasonCode: accountMismatchReasonCode(err),
       // THI-5319 R2: probe.reason feeds console.error log lines — scrub
       // Stripe key-shaped tokens before the message leaves this module.
       reason: scrubStripeSecrets(
@@ -1130,9 +1141,16 @@ export async function getOrCreateStripeAccount(
     // path. Transient probe failures keep today's behavior unchanged.
     const probe = await checkStoredAccountUsable(current, stripe);
     if (!probe.usable && probe.mismatch) {
-      console.error(
-        `[payouts] stored Stripe account ${current} is NOT usable by the active key (${probe.reason}); seller ${sellerId} — clearing stored id + onboarded flag, re-onboarding creates a fresh account (THI-5319 fail-safe)`,
-      );
+      // THI-6155: the clear is audited as one structured JSON line (console
+      // + durable JSONL file on a mounted volume — a container recreate must
+      // never eat this evidence again, THI-5588). Codes only, no error text.
+      logPayoutOutcome({
+        route: "stripe.getOrCreateStripeAccount",
+        code: "stored_account_mismatch_cleared",
+        sellerId,
+        accountId: current,
+        reason: probe.reasonCode,
+      });
       await clearUnusableStoredAccount(sellerId, current);
     } else {
       if (!probe.usable) {

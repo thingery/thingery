@@ -2470,6 +2470,24 @@ method, path, status, and User-Agent as one JSON line.
 - **Confidentiality:** access lines contain client IPs and user agents — operator
   data, not public data. The journal is root/`systemd-journal`-group-readable only.
   Do not paste raw access logs into public issues; strip IPs first.
+- **Structured payout outcome log (THI-6155):** payout fail-safes get a dedicated
+  durable record beyond stdout. One JSON line per non-200
+  `POST /api/payouts/account-session` outcome and per THI-5319 fail-safe
+  stored-account clear is appended to
+  `/app/logs/payout-outcomes.jsonl` inside the app container, on the
+  `payout_logs` named volume (`payout_logs:/app/logs` in
+  `docker-compose.prod.yml`) — it survives deploy recreates that delete the old
+  container (the THI-5588 evidence loss this closes). The app self-caps the file:
+  5 MiB per file, rotated to `payout-outcomes.jsonl.1`, so disk use is bounded
+  at ~10 MiB. Lines carry route slug, machine `code`, HTTP status, seller id and
+  machine reason codes only — never Stripe bodies, messages or request ids
+  (security.md §6 / C5). Read it:
+  `docker compose -f docker-compose.prod.yml exec app tail -50 /app/logs/payout-outcomes.jsonl`
+  (or `cat ...jsonl.1` for the rotated neighbor). The same lines are on the
+  journal (`sudo journalctl -t thingery-app | grep payout`). Pre-THI-6155
+  deployments without the volume stay console-only (the code requires the
+  directory to exist before using the default path); the volume appears on the
+  next `docker compose up -d` after pulling this compose file.
 
 ## 8. Scaling later
 

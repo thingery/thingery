@@ -263,6 +263,15 @@ services:
       # OAuth kill switch (spec THI-11 §4.4): "1"/"true" mounts no /oauth route at
       # all (404) and thgo_ tokens 401. Empty → OAuth enabled. Restart to toggle.
       OAUTH_DISABLED: ${OAUTH_DISABLED:-}
+      # Email-code and passkey sign-in (docs/specs/passwordless-and-passkeys.md).
+      # Passthrough only: values live in the VPS .env. Unset or empty keeps both
+      # off (code default). Set to 1 and recreate the app to enable.
+      # WEBAUTHN_* default to the host and origin of PUBLIC_BASE_URL. The RP ID
+      # is permanent: changing it invalidates every registered passkey.
+      AUTH_EMAIL_CODE_ENABLED: ${AUTH_EMAIL_CODE_ENABLED:-}
+      AUTH_PASSKEYS_ENABLED: ${AUTH_PASSKEYS_ENABLED:-}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-}
       # OAuth tuning (defaults match .env.example / src).
       OAUTH_DCR_HOURLY_LIMIT: ${OAUTH_DCR_HOURLY_LIMIT:-10}
       OAUTH_ACCESS_TTL_S: ${OAUTH_ACCESS_TTL_S:-1800}

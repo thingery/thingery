@@ -474,6 +474,84 @@ describe.skipIf(!available)("deadline sweeps (DB)", () => {
     ).toBe(0);
   });
 
+  // --- THI-5391 regression coverage for the SHARED invisible-intent skip
+  // path (isInvisiblePaymentIntentError + alertInvisiblePaymentIntent). The
+  // rule-2 pair above pins it for rule 2; the pairs here pin the same
+  // semantics for every other consumer (rules 3/8/10 below, 2b in the rule-2b
+  // section): the order is untouched, exactly one opalert:testera:{order_id}
+  // is planned (deduped across cycles), and any NON-resource_missing refund
+  // error stays loud. Each fixture is deleted at the end so later tests'
+  // exact Stripe-call counts never see a lingering skip candidate.
+
+  it("rule 3 (THI-5391): stuck in_transit order whose payment_intent is invisible to the key (resource_missing) → skipped + one testera opalert, order untouched", async () => {
+    const { client, calls } = fakeStripe({
+      refundError: { message: "No such payment_intent: pi_invisible", code: "resource_missing" },
+    });
+    setStripeForTests(client);
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await applyTransition({ orderId: a.orderId, trigger: "record_tracking", actor: { type: "seller", id: "s" }, sets: { carrier: "DHL", tracking_code: "T5391A", tracker_id: "trk_5391a" } });
+    await applyTransition({ orderId: a.orderId, trigger: "carrier_update", actor: { type: "carrier", id: "trk_5391a" } }); // → in_transit
+    await db.query(
+      "UPDATE orders SET status_changed_at = now() - ($1 || ' days')::interval WHERE id = $2",
+      [String(cfg.inTransitStuckDays + 1), a.orderId],
+    );
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      // Skip, not error — and money-truth holds: no unwind transition fired.
+      expect(report["3-stuck-transit"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      expect((await order(a.orderId)).status).toBe("in_transit");
+      expect(calls.filter((c) => c === `refunds.create:refund:${a.orderId}`).length).toBe(1); // attempted once under refund:{order_id}, refused
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(1);
+      // Later cycles keep skipping silently — the opalert dedupe holds.
+      const again = await runSweeps(cfg);
+      expect(again["3-stuck-transit"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      const ob2 = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob2.rowCount).toBe(1);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+      await db.query("DELETE FROM orders WHERE id = $1", [a.orderId]); // no lingering skip candidate
+    }
+  });
+
+  it("rule 3 (THI-5391 control): a refund error that is NOT resource_missing still errors loudly", async () => {
+    // Isolation: drop in_transit leftovers so this run's candidate set is
+    // exactly this test's order.
+    await db.query("DELETE FROM orders WHERE status = 'in_transit'");
+    const { client } = fakeStripe({
+      refundError: { message: "Charge has already been refunded.", code: "charge_already_refunded" },
+    });
+    setStripeForTests(client);
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await applyTransition({ orderId: a.orderId, trigger: "record_tracking", actor: { type: "seller", id: "s" }, sets: { carrier: "DHL", tracking_code: "T5391B", tracker_id: "trk_5391b" } });
+    await applyTransition({ orderId: a.orderId, trigger: "carrier_update", actor: { type: "carrier", id: "trk_5391b" } }); // → in_transit
+    await db.query(
+      "UPDATE orders SET status_changed_at = now() - ($1 || ' days')::interval WHERE id = $2",
+      [String(cfg.inTransitStuckDays + 1), a.orderId],
+    );
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      expect(report["3-stuck-transit"].errored).toBe(1);
+      expect(report["3-stuck-transit"].skipped).toBe(0);
+      expect((await order(a.orderId)).status).toBe("in_transit");
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key LIKE $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(0);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+      await db.query("DELETE FROM orders WHERE id = $1", [a.orderId]);
+    }
+  });
+
   it("rule 4: delivered past dispute deadline → payout_pending + transfer (stripe) / completed (off_platform)", async () => {
     const { client, calls } = fakeStripe();
     setStripeForTests(client);
@@ -1119,6 +1197,75 @@ describe.skipIf(!available)("deadline sweeps (DB)", () => {
     expect((await order(seed1.orderId)).status).toBe("disputed"); // human admin route owns it
   });
 
+  it("rule 8 (THI-5391): never-shipped disputed order whose payment_intent is invisible to the key (resource_missing) → skipped + one testera opalert, order untouched", async () => {
+    const { client, calls } = fakeStripe({
+      refundError: { message: "No such payment_intent: pi_invisible", code: "resource_missing" },
+    });
+    setStripeForTests(client);
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await applyTransition({ orderId: a.orderId, trigger: "confirm_receipt", actor: { type: "buyer", id: "b" } });
+    await applyTransition({ orderId: a.orderId, trigger: "open_dispute", actor: { type: "buyer", id: "b" }, reason: "no show" });
+    await db.query(
+      "UPDATE orders SET status_changed_at = now() - ($1 || ' hours')::interval WHERE id = $2",
+      [String(cfg.disputeAutorefundHours + 1), a.orderId],
+    );
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      // Skip, not error — and money-truth holds: no auto-resolve fired.
+      expect(report["8-never-shipped"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      expect((await order(a.orderId)).status).toBe("disputed");
+      expect(calls.filter((c) => c === `refunds.create:refund:${a.orderId}`).length).toBe(1); // attempted once under refund:{order_id}, refused
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(1);
+      // Later cycles keep skipping silently — the opalert dedupe holds.
+      const again = await runSweeps(cfg);
+      expect(again["8-never-shipped"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      const ob2 = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob2.rowCount).toBe(1);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+      await db.query("DELETE FROM orders WHERE id = $1", [a.orderId]); // no lingering skip candidate
+    }
+  });
+
+  it("rule 8 (THI-5391 control): a refund error that is NOT resource_missing still errors loudly", async () => {
+    // Isolation: drop disputed leftovers so this run's candidate set is
+    // exactly this test's order.
+    await db.query("DELETE FROM orders WHERE status = 'disputed'");
+    const { client } = fakeStripe({
+      refundError: { message: "Charge has already been refunded.", code: "charge_already_refunded" },
+    });
+    setStripeForTests(client);
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await applyTransition({ orderId: a.orderId, trigger: "confirm_receipt", actor: { type: "buyer", id: "b" } });
+    await applyTransition({ orderId: a.orderId, trigger: "open_dispute", actor: { type: "buyer", id: "b" }, reason: "no show" });
+    await db.query(
+      "UPDATE orders SET status_changed_at = now() - ($1 || ' hours')::interval WHERE id = $2",
+      [String(cfg.disputeAutorefundHours + 1), a.orderId],
+    );
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      expect(report["8-never-shipped"].errored).toBe(1);
+      expect(report["8-never-shipped"].skipped).toBe(0);
+      expect((await order(a.orderId)).status).toBe("disputed");
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key LIKE $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(0);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+      await db.query("DELETE FROM orders WHERE id = $1", [a.orderId]);
+    }
+  });
+
   it("rule 9: stale dispute alerts without changing state", async () => {
     const seed1 = await seed("off_platform");
     await applyTransition({ orderId: seed1.orderId, trigger: "confirm_payment", actor: { type: "seller", id: await sellerId(seed1.sellerEmail) } });
@@ -1311,6 +1458,74 @@ describe.skipIf(!available)("deadline sweeps (DB)", () => {
     expect(refundAmounts).toEqual([10000]);
   });
 
+  it("rule 2b (THI-5391): stale label_issued order whose payment_intent is invisible to the key (resource_missing) → skipped + one testera opalert, order untouched", async () => {
+    const { client, calls } = fakeStripe({
+      refundError: { message: "No such payment_intent: pi_invisible", code: "resource_missing" },
+    });
+    setStripeForTests(client);
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await toLabelIssued(a.orderId, "T5391LB");
+    await db.query(
+      "UPDATE orders SET status_changed_at = now() - ($1 || ' days')::interval WHERE id = $2",
+      [String(cfg.labelIssuedStaleDays + 1), a.orderId],
+    );
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      // Skip, not error — and money-truth holds: no unwind transition fired,
+      // so the D4 label-refund hook is never reached either.
+      expect(report["2b-stale-label"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      expect((await order(a.orderId)).status).toBe("label_issued");
+      expect(calls.filter((c) => c === `refunds.create:refund:${a.orderId}`).length).toBe(1); // attempted once under refund:{order_id}, refused
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(1);
+      // Later cycles keep skipping silently — the opalert dedupe holds.
+      const again = await runSweeps(cfg);
+      expect(again["2b-stale-label"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      const ob2 = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob2.rowCount).toBe(1);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+      await db.query("DELETE FROM orders WHERE id = $1", [a.orderId]); // no lingering skip candidate
+    }
+  });
+
+  it("rule 2b (THI-5391 control): a refund error that is NOT resource_missing still errors loudly", async () => {
+    // Isolation: drop label_issued leftovers so this run's candidate set is
+    // exactly this test's order.
+    await db.query("DELETE FROM orders WHERE status = 'label_issued'");
+    const { client } = fakeStripe({
+      refundError: { message: "Charge has already been refunded.", code: "charge_already_refunded" },
+    });
+    setStripeForTests(client);
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await toLabelIssued(a.orderId, "T5391LC");
+    await db.query(
+      "UPDATE orders SET status_changed_at = now() - ($1 || ' days')::interval WHERE id = $2",
+      [String(cfg.labelIssuedStaleDays + 1), a.orderId],
+    );
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      expect(report["2b-stale-label"].errored).toBe(1);
+      expect(report["2b-stale-label"].skipped).toBe(0);
+      expect((await order(a.orderId)).status).toBe("label_issued");
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key LIKE $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(0);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+      await db.query("DELETE FROM orders WHERE id = $1", [a.orderId]);
+    }
+  });
+
   // C1a/C1c (THI-2921): the refund fires BEFORE the unwind CAS, so a buyer
   // #6c confirm racing the sweep leaves an irrevocable refund on a delivered
   // order. The race orphan must (1) persist refund_id on the winner via
@@ -1460,5 +1675,90 @@ describe.skipIf(!available)("deadline sweeps (DB)", () => {
     expect((await order(a.orderId)).transfer_id).toBeNull();
     expect((await order(a.orderId)).status).toBe("payout_pending"); // stays put, alerted — never paid
     expect(calls.some((c) => c.startsWith("transfers.create:"))).toBe(false);
+  });
+
+  // --- Rule 10 (§6 label-line retry) THI-5391 skip semantics. The §6
+  // candidate fixtures live in tests/fulfillment.test.ts; these pin the
+  // invisible-intent behavior at the sweep level: against an unsettleable
+  // intent the retry arm can never succeed, so it skips + alerts once per
+  // order (never a partial line_refund_id write), while any
+  // NON-resource_missing error stays loud (errored + label_line_refund_stuck
+  // alert under its own labelline:{order_id} ref — not a testera alert).
+  /** Rule-10 candidate: tracked quote-mode order whose label line was never
+   *  refunded (label_quote set, no label_purchase, no line_refund_id). */
+  const toRule10Candidate = async (code: string) => {
+    const a = await seed("stripe");
+    await toSold(a.orderId, a.sellerEmail);
+    await applyTransition({ orderId: a.orderId, trigger: "record_tracking", actor: { type: "seller", id: "s" }, sets: { carrier: "DHL", tracking_code: code } }); // → label_issued, own label
+    await db.query(
+      "UPDATE orders SET label_quote = $2::jsonb, shipping_price_cents = 0 WHERE id = $1",
+      [a.orderId, JSON.stringify({ amount_cents: 733, currency: "EUR" })],
+    );
+    return a;
+  };
+
+  it("rule 10 (THI-5391): label-line retry whose payment_intent is invisible to the key (resource_missing) → skipped + one testera opalert, order untouched", async () => {
+    const { client, calls } = fakeStripe({
+      refundError: { message: "No such payment_intent: pi_invisible", code: "resource_missing" },
+    });
+    setStripeForTests(client);
+    const a = await toRule10Candidate("T5391L1");
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      // Skip, not error — and money-truth holds: no line refund recorded.
+      expect(report["10-label-line-refund"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      const row = await order(a.orderId);
+      expect(row.status).toBe("label_issued");
+      expect((row.label_quote as { line_refund_id?: string }).line_refund_id).toBeUndefined(); // refundLabelLineForOrder writes only after a real refund
+      expect(calls.filter((c) => c === `refunds.create:labelrefund:${a.orderId}`).length).toBe(1); // retried once under the §6 key, refused
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(1);
+      // Later cycles keep skipping silently — the opalert dedupe holds.
+      const again = await runSweeps(cfg);
+      expect(again["10-label-line-refund"]).toEqual({ acted: 0, skipped: 1, errored: 0 });
+      const ob2 = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob2.rowCount).toBe(1);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+      await db.query("DELETE FROM orders WHERE id = $1", [a.orderId]); // no lingering skip candidate
+    }
+  });
+
+  it("rule 10 (THI-5391 control): a refund error that is NOT resource_missing stays loud (errored + stuck-label alert)", async () => {
+    // Isolation: drop rule-10 candidate leftovers so this run's candidate
+    // set is exactly this test's order.
+    await db.query(
+      "DELETE FROM orders WHERE payment_mode = 'stripe' AND label_quote IS NOT NULL AND label_purchase IS NULL AND (label_quote->>'line_refund_id') IS NULL AND status IN ('label_issued','in_transit','delivered','disputed')",
+    );
+    const { client, calls } = fakeStripe({
+      refundError: { message: "Charge has already been refunded.", code: "charge_already_refunded" },
+    });
+    setStripeForTests(client);
+    const a = await toRule10Candidate("T5391L2");
+    process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+    try {
+      const report = await runSweeps(cfg);
+      expect(report["10-label-line-refund"].errored).toBe(1);
+      expect(report["10-label-line-refund"].skipped).toBe(0);
+      expect((await order(a.orderId)).status).toBe("label_issued");
+      expect(calls.filter((c) => c === `refunds.create:labelrefund:${a.orderId}`).length).toBe(1);
+      // The loud path alerts — under its own ref, never a testera alert.
+      const stuck = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key = $1", [
+        `opalert:labelline:${a.orderId}`,
+      ]);
+      expect(stuck.rowCount).toBe(1);
+      const ob = await db.query("SELECT 1 FROM email_outbox WHERE dedupe_key LIKE $1", [
+        `opalert:testera:${a.orderId}`,
+      ]);
+      expect(ob.rowCount).toBe(0);
+    } finally {
+      delete process.env.OPERATOR_ALERT_EMAIL;
+      await db.query("DELETE FROM orders WHERE id = $1", [a.orderId]);
+    }
   });
 });

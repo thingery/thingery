@@ -363,6 +363,37 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     expect((await again.json()).code).toBe("illegal");
   });
 
+  it("card-only seller without payout setup: accept → 409 seller_not_payout_ready, offer stays pending", async () => {
+    const saved = { cardOnly: process.env.CARD_ONLY_MODE, stripe: process.env.STRIPE_SECRET_KEY };
+    const b = await mkBuyer("payout-b");
+    // Own seller: the respond rate limit is per seller, and the shared seller's
+    // budget belongs to the groups that follow.
+    const payoutSeller = await mkBuyer("payout-s");
+    const ownItem = (await db.query<{ id: string }>(
+      `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+       VALUES ($1, $2, 10000, 'EUR', 'active', 'local') RETURNING id`,
+      [payoutSeller.id, `Payout item ${runTag}`],
+    )).rows[0].id;
+    // The offer itself needs no payout setup.
+    const { offer } = await makeOffer(7000, b.bearer, ownItem);
+    process.env.CARD_ONLY_MODE = "true";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    try {
+      const res = await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, payoutSeller.bearer);
+      expect(res.status).toBe(409);
+      expect((await res.json()).code).toBe("seller_not_payout_ready");
+    } finally {
+      if (saved.cardOnly === undefined) delete process.env.CARD_ONLY_MODE;
+      else process.env.CARD_ONLY_MODE = saved.cardOnly;
+      if (saved.stripe === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = saved.stripe;
+    }
+    const row = await db.query<{ status: string }>("SELECT status FROM item_offers WHERE id = $1", [offer.id]);
+    expect(row.rows[0].status).toBe("pending");
+    const item = await db.query<{ status: string }>("SELECT status FROM items WHERE id = $1", [ownItem]);
+    expect(item.rows[0].status).toBe("active");
+  });
+
   it("buyer counter retires the parent and births a new pending counter; floor auto-reject on counters; arity enforced", async () => {
     const b = await mkBuyer("counter-b");
     const { offer } = await makeOffer(6000, b.bearer);

@@ -1780,6 +1780,11 @@ function sendOfferError(res: Response, e: unknown): boolean {
       shipping_address_required: 422,
       invalid_cursor: 400,
       payments_not_configured: 503,
+      // Accepting creates the order, which card-only mode refuses until the
+      // seller can be paid. Offers stay open meanwhile (compensated back to
+      // pending), so the seller gets a fixable 409, not a 500.
+      seller_not_payout_ready: 409,
+      seller_country_not_allowed: 409,
     };
     const code = (status as Record<string, number | undefined>)[e.code];
     if (!code) return false;

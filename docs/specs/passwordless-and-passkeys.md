@@ -72,7 +72,7 @@ Use `@simplewebauthn/server` for the protocol (new dependency).
 | Route | Auth |
 |---|---|
 | `POST /api/auth/passkey/options`, `/verify` | None. Discoverable credentials, no email needed. |
-| `POST /api/me/passkeys/options`, `/verify` | Session. Adds a passkey. |
+| `POST /api/me/passkeys/options`, `/verify` | Session. Adds a passkey. 409 when that passkey is already registered. |
 | `GET /api/me/passkeys`, `DELETE /api/me/passkeys/:id` | Session. Delete needs fresh credential auth. |
 | `DELETE /api/me/password` | Session, fresh credential auth and at least one passkey. |
 

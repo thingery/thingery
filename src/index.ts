@@ -26,6 +26,7 @@ import { resendWebhookRouter } from "./webhooks-resend.js";
 import { logConfigBootReport, notifyConfig, orderFlowConfig } from "./config.js";
 import { startSweepScheduler } from "./orders-sweep.js";
 import { startOffersSweepTimer } from "./offers-sweep.js";
+import { startReputationSweepTimer } from "./reputation-sweep.js";
 import { startNotifyFanoutTimer } from "./notify/fanout.js";
 import { startNotifyDeliveryTimer } from "./notify/delivery.js";
 import { startNotifyDigestTimer } from "./notify/digest.js";
@@ -288,6 +289,12 @@ function runHttp(): void {
     // 72h pending expiry, payment-window fall-through, orphan repair —
     // boot run + same cadence as the order sweeps, unref'd.
     startOffersSweepTimer();
+    // Reputation retention (spec docs/specs/external-seller-reputation.md
+    // rev 4 §8 PR-5): snapshots capped at newest K=10 per identity,
+    // terminal (revoked/unlinked) rows pruned at 180 d (§4.9 R5) —
+    // retention-only, runs unconditionally of the display kill switch;
+    // boot run + hourly, unref'd.
+    startReputationSweepTimer();
     // Notification fan-out (THI-760 plan Phase 1 / THI-763): order_events →
     // notifications + email outbox, watermark-driven; boot run + every
     // NOTIFY_SWEEP_INTERVAL_MINUTES (1 default), unref'd.

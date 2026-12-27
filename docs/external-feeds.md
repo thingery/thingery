@@ -94,6 +94,19 @@ the strictest source: 6 h revalidation, 24 h stale, 48 h remove, 7-day raw purge
 Every sync run is recorded in `external_sync_runs` (outcome, counts, error
 samples).
 
+API quota: a source with a daily call quota declares it in the registry as
+`daily_call_budget` (`calls` per calendar day in `reset_timezone`). eBay Browse
+uses 3000 calls per Pacific day, below the nominal 5000 because rejections start
+earlier in practice. Each run records its calls in `details.counts.api_calls`,
+sums what earlier runs spent today, and spends only what is left. It holds back
+the last run's search pages for the search phase, so probes use the rest
+(`probe_budget_exhausted`) and searches stop at the budget
+(`daily_budget_exhausted`). Rows not probed wait, oldest first, for the next
+run; the first run after the quota resets starts with the full budget. A 429
+from any source ends the run's API calls at once (`quota_rejected`), so a
+quota spent by another caller of the same key costs one failed call, not
+hundreds.
+
 ## Redirector — `/go/:ref`
 
 The referral redirector (`/go/:itemId` for first-party items) extends to external

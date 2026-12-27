@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 
+import { AdapterHttpError } from "../src/external/adapter-http.js";
 import { runExternalSync, ExternalSourceRefusedError } from "../src/external/sync-runner.js";
 import { getExternalSource } from "../src/external/registry.js";
 import type { AdapterPage, ExternalAdapter, NormalizedListing } from "../src/external/types.js";
@@ -268,5 +269,95 @@ describe.skipIf(!available)("external sync runner (DB)", () => {
   it("run-row INSERT failure propagates to the caller (no orphan silent runs)", async () => {
     const broken = { query: async () => { throw new Error("db gone"); } } as unknown as Pool;
     await expect(runExternalSync("reverb", { trigger: "manual", pool: broken, now: () => T1, createAdapter: () => stubAdapter({}) })).rejects.toThrow("db gone");
+  });
+});
+
+// THI-6024: daily quota control. A 429 ends the run's calls at once, and the
+// registry daily_call_budget stops the run before the source would reject it.
+describe.skipIf(!available)("external sync runner: quota control (DB)", () => {
+  const DAY = new Date("2027-01-10T12:00:00Z");
+  const emptyPage: AdapterPage = { listings: [], dropped: { unmapped_category: 0, unmapped_condition: 0, quality: 0, malformed: 0 }, hasMore: false };
+  const rejected = (endpoint: string) => new AdapterHttpError("reverb", endpoint, 429, "http");
+
+  /** Stub that counts its calls the way a quota-aware adapter reports them. */
+  function countingAdapter(opts: { fetchOne?: () => Promise<{ status: "active" }>; search?: () => Promise<AdapterPage> }) {
+    const calls = { probe: 0, search: 0 };
+    const adapter: ExternalAdapter = {
+      sourceKey: "reverb",
+      async search() {
+        calls.search++;
+        return opts.search ? opts.search() : emptyPage;
+      },
+      async fetchOne() {
+        calls.probe++;
+        return opts.fetchOne ? opts.fetchOne() : { status: "active" };
+      },
+      apiCalls: () => calls.probe + calls.search,
+    };
+    return { adapter, calls };
+  }
+
+  async function seedDueListings(n: number): Promise<void> {
+    const rows = Array.from({ length: n }, () => listing({}));
+    await runExternalSync("reverb", {
+      trigger: "manual",
+      pool: db!,
+      now: () => DAY,
+      createAdapter: () => stubAdapter({ pages: [{ ...emptyPage, listings: rows }] }),
+    });
+    // Past revalidate_hours (reverb: 24h) but not yet stale-swept by the
+    // runs under test: they all run at DAY, so 30h back is due.
+    await db!.query("UPDATE external_listings SET observed_at = $1 WHERE source_id = 'reverb' AND status <> 'blocked'", [new Date(DAY.getTime() - 30 * 3600 * 1000)]);
+    await db!.query("UPDATE external_listings SET status = 'active' WHERE source_id = 'reverb' AND status <> 'blocked'");
+  }
+
+  it("a 429 on a probe stops probing and skips the search phase", async () => {
+    await seedDueListings(3);
+    const { adapter, calls } = countingAdapter({ fetchOne: async () => { throw rejected("item"); } });
+    const r = await runExternalSync("reverb", { trigger: "manual", pool: db!, now: () => DAY, createAdapter: () => adapter });
+    expect(calls.probe).toBe(1);
+    expect(calls.search).toBe(0);
+    expect(r.outcome).toBe("partial");
+    expect(r.details.reasons).toContain("quota_rejected");
+    expect(r.details.counts.api_calls).toBe(1);
+  });
+
+  it("a 429 on a search stops the remaining queries", async () => {
+    await db!.query("UPDATE external_listings SET observed_at = $1 WHERE source_id = 'reverb'", [DAY]);
+    const { adapter, calls } = countingAdapter({ search: async () => { throw rejected("search"); } });
+    const r = await runExternalSync("reverb", { trigger: "manual", pool: db!, now: () => DAY, createAdapter: () => adapter });
+    expect(getExternalSource("reverb")!.backfill.queries.length).toBeGreaterThan(1);
+    expect(calls.search).toBe(1);
+    expect(r.details.reasons).toEqual(expect.arrayContaining(["search_http_429", "quota_rejected"]));
+  });
+
+  it("daily_call_budget: today's spent calls bound the run, search keeps its reserve, earlier days do not count", async () => {
+    await db!.query("TRUNCATE external_sync_runs");
+    await seedDueListings(5);
+    await db!.query("TRUNCATE external_sync_runs");
+    const insertRun = (startedAt: Date, counts: Record<string, number>) =>
+      db!.query(
+        "INSERT INTO external_sync_runs (source_id, trigger, started_at, finished_at, outcome, details) VALUES ('reverb', 'scheduled', $1, $1, 'ok', $2::jsonb)",
+        [startedAt, JSON.stringify({ counts })],
+      );
+    await insertRun(new Date(DAY.getTime() - 48 * 3600 * 1000), { api_calls: 5000, pages: 9 }); // another quota day
+    await insertRun(new Date(DAY.getTime() - 3600 * 1000), { probes: 90, pages: 1 }); // today, pre-api_calls row: 91
+    await insertRun(new Date(DAY.getTime() - 1800 * 1000), { api_calls: 6, pages: 1 }); // today: 6, last search need 1
+
+    const base = getExternalSource("reverb")!;
+    const { adapter, calls } = countingAdapter({});
+    const r = await runExternalSync("reverb", {
+      trigger: "scheduled",
+      pool: db!,
+      now: () => DAY,
+      createAdapter: () => adapter,
+      sourceOverride: { ...base, daily_call_budget: { calls: 100, reset_timezone: "UTC" } },
+    });
+    // 100 - 91 - 6 = 3 left today; 1 held for search ⇒ 2 probes, 1 search.
+    expect(calls.probe).toBe(2);
+    expect(calls.search).toBe(1);
+    expect(r.details.counts.api_calls).toBe(3);
+    expect(r.outcome).toBe("partial");
+    expect(r.details.reasons).toEqual(expect.arrayContaining(["probe_budget_exhausted", "daily_budget_exhausted"]));
   });
 });

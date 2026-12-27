@@ -1,7 +1,6 @@
 # Spec: saved shipping addresses
 
-Status: accepted (rollout in progress — thingery steps 1–4 shipped; platform steps
-pending). Touches protected paths
+Status: accepted (rollout complete — steps 1–6 shipped). Touches protected paths
 `db/schema.sql`, `src/tools.ts`, `src/routes.ts`. See
 AGENTS.md for the review those need.
 
@@ -194,10 +193,14 @@ consumer app ship in the private platform repo.
 3. ✅ HTTP routes for the web. (thingery, #306)
 4. ✅ EasyPost verification, the advisory statuses and the privacy-page text — **split**:
    the verification code, the advisory statuses and the docs/security.md entry shipped in
-   thingery together (#310); the privacy-page text ships in platform (pending).
-5. Web: the settings screen and the buy form's picker and "Save this address" checkbox.
-   The design is drawn and approved first. (platform)
-6. Chat prompt: offer saved addresses before asking for a typed one. (platform)
+   thingery together (#310); the privacy-page text shipped in the private platform repo
+   (platform PR #760).
+5. ✅ Web: the settings screen and the buy form's picker and "Save this address" checkbox.
+   The design was drawn and approved first (platform PR #276). Shipped in platform
+   PR #761.
+6. ✅ Chat prompt: offer saved addresses before asking for a typed one. Shipped in
+   thingery core (#826) — the spec's "(platform)" label was stale; the board ruled
+   (2026-12-24) that the chat prompt is a thingery-core change.
 
 ## Open questions
 

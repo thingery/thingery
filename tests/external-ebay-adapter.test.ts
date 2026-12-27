@@ -122,7 +122,7 @@ describe("ebay adapter — §7 mapping (fixture offline)", () => {
     expect(auction!.stock_state).toBe("auction_live");
     expect(auction!.ends_at).toBe("2026-12-20T19:05:03.000Z");
     expect(auction!.currency).toBe("USD"); // verbatim — no FX anywhere
-    expect(auction!.condition).toBe("good"); // 4000 Very Good
+    expect(auction!.condition).toBe("very_good"); // 4000 Very Good
     expect(auction!.source_url).toBe("https://www.ebay.co.uk/itm/987654321098");
     // THI-4994: primary image first, additionalImages appended.
     expect(auction!.images).toEqual([

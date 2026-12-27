@@ -74,7 +74,7 @@ describe("reverb adapter — §7 mapping (fixture offline)", () => {
     expect(second).toBeDefined();
     expect(second!.category).toBe("instruments"); // "Keyboards and Synths / Drum Machines" → live-name key
     expect(second!.source_category).toBe("keyboards and synths / drum machines");
-    expect(second!.condition).toBe("good"); // slug "very-good"
+    expect(second!.condition).toBe("very_good"); // slug "very-good"
     expect(second!.price_cents).toBe(45000);
     expect(second!.currency).toBe("GBP"); // verbatim, no FX
   });

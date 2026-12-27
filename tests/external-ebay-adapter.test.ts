@@ -355,6 +355,16 @@ describe("ebay adapter — fetchOne revalidation probe", () => {
     expect(await adapter({ fetchImpl: gone.fetch }).fetchOne("287456637992")).toEqual({ status: "removed" });
   });
 
+  it("apiCalls counts Browse requests (rejected ones too), never the token request", async () => {
+    const a = adapter({ fetchImpl: probeFetch({ legacy: { status: 400 }, group: { status: 200, body: { items: [availability("IN_STOCK")] } } }).fetch });
+    expect(a.apiCalls!()).toBe(0);
+    await a.fetchOne("287456637992"); // legacy 400 + group fallback = 2 quota calls
+    expect(a.apiCalls!()).toBe(2);
+    const limited = adapter({ fetchImpl: probeFetch({ legacy: { status: 429 } }).fetch });
+    await expect(limited.fetchOne("123456789012")).rejects.toBeInstanceOf(AdapterHttpError);
+    expect(limited.apiCalls!()).toBe(1);
+  });
+
   it("an empty item group is a shape error, not a removal", async () => {
     const { fetch } = probeFetch({ legacy: { status: 400 }, group: { status: 200, body: { items: [] } } });
     const err = await adapter({ fetchImpl: fetch }).fetchOne("287456637992").catch((e) => e);

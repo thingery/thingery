@@ -63,6 +63,11 @@ export interface ExternalSource {
   remove_after_hours: number;
   raw_retention_days: number;
   rate_limit_rps: number;
+  /** Daily API call quota the source enforces (eBay Browse: calls per
+   *  calendar day in `reset_timezone`). The runner counts its own calls
+   *  against `calls` and stops before the source starts answering 429.
+   *  Optional: sources without a known daily quota run uncapped. */
+  daily_call_budget?: { calls: number; reset_timezone: string };
   backfill: { queries: ExternalBackfillQuery[]; cap_per_query: number; max_listings: number };
   /** Raw source condition (normalized: lowercase, whitespace-collapsed) →
    *  Thingery slug. Stated-but-unmapped → the listing is DROPPED, never
@@ -145,6 +150,10 @@ export interface ExternalAdapter {
    *  without a per-id read simply don't implement it. Transport/auth errors
    *  throw (status codes only — never bodies, T5). */
   fetchImages?(externalId: string): Promise<string[] | null>;
+  /** Quota-counted API requests made so far by this adapter instance
+   *  (OAuth token requests excluded: they are not part of the data API
+   *  quota). Optional: the runner falls back to probes + pages. */
+  apiCalls?(): number;
 }
 
 /** Injectable seams so tests run fully offline against recorded fixtures

@@ -74,6 +74,12 @@ export interface ExternalSource {
    *  category slug; unmapped categories drop, counted in run details
    *  (spec §7.3). */
   category_map: Record<string, string>;
+  /** Target coverage: ISO-3166 alpha-2 country → Thingery category slugs the
+   *  backfill must reach there. Declared once per source so a gap (a
+   *  category searched in one market but not another) fails CI instead of
+   *  going unnoticed. Optional: sources whose queries carry no country stay
+   *  undeclared. Checked by coverageGaps() in registry.ts. */
+  coverage?: Record<string, string[]>;
 }
 
 /** The normalized write shape adapters hand to the sync runner (maps onto

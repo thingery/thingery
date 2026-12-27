@@ -31,7 +31,21 @@ import { externalSourceKeys, getExternalSource } from "./registry.js";
 import { validateSourceUrl, type AdapterDrops } from "./quality-gate.js";
 import type { NormalizedListing, ExternalSource } from "./types.js";
 
-const PROBE_BATCH_LIMIT = 500; // bounds a run at 1 rps to ≤ ~8.5 min of probing
+// THI-6024: the probe budget is bounded by the eBay Browse daily call quota,
+// not by run-slot time. Measured on prod 2026-12-27: sustained probe_http_429
+// started after ~3.2k Browse calls in one PT day (reset ~08:00 UTC); the
+// historical cadence (~2.2k calls/day: 500 probes x 4 runs + search pages)
+// never logged a 429. Probes share that quota with the search phase, so the
+// per-run cap must keep 4 x PROBE_BATCH_LIMIT + searches below the quota.
+// 650 x 4 = 2.6k probe calls/day = +30% re-verification coverage vs 500
+// (2k/day), staying inside the quota envelope with margin for THI-6022's
+// expanded query set. At today's inventory (~9.5k active rows) the oldest
+// unprobed row still ages well past 24h - closing that gap fully needs an
+// eBay quota-tier raise (Compatible Application Check, see THI-6024),
+// not a bigger constant: any cap whose daily probe total exceeds ~2.6k
+// starts burning quota and 429s the tail of the day's runs.
+// Step-down on any probe_http_429 in run reasons: cut the constant ~25%.
+const PROBE_BATCH_LIMIT = 650;
 
 export interface ExternalSyncDeps {
   pool?: Pool;

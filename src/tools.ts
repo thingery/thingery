@@ -118,9 +118,9 @@ export const SESSION_ONLY_TOOLS: ReadonlySet<string> = new Set([
 /** What each grade means, so every seller and agent grades the same way. Mirrors the
  *  one-sentence definitions the web sell form and item page show. */
 const CONDITION_GRADES =
-  "new: never used, original packaging or tags. like_new: used once or twice, no visible wear, works fully. " +
-  "good: light signs of wear, works as it should. fair: clear wear such as scratches or marks, works. " +
-  "poor: heavy wear or faults, sold as is, faults described.";
+  "new: never used and unopened, original packaging or tags. like_new: never used, but opened or without original packaging. " +
+  "very_good: lightly used, minor imperfections that do not affect look or use. good: regularly used, visible wear, works as it should. " +
+  "fair: well used, clear wear and imperfections, still works. poor: heavy wear, faults, or broken or missing parts, sold as is, faults described.";
 
 /** Flag-conditional tools (THI-2294 SB-8, seller-balance spec §S8/O5):
  *  registered ONLY when the deployment sets SELLER_MANUAL_PAYOUTS — flag-off

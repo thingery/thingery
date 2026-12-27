@@ -33,6 +33,7 @@
   var COND = {
     new: "nuovo",
     like_new: "come nuovo",
+    very_good: "ottime condizioni",
     good: "buone condizioni",
     fair: "condizioni discrete",
     poor: "condizioni scarse",
@@ -188,6 +189,7 @@
     // --- shared data vocabularies (also used via __thingeryT) --------------
     "cond.new": "nuovo",
     "cond.like_new": "come nuovo",
+    "cond.very_good": "ottime condizioni",
     "cond.good": "buone condizioni",
     "cond.fair": "condizioni discrete",
     "cond.poor": "condizioni scarse",

@@ -46,7 +46,7 @@ everything else still works — skip step 1 and identify the item yourself.
    filter on. The response's `undeclared_in_use` section lists undeclared keys already in real use in
    that category; reusing those exact keys makes the listing findable by existing filters.
 3. **Grade honestly** — Inspect photos for wear and choose `condition`:
-   `new | like_new | good | fair | poor`. Never inflate. Flaws go in the description verbatim.
+   `new | like_new | very_good | good | fair | poor`. Never inflate. Flaws go in the description verbatim.
 4. **Estimate logistics** — Guess `weight_grams` and `dimensions_mm` (LxWxH) from the item
    type; set `shipping_tier`:
    - `locker` — fits a shoebox, <2kg (clothes, sneakers, phones, games, books)

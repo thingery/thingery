@@ -22,7 +22,7 @@ Find what buyers are looking for: search the public wanted board's active posts 
   Category slug — matches itself plus its entire subtree (a department reaches every leaf beneath it); aliases resolve. See describe_category. Up to 40 characters.
 </ParamField>
 <ParamField body="condition" type="string">
-  One of `new`, `like_new`, `good`, `fair`, `poor`.
+  One of `new`, `like_new`, `very_good`, `good`, `fair`, `poor`.
 </ParamField>
 <ParamField body="currency" type="string">
   ISO 4217 code; omit for every currency. Exactly 3 characters.
@@ -67,7 +67,7 @@ Buyer side of the wanted board: publish what the user is looking for, with an op
   Lowercase slug; aliases (e.g. trainers) resolve to canonical. Call describe_category for the list. Up to 40 characters.
 </ParamField>
 <ParamField body="condition" type="string">
-  One of `new`, `like_new`, `good`, `fair`, `poor`.
+  One of `new`, `like_new`, `very_good`, `good`, `fair`, `poor`.
 </ParamField>
 <ParamField body="budget_min_cents" type="integer | null">
   Integer cents; null means no bound.
@@ -175,7 +175,7 @@ Seller side of the wanted board: reply to a buyer's wanted (I have this) by crea
   Up to 40 characters. Default `"other"`.
 </ParamField>
 <ParamField body="condition" type="string">
-  new: never used, original packaging or tags. like_new: used once or twice, no visible wear, works fully. good: light signs of wear, works as it should. fair: clear wear such as scratches or marks, works. poor: heavy wear or faults, sold as is, faults described. One of `new`, `like_new`, `good`, `fair`, `poor`. Default `"good"`.
+  new: never used and unopened, original packaging or tags. like_new: never used, but opened or without original packaging. very_good: lightly used, minor imperfections that do not affect look or use. good: regularly used, visible wear, works as it should. fair: well used, clear wear and imperfections, still works. poor: heavy wear, faults, or broken or missing parts, sold as is, faults described. One of `new`, `like_new`, `very_good`, `good`, `fair`, `poor`. Default `"good"`.
 </ParamField>
 <ParamField body="brand" type="string">
   Up to 80 characters.

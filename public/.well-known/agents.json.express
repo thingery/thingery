@@ -195,6 +195,7 @@
     "condition_scale": [
       "new",
       "like_new",
+      "very_good",
       "good",
       "fair",
       "poor"

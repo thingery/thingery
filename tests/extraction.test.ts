@@ -118,13 +118,14 @@ describe("FMV math (ADR 0009 §3 — deterministic, no LLM in the math)", () => 
 
 describe("condition band for comparable search", () => {
   it("extracted grade plus adjacent grades", () => {
-    expect(conditionBand("good")).toEqual(["like_new", "good", "fair"]);
+    expect(conditionBand("good")).toEqual(["very_good", "good", "fair"]);
+    expect(conditionBand("very_good")).toEqual(["like_new", "very_good", "good"]);
     expect(conditionBand("new")).toEqual(["new", "like_new"]);
     expect(conditionBand("poor")).toEqual(["fair", "poor"]);
   });
 
   it("unknown condition degrades to the full scale", () => {
-    expect(conditionBand("banana").length).toBe(5);
+    expect(conditionBand("banana").length).toBe(6);
   });
 });
 

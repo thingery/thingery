@@ -48,7 +48,8 @@ describe("search_items conditions input", () => {
   it.each([
     ["one value", ["new"]],
     ["two values", ["new", "like_new"]],
-    ["every condition", ["new", "like_new", "good", "fair", "poor"]],
+    ["very_good alone", ["very_good"]],
+    ["every condition", ["new", "like_new", "very_good", "good", "fair", "poor"]],
   ])("accepts %s", (_label, conditions) => {
     expect(inputSchema.safeParse({ conditions }).success).toBe(true);
   });
@@ -59,7 +60,7 @@ describe("search_items conditions input", () => {
 
   it.each([
     ["an empty list", []],
-    ["six values", ["new", "like_new", "good", "fair", "poor", "new"]],
+    ["seven values", ["new", "like_new", "very_good", "good", "fair", "poor", "new"]],
     ["an unknown condition", ["mint"]],
     ["a bare string", "new"],
     ["null", null],

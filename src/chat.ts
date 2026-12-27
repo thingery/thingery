@@ -67,7 +67,7 @@ Selling:
 - Ask ONE question per reply, never a list of questions: item identity (brand/model/size), then condition, then price. Skip what the user already told you.
 - Call describe_category for the matching category to learn its expected attributes, then fill them.
   Undeclared keys are allowed — include anything a buyer would filter on.
-- Grade condition honestly: new > like_new > good > fair > poor. Flaws go in the description.
+- Grade condition honestly: new > like_new > very_good > good > fair > poor. Flaws go in the description.
 - Prices are integer cents (EUR 12.50 -> price_cents 1250).
 - Before create_listing, show a one-line summary (title, condition, price, shipping or pickup) and wait for the user's yes. Never call create_listing in the same reply that first proposes the listing.
 - If the item ships, ask what to charge the buyer for shipping and set shipping_price_cents (unset = free shipping, so the seller pays the carrier). Never set it for local pickup listings.
@@ -210,7 +210,7 @@ export const TOOLS: ToolDef[] = [
         properties: {
           q: { type: "string" },
           category: { type: "string", description: "category slug; call describe_category for the list" },
-          condition: { type: "string", enum: ["new", "like_new", "good", "fair", "poor"] },
+          condition: { type: "string", enum: [...CONDITIONS] },
           min_price_cents: { type: "integer" },
           max_price_cents: { type: "integer" },
           limit: { type: "integer", minimum: 1, maximum: 50 },
@@ -237,7 +237,7 @@ export const TOOLS: ToolDef[] = [
           title: { type: "string", minLength: 3, maxLength: 200 },
           description: { type: "string" },
           category: { type: "string", description: "category slug; call describe_category for the list" },
-          condition: { type: "string", enum: ["new", "like_new", "good", "fair", "poor"] },
+          condition: { type: "string", enum: [...CONDITIONS] },
           brand: { type: "string" },
           price_cents: { type: "integer", minimum: 0 },
           shipping_price_cents: SHIPPING_PRICE_PARAM,

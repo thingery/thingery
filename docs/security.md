@@ -1042,6 +1042,23 @@ Ordered by (severity × exploitability) ÷ effort — i.e., what to do first. Th
 roadmap candidates for the Architect; each becomes its own issue/PR. "Severity" is
 worst-case damage, "Exploitability" is how practical the attack is today.
 
+### Standing norm — error messages never embed user-controlled values (THI-5101)
+
+This is a hard engineering norm, not a preference: **`Error` messages and stacks
+that can leave the process (telemetry `captureException`, operator logs, admin
+surfaces) must never interpolate user-controlled values** — nothing request-derived
+(body, query, path, headers, IP) and no user-generated content (titles,
+descriptions, emails, display names, free text). Internal identifiers (UUIDs,
+payment-intent ids, registry keys, closed-enum values) and fixed template text are
+fine. Rationale: 500-path error text ships to PostHog EU under the opt-in telemetry
+gate (docs/metrics.md, §3.4 LLM/agent lens: request data is untrusted input, not a
+label). The earlier "never intentionally user-identifying" wording is retired —
+an error template that embeds user-controlled values is a defect to fix at the
+throw site. Enforced by `tests/error-text-guard.test.ts`, which greps error-message
+templates for such interpolation in CI; a legitimate exception needs an explicit
+`thi-5101-allow` comment on the offending line and a reviewer who can name why the
+value cannot be user-controlled.
+
 ### H1 — Fix client-IP attribution so rate limits actually rate limit
 
 - **Class:** Security Misconfiguration (A05) + Unrestricted Resource Consumption (API4).

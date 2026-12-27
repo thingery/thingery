@@ -53,7 +53,7 @@ capability:
 - Read receipts were an explicit non-goal of messaging v1. A read **marker**
   (private per-account position) is not a read **receipt** (counterparty-visible
   "seen" signal): this spec adds the marker and no receipt.
-- The web UI lives in the private `thingery/platform` repo (`apps/web`); its
+- The web UI lives in the private platform repo (`apps/web`); its
   client calls the MCP tools over the session connection, and its zod schemas
   strip unknown keys — new output fields degrade to today's behavior until
   the client opts in.
@@ -231,7 +231,7 @@ Also rejected: default `mark_read: false` — contradicts the approved
 "listing marks read" semantics and makes agent-consumed threads read as
 perpetually unread.
 
-## Web (private `thingery/platform` repo — separate PRs, after the above)
+## Web (private platform repo — separate PRs, after the above)
 
 - `apps/web` tool-client zod schemas extend additively (`mark_read` input;
   `last_read`, `sender_display_name`, `buyer_display_name`,

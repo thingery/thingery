@@ -25,7 +25,7 @@ review system for moderation.
 - Schema changes ship additively; `scripts/migrate.ts` re-applies
   `db/schema.sql` idempotently (`IF NOT EXISTS` everywhere). Merging to main
   deploys to prod — the deploy runbook applies the schema.
-- Frontend lives in the private `thingery/platform` repo (`apps/web`); the
+- Frontend lives in the private platform repo (`apps/web`); the
   core endpoint/table here stay generic and unbranded (repo boundary, see
   AGENTS.md).
 - Triage notification targets the operator's external review system via a
@@ -276,5 +276,5 @@ step needed).
    (protected paths; review requirements per AGENTS.md).
 3. `feat(reports)` triage notification seam + config + tests (no protected
    path touched).
-4. Frontend modal — private `thingery/platform` repo.
+4. Frontend modal — private platform repo.
 5. Prompt line swap (report button now real) — tiny follow-up to #275.

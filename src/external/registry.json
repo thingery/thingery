@@ -111,6 +111,18 @@
         { "q": "consola usada", "category": "139971", "marketplace": "EBAY_ES", "filter": "itemLocationCountry:PT" },
         { "q": "macbook usado", "category": "111422", "marketplace": "EBAY_ES", "filter": "itemLocationCountry:PT" },
         { "q": "mac usado", "category": "111418", "marketplace": "EBAY_ES", "filter": "itemLocationCountry:PT" },
+        { "q": "digitalkamera gebraucht", "category": "31388", "marketplace": "EBAY_DE" },
+        { "q": "armbanduhr gebraucht", "category": "31387", "marketplace": "EBAY_DE" },
+        { "q": "tablet gebraucht", "category": "171485", "marketplace": "EBAY_DE" },
+        { "q": "fotocamera digitale usata", "category": "31388", "marketplace": "EBAY_IT" },
+        { "q": "orologio da polso usato", "category": "31387", "marketplace": "EBAY_IT" },
+        { "q": "tablet usato", "category": "171485", "marketplace": "EBAY_IT" },
+        { "q": "appareil photo numérique", "category": "31388", "marketplace": "EBAY_FR" },
+        { "q": "montre homme", "category": "31387", "marketplace": "EBAY_FR" },
+        { "q": "tablette tactile", "category": "171485", "marketplace": "EBAY_FR" },
+        { "q": "cámara digital segunda mano", "category": "31388", "marketplace": "EBAY_ES" },
+        { "q": "reloj de pulsera segunda mano", "category": "31387", "marketplace": "EBAY_ES" },
+        { "q": "tablet segunda mano", "category": "171485", "marketplace": "EBAY_ES" },
         { "q": "mac studio", "category": "177", "marketplace": "EBAY_DE" },
         { "q": "mac studio", "category": "177", "marketplace": "EBAY_IT" },
         { "q": "mac studio", "category": "177", "marketplace": "EBAY_FR" },
@@ -147,7 +159,7 @@
         { "q": "macbook air m3", "category": "177", "marketplace": "EBAY_DE" },
         { "q": "macbook air m4", "category": "177", "marketplace": "EBAY_DE" }
       ],
-      "cap_per_query": 500,
+      "cap_per_query": 200,
       "max_listings": 16000
     },
     "condition_map": {
@@ -168,10 +180,10 @@
     },
     "condition_default_when_absent": "good",
     "coverage": {
-      "DE": ["phones", "computers", "games", "electronics"],
-      "IT": ["phones", "computers", "games", "electronics"],
-      "FR": ["phones", "computers", "games", "electronics"],
-      "ES": ["phones", "computers", "games", "electronics"],
+      "DE": ["phones", "computers", "games", "electronics", "cameras", "accessories"],
+      "IT": ["phones", "computers", "games", "electronics", "cameras", "accessories"],
+      "FR": ["phones", "computers", "games", "electronics", "cameras", "accessories"],
+      "ES": ["phones", "computers", "games", "electronics", "cameras", "accessories"],
       "PT": ["phones", "games"]
     },
     "category_map": {
@@ -187,7 +199,9 @@
       "111422": "computers",
       "111418": "computers",
       "179": "computers",
-      "11211": "computers"
+      "11211": "computers",
+      "31388": "cameras",
+      "31387": "accessories"
     }
   },
   "allegro": {

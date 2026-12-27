@@ -37,7 +37,8 @@ const CONTRACT_PROPERTIES: Record<string, string[]> = {
   listing_created: ["category", "source", "visible"],
   order_created: ["payment_mode", "price_cents"],
   order_paid: ["payment_mode", "price_cents"],
-  $exception: [],
+  // Context keys (route/status/job) are optional; commit is always present.
+  $exception: ["commit"],
 };
 
 /** Keys a privacy audit treats as forbidden anywhere in a captured payload. */
@@ -195,6 +196,44 @@ describe("fixed property contract (THI-4902)", () => {
       // Personless: the SDK's anonymous id, never the emitting seller's UUID.
       expect(record.distinct_id).not.toBe(SELLER_ID);
     }
+  });
+
+  it("$exception carries the code-defined context: commit, route pattern, status", async () => {
+    enableGate();
+    captureServerException(new Error("boom"), { route: "GET /api/internal/external-listings/:id", status: 500 });
+    const events = await flushed();
+    const exception = events.find((e) => (e as { event: string }).event === "$exception") as {
+      properties: Record<string, unknown>;
+    };
+    expect(contractKeysOf(exception.properties)).toEqual(["commit", "route", "status"]);
+    expect(exception.properties.route).toBe("GET /api/internal/external-listings/:id");
+    expect(exception.properties.status).toBe(500);
+    expect(typeof exception.properties.commit).toBe("string");
+  });
+
+  it("$exception from a background loop names the job", async () => {
+    enableGate();
+    captureServerException(new Error("boom"), { job: "notify-fanout" });
+    const events = await flushed();
+    const exception = events.find((e) => (e as { event: string }).event === "$exception") as {
+      properties: Record<string, unknown>;
+    };
+    expect(contractKeysOf(exception.properties)).toEqual(["commit", "job"]);
+    expect(exception.properties.job).toBe("notify-fanout");
+  });
+
+  it("$exception drops context that is not a code-defined pattern or enum value", async () => {
+    enableGate();
+    captureServerException(new Error("boom"), {
+      route: "GET /api/items?q=my+email@example.com",
+      status: 9000,
+      job: "free text" as never,
+    });
+    const events = await flushed();
+    const exception = events.find((e) => (e as { event: string }).event === "$exception") as {
+      properties: Record<string, unknown>;
+    };
+    expect(contractKeysOf(exception.properties)).toEqual(["commit"]);
   });
 
   it("drops events with a non-UUID distinct_id (seller UUID only, never anything else)", async () => {

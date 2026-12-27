@@ -32,6 +32,7 @@
 // REPORT_REVIEW_TIMEOUT_MS budget. No-op while the triage seam is disabled
 // (URL/token unset) — the dark-deploy posture of the email sweep.
 
+import { captureServerException } from "./posthog-events.js";
 import { pool } from "./db.js";
 import type { PoolClient } from "pg";
 import {
@@ -226,6 +227,7 @@ export function startReportReviewBackfillTimer(): () => void {
       if (r.claimed > 0 || r.staleSkipped > 0) console.log(`[report-review-backfill] ${JSON.stringify(r)}`);
     } catch (err) {
       console.error("[report-review-backfill] sweep failed:", err);
+      captureServerException(err, { job: "report-review-backfill" });
     } finally {
       running = false;
     }

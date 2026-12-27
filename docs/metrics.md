@@ -427,9 +427,22 @@ as `src/analytics.ts` fields).
 
 The `/api` terminal error middleware additionally calls `captureException`
 (src/routes.ts) under the same env gate, for 500-class server faults only
-(parser 4xxs are excluded). The payload is the error object alone (message +
-stack, PostHog-serialized); no request data — path, body, IP, session — is
-ever attached.
+(parser 4xxs are excluded). The background loops (notify fan-out, digest and
+delivery, the report-review backfill, the sync tick) capture their sweep
+failures the same way. The payload is the error object (message + stack,
+PostHog-serialized) plus a fixed set of code-defined context properties, so an
+alert can say where the fault happened:
+
+| Property | When | Value |
+| --- | --- | --- |
+| `commit` | always | the build commit, as `/healthz` reports it |
+| `route` | `/api` faults with a matched route | the route pattern as written in code, e.g. `GET /api/items/:id`, never the concrete URL |
+| `status` | `/api` faults | the HTTP status sent (500) |
+| `job` | background loop faults | ∈ notify-fanout/notify-digest/notify-delivery/report-review-backfill/sync |
+
+`captureServerException` (src/posthog-events.ts) re-validates each value and
+drops anything outside that shape. No request data (concrete URL, query, body,
+IP, session) is ever attached.
 
 **Hard norm (THI-5101): error messages and stacks shipped here must never
 embed user-controlled values** — no request-derived input (body, query, path,

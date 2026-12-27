@@ -9,6 +9,7 @@
 import type { Pool, PoolClient } from "pg";
 import dns from "node:dns";
 import { pool } from "../db.js";
+import { captureServerException } from "../posthog-events.js";
 import { adapterFor } from "./adapters.js";
 import { snapshotKeys } from "./connectors/feed.js";
 import { stepAvailability, type AvailState, type Trigger } from "./state-machine.js";
@@ -411,6 +412,7 @@ export function startSyncScheduler(cfg: SyncConfig = syncConfig()): void {
       }
     } catch (e) {
       console.error(`[sync] tick failed: ${(e as Error).message}`);
+      captureServerException(e, { job: "sync" });
     } finally {
       runningTick = false;
     }

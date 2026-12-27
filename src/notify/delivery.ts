@@ -19,6 +19,7 @@
 // enabled-without-RESEND_API_KEY misconfiguration) — a dry-run send must
 // never flip a row to the terminal 'sent'.
 
+import { captureServerException } from "../posthog-events.js";
 import { pool } from "../db.js";
 import type { PoolClient } from "pg";
 import { notifyConfig, type NotifyConfig } from "../config.js";
@@ -329,6 +330,7 @@ export function startNotifyDeliveryTimer(cfg: NotifyConfig = notifyConfig(), mai
       if (r.claimed > 0 || r.staleSkipped > 0) console.log(`[notify-delivery] ${JSON.stringify(r)}`);
     } catch (err) {
       console.error("[notify-delivery] sweep failed:", err);
+      captureServerException(err, { job: "notify-delivery" });
     } finally {
       running = false;
     }

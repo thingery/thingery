@@ -35,6 +35,7 @@
 
 import { PostHog } from "posthog-node";
 import { envValue } from "./config.js";
+import { COMMIT } from "./version.js";
 
 /** PostHog EU cloud — the opt-in default endpoint. */
 export const POSTHOG_DEFAULT_HOST = "https://eu.i.posthog.com";
@@ -49,6 +50,27 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SIGNUP_METHODS: readonly SignupMethod[] = ["password", "oauth", "chatgpt"];
 const LISTING_SOURCES: readonly ListingSource[] = ["mcp", "web", "import"];
 const PAYMENT_MODES: readonly PaymentMode[] = ["stripe", "off_platform"];
+
+/** Background loops that report their failures (closed enum: a free-text job
+ *  name could carry anything, a closed one cannot). */
+export type ServerJob =
+  | "notify-fanout"
+  | "notify-digest"
+  | "notify-delivery"
+  | "report-review-backfill"
+  | "sync";
+const SERVER_JOBS: readonly ServerJob[] = [
+  "notify-fanout",
+  "notify-digest",
+  "notify-delivery",
+  "report-review-backfill",
+  "sync",
+];
+const MAX_ROUTE_CHARS = 128;
+/** A route PATTERN as written in code ("GET /api/items/:id"): method, then a
+ *  path of literal segments and :params only. A concrete URL could carry ids
+ *  or query text, so anything else is dropped. */
+const ROUTE_PATTERN_RE = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[A-Za-z0-9_\-/:.]*$/;
 
 /** Categories are registry keys (src/categories.ts) — bounded, but clamp
  *  defensively so a bad caller can never turn the fixed shape into free text. */
@@ -197,17 +219,42 @@ export function trackOrderPaid(
   });
 }
 
-/** Optional $exception capture from the Express error middleware
- *  (src/routes.ts, /api scope, 500s only). Same env gate as the four product
- *  events. The error object is the payload (PostHog serializes message/stack);
- *  NO request data (path, body, IP, session) is ever attached here. Error
- *  text is operator diagnostics — the trade-off is documented in
- *  docs/metrics.md. */
-export function captureServerException(err: unknown): void {
+/** Where a server fault happened, so an alert can say more than the error
+ *  message. Every field is code-defined, never request data: `route` is the
+ *  matched Express pattern (not the URL), `job` a closed enum. */
+export interface ServerExceptionContext {
+  route?: string;
+  status?: number;
+  job?: ServerJob;
+}
+
+function exceptionProperties(context: ServerExceptionContext): Record<string, string | number> {
+  const properties: Record<string, string | number> = { commit: COMMIT };
+  if (
+    typeof context.route === "string" &&
+    context.route.length <= MAX_ROUTE_CHARS &&
+    ROUTE_PATTERN_RE.test(context.route)
+  ) {
+    properties.route = context.route;
+  }
+  if (Number.isInteger(context.status) && (context.status as number) >= 100 && (context.status as number) <= 599) {
+    properties.status = context.status as number;
+  }
+  if (context.job && SERVER_JOBS.includes(context.job)) properties.job = context.job;
+  return properties;
+}
+
+/** $exception capture for server faults: the Express error middleware
+ *  (src/routes.ts, /api scope, 500s only) and the background loops. Same env
+ *  gate as the four product events. The error object is the payload (PostHog
+ *  serializes message/stack) plus the code-defined context above; NO request
+ *  data (URL, body, IP, session) is ever attached. Error text is operator
+ *  diagnostics — the trade-off is documented in docs/metrics.md. */
+export function captureServerException(err: unknown, context: ServerExceptionContext = {}): void {
   const ph = resolveClient();
   if (!ph) return;
   try {
-    ph.captureException(err);
+    ph.captureException(err, { properties: exceptionProperties(context) });
   } catch {
     // Swallow: exception capture is diagnostics, never a failure path.
   }

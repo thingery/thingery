@@ -31,7 +31,15 @@ import { externalSourceKeys, getExternalSource } from "./registry.js";
 import { validateSourceUrl, type AdapterDrops } from "./quality-gate.js";
 import type { NormalizedListing, ExternalSource } from "./types.js";
 
-const PROBE_BATCH_LIMIT = 500; // bounds a run at 1 rps to ≤ ~8.5 min of probing
+// THI-6024: 500 could not cover the due set — with 6 h runs, ~9.5 k active eBay
+// rows and 24 h stale_after, steady state needs ≥ active_rows/4 probes per run
+// (~2.4 k); anything unprobed past 24 h was demoted to stale without ever
+// being re-verified (measured: 4818 to_stale in the 2026-12-26 14:15Z run
+// while probes sat at the 500 cap). 2600 keeps the oldest-probe age at
+// ~22 h < 24 h for today's inventory (~43 min of probing at 1 rps; ~11 k
+// source calls/day total — watch for 429s; step up before active inventory
+// exceeds ~10.4 k rows, step down if the source starts rate-limiting).
+const PROBE_BATCH_LIMIT = 2600;
 
 export interface ExternalSyncDeps {
   pool?: Pool;

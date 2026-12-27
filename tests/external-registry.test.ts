@@ -221,7 +221,7 @@ describe("external registry — §6 cadence/retention table pinned", () => {
 describe("external registry — §7 filtering data", () => {
   it("condition maps cover the research §2.2 rows; default 'good' only for absent conditions", () => {
     const reverb = getExternalSource("reverb")!;
-    expect(reverb.condition_map).toMatchObject({ "brand-new": "new", mint: "like_new", "very-good": "good", fair: "fair", poor: "poor", "non-functioning": "poor" });
+    expect(reverb.condition_map).toMatchObject({ "brand-new": "new", mint: "like_new", excellent: "very_good", "very-good": "very_good", good: "good", fair: "fair", poor: "poor", "non-functioning": "poor" });
     const ebay = getExternalSource("ebay")!;
     expect(ebay.condition_map).toMatchObject({ "1000": "new", "2000": "like_new", "6000": "fair", "7000": "poor" });
     for (const key of externalSourceKeys()) {
@@ -231,21 +231,21 @@ describe("external registry — §7 filtering data", () => {
 
   it("eBay condition map is the canonical ConditionID table, shared with the platform's eBay CSV import", () => {
     // The platform's seller import (ebay-import/ebay-listing.ts) copies this
-    // table: change both together. Rounding is conservative: 4000 Very Good
-    // sits below eBay's own 2750 Like New, and 1750's defects can be as bad as
-    // visible marks, so it rounds down to fair.
+    // table: change both together. Six-level scale: 4000 Very Good and 2020
+    // Very good refurbished land on very_good, below eBay's own 2750 Like New;
+    // 1750's defects can be as bad as visible marks, so it rounds down to fair.
     expect(getExternalSource("ebay")!.condition_map).toEqual({
       "1000": "new", // New
       "1500": "like_new", // New other / open box
       "1750": "fair", // New with defects
       "2000": "like_new", // Certified refurbished
       "2010": "like_new", // Excellent refurbished
-      "2020": "good", // Very good refurbished
+      "2020": "very_good", // Very good refurbished
       "2030": "good", // Good refurbished
       "2500": "good", // Seller refurbished
       "2750": "like_new", // Like New
       "3000": "good", // Used
-      "4000": "good", // Very Good
+      "4000": "very_good", // Very Good
       "5000": "good", // Good
       "6000": "fair", // Acceptable
       "7000": "poor", // For parts or not working
@@ -268,7 +268,7 @@ describe("external registry — §7 filtering data", () => {
         expect(seeded.has(slug)).toBe(true);
       }
       for (const slug of Object.values(s.condition_map)) {
-        expect(["new", "like_new", "good", "fair", "poor"]).toContain(slug);
+        expect(["new", "like_new", "very_good", "good", "fair", "poor"]).toContain(slug);
       }
     }
   });

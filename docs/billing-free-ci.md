@@ -7,7 +7,7 @@
 > `actions-security-lint.yml`, `deps-audit-sweep.yml`) are flipped back to
 > `ubuntu-latest` so pull requests stop queueing behind the single
 > self-hosted runner. Deploy, mirror sync and watchdog, MCP publish, the
-> pipeline watchdog and the Paperclip PR wake relay stay self-hosted. The
+> pipeline watchdog and the PR wake relay stay self-hosted. The
 > private platform repository stays fully self-hosted: its CI would use
 > roughly 24k minutes a month. The posture below describes the original
 > migration.

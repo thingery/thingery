@@ -10,6 +10,17 @@ may change without a major version bump.
 
 ## [Unreleased]
 
+### Added
+
+- **Structured payout outcome log (THI-6155).** `POST /api/payouts/account-session`
+  now emits one structured JSON line per non-200 outcome (route slug, machine
+  `code`, HTTP status, seller id — never Stripe error bodies, messages or request
+  ids), and every THI-5319 fail-safe stored-account clear is audited with a
+  machine reason code. The same lines append to a JSONL file under a mounted
+  volume (`/app/logs/payout-outcomes.jsonl`, `payout_logs` volume in the prod
+  compose file, self-capped at 2 × 5 MiB) so a container recreate can no longer
+  destroy the audit trail (THI-5588 evidence loss). No response bodies changed.
+
 ### Removed
 
 - **The Discogs external source is retired (ADR 0015, THI-4885).** The adapter

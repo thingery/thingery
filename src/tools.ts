@@ -37,7 +37,8 @@ import {
   type AccountAddressRow,
 } from "./addresses.js";
 import { CountryCodeError, isIsoCountryCode, normalizeCountryCode } from "./countries.js";
-import { createOnboardingLink, getPayoutSetup, getOrCreateStripeAccount, getStripe, getSellerBalanceSnapshot, payoutSetupLimiter, sellerBalanceLimiter, PayoutSetupEmailRequiredError, PayoutSetupCountryRequiredError, PayoutSetupCountryNotSupportedError, payoutCountries, stripeConfigured, isDefinitiveAccountMismatch, clearUnusableStoredAccount } from "./stripe.js";
+import { createOnboardingLink, getPayoutSetup, getOrCreateStripeAccount, getStripe, getSellerBalanceSnapshot, payoutSetupLimiter, sellerBalanceLimiter, PayoutSetupEmailRequiredError, PayoutSetupCountryRequiredError, PayoutSetupCountryNotSupportedError, payoutCountries, stripeConfigured, isDefinitiveAccountMismatch, accountMismatchReasonCode, clearUnusableStoredAccount } from "./stripe.js";
+import { logPayoutOutcome } from "./payout-outcome-log.js";
 import { orderFlowConfig } from "./config.js";
 // THI-3706 P3-d (spec §5.2 item 3): the ONE orderability predicate behind the
 // get_item paypal_direct_available flag. Pure module, no I/O (§5.4 single
@@ -2258,9 +2259,15 @@ export function registerTools(
             link = await createOnboardingLink(accountId, publicBaseUrl(), stripe);
           } catch (e) {
             if (!isDefinitiveAccountMismatch(e)) throw e;
-            console.error(
-              `[payouts] onboarding link mint failed with a DEFINITIVE account mismatch for ${accountId}, seller ${seller.id} — clearing stored id + onboarded flag, re-onboarding creates a fresh account (THI-5319 R1: the bare-retrieve probe can miss a deeper platform-grant revocation)`,
-            );
+            // THI-6155: structured audit line (console + durable JSONL file) —
+            // codes only; survives container recreation (THI-5588 evidence loss).
+            logPayoutOutcome({
+              route: "tools.get_payout_setup",
+              code: "stored_account_mismatch_cleared",
+              sellerId: seller.id,
+              accountId,
+              reason: accountMismatchReasonCode(e),
+            });
             await clearUnusableStoredAccount(seller.id, accountId);
             accountId = await getOrCreateStripeAccount(seller.id, stripe, country);
             link = await createOnboardingLink(accountId, publicBaseUrl(), stripe);

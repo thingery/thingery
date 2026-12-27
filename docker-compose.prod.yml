@@ -263,6 +263,15 @@ services:
       # OAuth kill switch (spec THI-11 §4.4): "1"/"true" mounts no /oauth route at
       # all (404) and thgo_ tokens 401. Empty → OAuth enabled. Restart to toggle.
       OAUTH_DISABLED: ${OAUTH_DISABLED:-}
+      # Email-code and passkey sign-in (docs/specs/passwordless-and-passkeys.md).
+      # Passthrough only: values live in the VPS .env. Unset or empty keeps both
+      # off (code default). Set to 1 and recreate the app to enable.
+      # WEBAUTHN_* default to the host and origin of PUBLIC_BASE_URL. The RP ID
+      # is permanent: changing it invalidates every registered passkey.
+      AUTH_EMAIL_CODE_ENABLED: ${AUTH_EMAIL_CODE_ENABLED:-}
+      AUTH_PASSKEYS_ENABLED: ${AUTH_PASSKEYS_ENABLED:-}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-}
       # OAuth tuning (defaults match .env.example / src).
       OAUTH_DCR_HOURLY_LIMIT: ${OAUTH_DCR_HOURLY_LIMIT:-10}
       OAUTH_ACCESS_TTL_S: ${OAUTH_ACCESS_TTL_S:-1800}
@@ -273,6 +282,13 @@ services:
     volumes:
       # Uploaded item images survive redeploys
       - uploads:/app/uploads
+      # THI-6155: structured payout outcome log (one JSON line per non-200
+      # /api/payouts/account-session outcome + every THI-5319 fail-safe
+      # stored-account clear) at /app/logs/payout-outcomes.jsonl. A compose
+      # recreate DELETES the old container — on stdout alone the THI-5588
+      # incident evidence was lost; on this named volume it survives. The app
+      # self-caps the file (5 MiB, rotated to .1 — ~10 MiB disk ceiling).
+      - payout_logs:/app/logs
     # THI-312: keep stdout/stderr (security events, startup) on disk. THI-1330:
     # the app writes to the host's persistent systemd journal instead of the
     # json-file driver, because json-file is per-container and every deploy
@@ -340,3 +356,4 @@ volumes:
   caddy_data:
   caddy_config:
   uploads:
+  payout_logs:

@@ -36,6 +36,15 @@ import type { NormalizedListing, ExternalSource } from "./types.js";
 // hard stop is the source's registry daily_call_budget, counted below: when
 // other callers share the key, the budget closes the run early, and the
 // oldest unprobed rows wait for the first run after the quota resets.
+// Measured envelope (prod 2026-12-27): sustained 429s start past ~3.2k
+// Browse calls per PT day; probes cost ~1.2 calls each (multi-variation
+// listings 400 -> item_group fallback; bulk get_items unavailable to us).
+// Tuning on sustained 429s: adjust daily_call_budget.calls in
+// src/external/registry.json, not this constant - 650 is only a per-run
+// fair share; the budget is the hard stop. (The earlier hand-tuned
+// step-down of this constant is retired by #821.) Real fix for coverage:
+// eBay quota-tier raise (THI-6091). The rate-limit analytics API is not a
+// live counter - only 429s observe the quota.
 const PROBE_BATCH_LIMIT = 650;
 
 export interface ExternalSyncDeps {

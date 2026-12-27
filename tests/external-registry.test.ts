@@ -101,6 +101,7 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     reverb: [24, 48, 168, 30, 5000],
     // THI-6022: 53×500 → 16k run cap (schema ceiling) so per-run replenishment
     // can cover observed Mac-era churn (~7k demotions/run); was 18×385 → 6.9k.
+    // THI-4858 follow-up computer categories ride the same cap: 71×500 → 16k.
     ebay: [6, 24, 48, 7, 16000],
     allegro: [24, 72, 168, 30, 2000],
     marktplaats: [12, 48, 168, 30, 2000],
@@ -116,9 +117,9 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
   });
 
-  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay THI-6022 53×500 → 16k)", () => {
+  it("backfill query sets and caps match the spec (4×1250 big sources, 2×1000 expansion sources; ebay EU-only 71×500 → 16k)", () => {
     for (const [key, queries, cap] of [
-      ["reverb", 4, 1250], ["ebay", 53, 500],
+      ["reverb", 4, 1250], ["ebay", 71, 500],
       ["allegro", 2, 1000], ["marktplaats", 2, 1000],
     ] as const) {
       const s = getExternalSource(key)!;
@@ -135,12 +136,14 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     const ebay = getExternalSource("ebay")!;
     const queries = ebay.backfill.queries;
 
-    // Marketplace mix, EU-only (THI-4886: EBAY_US dropped). THI-6022 adds
+    // Marketplace mix, EU-only (THI-4886: EBAY_US dropped). THI-4858
+    // follow-up adds the computer categories (MacBook/Mac/mini PC/server):
+    // 4 extra per marketplace + 2 extra PT slots. THI-6022 adds
     // Mac Studio/Mini/Air: base 3×(DE/IT/FR/ES+PT-via-ES), aliases studio
     // M1/M2 + mini M2/M4 on all 4 marketplaces + mba M1-M4 on DE only.
     const counts: Record<string, number> = {};
     for (const q of queries) counts[q.marketplace!] = (counts[q.marketplace!] ?? 0) + 1;
-    expect(counts).toEqual({ EBAY_DE: 15, EBAY_IT: 11, EBAY_FR: 11, EBAY_ES: 16 });
+    expect(counts).toEqual({ EBAY_DE: 19, EBAY_IT: 15, EBAY_FR: 15, EBAY_ES: 22 });
     expect(queries.every((q) => q.marketplace !== undefined)).toBe(true);
     expect(queries.some((q) => q.marketplace === "EBAY_US")).toBe(false);
 
@@ -165,12 +168,12 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     // rejected with the supported list). Its coverage rides EBAY_ES with a
     // single-country location filter (braces form is silently ignored).
     const pt = queries.filter((q) => q.filter !== undefined);
-    expect(pt.length).toBe(5); // 2 legacy + 3 THI-6022 Mac PT slots
+    expect(pt.length).toBe(7); // 4 THI-4858 computer PT + 3 THI-6022 Mac PT slots (2 legacy iphone/console)
     for (const q of pt) {
       expect(q.marketplace).toBe("EBAY_ES");
       expect(q.filter).toMatch(/^itemLocationCountry:[A-Z]{2}$/);
     }
-    expect(queries.filter((q) => q.marketplace === "EBAY_ES").length).toBe(11 + pt.length);
+    expect(queries.filter((q) => q.marketplace === "EBAY_ES").length).toBe(15 + pt.length);
 
     // End-to-end mapping guarantee: every query's category id has a
     // category_map entry — otherwise the quality gate would silently drop
@@ -180,12 +183,15 @@ describe("external registry — §6 cadence/retention table pinned", () => {
     }
     // New product families map into the existing registry slugs (nearest
     // category, no schema extension): consoles → games, watches →
-    // accessories, drones → cameras, EU phones (9355) → phones. THI-6022:
+    // accessories, drones → cameras, EU phones (9355) → phones, THI-4858
+    // follow-up: Apple laptops (111422) / Apple desktops (111418) / PC
+    // desktops incl. mini PCs (179) / servers (11211) → computers. THI-6022:
     // Mac queries reuse "177" (PC notebooks) → computers. Live probe
     // 2026-12-26: Browse `categoryIds` is INERT (identical totals across
     // category values) — `category` is the §7.3 mapping/drop key only, so
-    // unmapped Apple-desktop categories (171833/111418) need no new entries.
-    expect(ebay.category_map).toMatchObject({ "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones", "177": "computers" });
+    // every query category just needs its mapped entry (quality gate drops
+    // unmapped ones).
+    expect(ebay.category_map).toMatchObject({ "139971": "games", "14324": "accessories", "181016": "cameras", "9355": "phones", "177": "computers", "111422": "computers", "111418": "computers", "179": "computers", "11211": "computers" });
   });
 
   it("auth modes + env NAMES match the spec (values can never enter the file)", () => {

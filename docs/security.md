@@ -1004,6 +1004,31 @@ the mechanical check. Backlog follow-up: a CODEOWNERS entry for
 `.github/workflows/` so workflow changes always pull a dedicated reviewer
 (only `/docs/` has an owner today).
 
+## 4h. Repo-boundary hygiene — private-repo name mentions (THI-4034)
+
+The repo split rule (THI-565) keeps company-side work out of this public repo; AGENTS.md
+carries the spec-landing policy. The private repo's exact name is itself inventory:
+aggregated with private tracker refs it lets an outsider construct tracker URLs into the
+private repo and map company-side work (OWASP API Top 10 #9 inventory; Minimize Attack
+Surface — no single mention is sensitive; the leak is the aggregate). Ruling 2026-12-24
+(THI-4034): the name may appear **only** in the three boundary-control surfaces, which
+must name what they enforce against:
+
+1. `AGENTS.md` §Spec-landing policy (THI-565/THI-700);
+2. `.github/workflows/no-private-paths.yml` (header comment + failure message);
+3. `.github/scripts/check-company-markers.sh` (marker class 6 + failure message).
+
+Everywhere else — all of `docs/**` — write "the private platform repo" and drop private
+tracker refs (`platform#N` style). `check-company-markers.sh` marker class 6 enforces
+this on every PR and in the weekly tree scan (PCRE lookahead; `ghcr.io/thingery/platform-web`
+image paths in operational runbooks stay out of scope — functional text, kept by PR #643).
+
+**Kept as governance-adjacent:** §4f's "platform PRs #360/#361" shorthand (no repo name)
+documents cross-repo gate incident history and stays. **Accepted residual:** the private
+repo's existence remains disclosed (the controls' function requires it); the marker caps
+further inventory regrowth — the motivating regrowth (ADR 0012, regrown after the
+THI-4032 dry run) is reworded in the same change.
+
 ## 5. Secrets hygiene policy
 
 **Policy: keys and secrets live only in GitHub Secrets (CI/CD) or the VPS
@@ -1041,6 +1066,23 @@ Concretely:
 Ordered by (severity × exploitability) ÷ effort — i.e., what to do first. These are
 roadmap candidates for the Architect; each becomes its own issue/PR. "Severity" is
 worst-case damage, "Exploitability" is how practical the attack is today.
+
+### Standing norm — error messages never embed user-controlled values (THI-5101)
+
+This is a hard engineering norm, not a preference: **`Error` messages and stacks
+that can leave the process (telemetry `captureException`, operator logs, admin
+surfaces) must never interpolate user-controlled values** — nothing request-derived
+(body, query, path, headers, IP) and no user-generated content (titles,
+descriptions, emails, display names, free text). Internal identifiers (UUIDs,
+payment-intent ids, registry keys, closed-enum values) and fixed template text are
+fine. Rationale: 500-path error text ships to PostHog EU under the opt-in telemetry
+gate (docs/metrics.md, §3.4 LLM/agent lens: request data is untrusted input, not a
+label). The earlier "never intentionally user-identifying" wording is retired —
+an error template that embeds user-controlled values is a defect to fix at the
+throw site. Enforced by `tests/error-text-guard.test.ts`, which greps error-message
+templates for such interpolation in CI; a legitimate exception needs an explicit
+`thi-5101-allow` comment on the offending line and a reviewer who can name why the
+value cannot be user-controlled.
 
 ### H1 — Fix client-IP attribution so rate limits actually rate limit
 

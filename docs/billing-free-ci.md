@@ -1,5 +1,17 @@
 # Billing-free CI (THI-5654)
 
+> **Update 2026-12-27:** this repository is public, and GitHub-hosted runners
+> are free and unlimited for public repositories (they do not draw on the
+> private 2,000 min/month quota). The PR-facing workflows (`ci.yml`,
+> `content-marker-scan.yml`, `no-private-paths.yml`,
+> `actions-security-lint.yml`, `deps-audit-sweep.yml`) are flipped back to
+> `ubuntu-latest` so pull requests stop queueing behind the single
+> self-hosted runner. Deploy, mirror sync and watchdog, MCP publish, the
+> pipeline watchdog and the PR wake relay stay self-hosted. The
+> private platform repository stays fully self-hosted: its CI would use
+> roughly 24k minutes a month. The posture below describes the original
+> migration.
+
 ## Posture
 
 No paid GitHub Actions billing is in force (THI-5446 rejection rationale,
@@ -116,5 +128,5 @@ ci.yml documents the flip-back inline at the top concurrency block.
 
 ## Platform repo
 
-thingery/platform was already 100% self-hosted (THI-5042/THI-683 lineage);
+The private platform repo was already 100% self-hosted (THI-5042/THI-683 lineage);
 THI-5654 changed nothing there.

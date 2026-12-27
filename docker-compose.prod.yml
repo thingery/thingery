@@ -202,6 +202,12 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       NOTIFY_FROM_ADDRESS: ${NOTIFY_FROM_ADDRESS:-}
       NOTIFY_PUBLIC_BASE_URL: ${NOTIFY_PUBLIC_BASE_URL:-}
+      # PostHog server-side product events (THI-4905, provisioning THI-4987).
+      # Passthrough only: the key lives in the VPS .env. Unset or empty means
+      # the client is never constructed (src/posthog-events.ts), so events stay
+      # off. POSTHOG_HOST defaults to the PostHog EU cloud in code.
+      POSTHOG_API_KEY: ${POSTHOG_API_KEY:-}
+      POSTHOG_HOST: ${POSTHOG_HOST:-}
       # Resend bounce webhook + operator alerts (THI-760 Phase 2,
       # enablement THI-1048). Passthrough only: values live in the VPS
       # .env, never in this repo. RESEND_WEBHOOK_SECRET unset →

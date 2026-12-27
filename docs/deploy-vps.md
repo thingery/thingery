@@ -1321,7 +1321,7 @@ payments and real Connect payouts. Flip only when ALL of the following hold:
 
 **Stripe API version pin (A6, THI-1624).** `src/stripe.ts` constructs the
 Stripe client with an explicit `apiVersion` literal — `STRIPE_API_VERSION`
-(`"2026-09-30.endive"`, typed against the installed SDK v23's
+(`"2026-12-16.endive"`, typed against the installed SDK v23's
 `Stripe.LatestApiVersion`), never the SDK's silent default. Upgrading the
 `stripe` npm package is a **deliberate act**: the build (and a CI guard test
 asserting pin == installed SDK version) fails until `STRIPE_API_VERSION` is

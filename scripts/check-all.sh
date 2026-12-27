@@ -33,7 +33,7 @@ gitleaks git . --config .gitleaks.toml --redact --no-banner --log-opts="$base..H
 step "no-private-paths"
 private="$(git diff --name-only --diff-filter=ACMRT "$base"...HEAD | grep -E '^(apps|deploy|billing|ops|website)/' || true)"
 if [ -n "$private" ]; then
-  echo "Company-private paths must not live in the public repo (they belong in thingery/platform):" >&2
+  echo "Company-private paths must not live in the public repo (they belong in the private platform repo):" >&2
   echo "$private" >&2
   exit 1
 fi

@@ -23,7 +23,7 @@ A seller who imports 40 listings today still looks like a day-zero stranger: the
   - Sweeps convention: `orders-sweep.ts`, `intent-sweep.ts` (180-day "any" retention precedent), `oauth-sweep.ts`.
   - Orders: 11-state machine, Stripe separate-charges-and-transfers hold (escrow by construction) — **unaffected by this spec**.
   - ADR numbering: next is **0011**.
-- **Private repo** (`thingery/platform`, `apps/web`) — company side per THI-565:
+- **Private repo** — company side per THI-565 (`apps/web` lives there):
   - **Vinted profile-link verification is live in prod**: seller pastes profile URL → `THINGERY-XXXXXXXXXX` = HMAC(secret, site ∥ sellerId ∥ vintedUserId) → seller places it in their Vinted "About" → our server reads the public profile and confirms. Proves control of the external identity; the code is bound to *both* accounts. Guarded by `DailyAllowance` (3 reads/seller/day, 50/day total). **Audit note (THI-861 R1):** this verifier predates the spec — it is audited against §4.1.1 in the S2 platform PRs (Security reviews those PRs).
   - eBay Seller Hub CSV import: no identity proof, and the CSV **does not contain** the feedback score.
   - `content_provenance` markers (THI-109) — the machine-readable-provenance pattern this spec reuses.

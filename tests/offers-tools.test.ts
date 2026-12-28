@@ -14,6 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { registerTools } from "../src/tools.js";
 import type { ParsedToolArgs, ToolRegistrar } from "../src/tools.js";
 import { saveOfferSettings, type OfferRow } from "../src/offers.js";
+import { setStripeForTests } from "../src/stripe.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaPath = path.resolve(__dirname, "..", "db", "schema.sql");
@@ -249,5 +250,57 @@ describe.skipIf(!available)("offer MCP tools (DB)", () => {
       item_id: "00000000-0000-0000-0000-000000000000",
     });
     expect(mismatch.code).toBe("invalid_request");
+  });
+
+  it("offer payloads preview the buyer protection fee on the offer amount (THI-6217)", async () => {
+    const itemId = await seedListing({ tier: "local" });
+    // No card route (payments unconfigured): the order would be off_platform, so no preview.
+    const plain = await callTool("make_offer", ids.buyerId, { item_id: itemId, amount_cents: 8000 });
+    expect(plain.offer).not.toHaveProperty("buyer_protection_fee_cents");
+    expect((await callTool("my_offers", ids.buyerId, {})).offers[0]).not.toHaveProperty("buyer_protection_fee_cents");
+    await callTool("respond_to_offer", ids.buyerId, { offer_id: plain.offer.id, action: "withdraw" });
+
+    const savedKey = process.env.STRIPE_SECRET_KEY;
+    process.env.STRIPE_SECRET_KEY = "sk_test_offer_fee";
+    await db.query("UPDATE sellers SET stripe_account_id = 'acct_offer', stripe_onboarded_at = now() WHERE id = $1", [ids.sellerId]);
+    setStripeForTests({
+      checkout: {
+        sessions: {
+          create: async () => ({ id: "cs_offer_fee", url: "https://pay.test/offer" }),
+          retrieve: async () => ({ id: "cs_offer_fee", url: "https://pay.test/offer", status: "open" }),
+        },
+      },
+    } as never);
+    try {
+      // 5% × 85.00 + 0.70 — priced on the offer, not the 100.00 listing (which would be 570).
+      const offer = await callTool("make_offer", ids.buyerId, { item_id: itemId, amount_cents: 8500 });
+      expect(offer.offer.buyer_protection_fee_cents).toBe(495);
+      expect((await callTool("my_offers", ids.buyerId, {})).offers[0].buyer_protection_fee_cents).toBe(495);
+      expect((await callTool("my_offers", ids.sellerId, { role: "seller" })).offers[0].buyer_protection_fee_cents).toBe(495);
+
+      const counter = await callTool("respond_to_offer", ids.sellerId, { offer_id: offer.offer.id, action: "counter", amount_cents: 9000 });
+      expect(counter.offer.buyer_protection_fee_cents).toBe(520);
+
+      // Accepting mints the order: the preview is exactly the fee the order stores.
+      const accepted = await callTool("respond_to_offer", ids.buyerId, { offer_id: counter.offer.id, action: "accept" });
+      expect(accepted.order).toMatchObject({ payment_mode: "stripe", buyer_protection_fee_cents: 520 });
+      expect(accepted.offer.buyer_protection_fee_cents).toBe(520);
+      const stored = await db.query<{ buyer_protection_fee_cents: number }>(
+        "SELECT buyer_protection_fee_cents FROM orders WHERE id = $1",
+        [accepted.order.id],
+      );
+      expect(stored.rows[0].buyer_protection_fee_cents).toBe(520);
+
+      // Once an order exists the payload reads the STORED fee, even if the seller's payout state changes.
+      await db.query("UPDATE sellers SET stripe_account_id = NULL, stripe_onboarded_at = NULL WHERE id = $1", [ids.sellerId]);
+      const listed = await callTool("my_offers", ids.buyerId, {});
+      const byId = new Map<string, { buyer_protection_fee_cents?: number }>(listed.offers.map((o: { id: string }) => [o.id, o]));
+      expect(byId.get(counter.offer.id)!.buyer_protection_fee_cents).toBe(520);
+      expect(byId.get(offer.offer.id)).not.toHaveProperty("buyer_protection_fee_cents");
+    } finally {
+      setStripeForTests(null);
+      if (savedKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = savedKey;
+    }
   });
 });

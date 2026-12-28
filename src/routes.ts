@@ -155,9 +155,13 @@ import {
 // lives in the core modules, never duplicated here.
 import {
   createOffer,
+  loadOfferFeePreview,
+  offerFeePreview,
   saveOfferSettings,
   OfferError,
   MAX_MONEY_CENTS,
+  OFFER_FEE_PREVIEW_COLUMNS,
+  type OfferFeePreviewInput,
   type OfferRow,
 } from "./offers.js";
 import { acceptOffer, rejectOffer, cancelOffer, counterOffer } from "./offers-lifecycle.js";
@@ -1835,8 +1839,10 @@ function sendOfferError(res: Response, e: unknown): boolean {
 }
 
 /** Lean public offer shape for mutation responses — the same fields PR 2's
- *  offerToPublic exposes (codes/fields shared so UI and agents agree). */
-function offerJson(o: OfferRow) {
+ *  offerToPublic exposes (codes/fields shared so UI and agents agree), plus
+ *  the buyer-protection fee preview on the offer amount (THI-6217; absent
+ *  when no card charge applies — src/offers.ts offerFeePreview). */
+async function offerJson(o: OfferRow) {
   return {
     id: o.id,
     item_id: o.item_id,
@@ -1849,6 +1855,7 @@ function offerJson(o: OfferRow) {
     expires_at: o.expires_at,
     decided_at: o.decided_at,
     created_at: o.created_at,
+    ...(await loadOfferFeePreview(o)),
   };
 }
 
@@ -1902,7 +1909,7 @@ api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
     return;
   }
   const q = parsed.data;
-  const { rows } = await pool.query<{
+  const { rows } = await pool.query<Omit<OfferFeePreviewInput, "amount_cents"> & {
     id: string; item_id: string; buyer_id: string; amount_cents: number; currency: string; status: string;
     created_by: string; parent_offer_id: string | null; order_id: string | null;
     expires_at: Date | null; decided_at: Date | null; created_at: Date;
@@ -1916,6 +1923,7 @@ api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
             i.title AS item_title, i.price_cents AS item_price_cents,
             i.images[1] AS item_image,
             ord.payment_deadline AS order_payment_deadline,
+            ${OFFER_FEE_PREVIEW_COLUMNS},
             b.display_name AS buyer_name, b.email AS buyer_email,
             s.display_name AS seller_name, s.email AS seller_email
        FROM item_offers o
@@ -1931,6 +1939,7 @@ api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
     [seller.id, q.role, q.limit, q.item_id ?? null],
   );
   const now = Date.now();
+  const cfg = orderFlowConfig();
   res.set("Cache-Control", "no-store");
   res.json({
     offers: rows.map((r) => {
@@ -1943,6 +1952,7 @@ api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
         item_image: r.item_image,
         role: viewerIsBuyer ? ("buyer" as const) : ("seller" as const),
         amount_cents: r.amount_cents,
+        ...offerFeePreview(cfg, r),
         currency: r.currency,
         status: r.status,
         created_by: r.created_by,
@@ -1995,7 +2005,7 @@ api.post("/offers", asyncHandler(async (req: Request, res: Response) => {
       amountCents: parsed.data.amount_cents,
     });
     res.status(201).json({
-      offer: offerJson(result.offer),
+      offer: await offerJson(result.offer),
       auto_rejected: result.autoRejected,
       ...(result.autoAccepted !== undefined ? { auto_accepted: result.autoAccepted } : {}),
       ...(result.orderId ? { order_id: result.orderId } : {}),
@@ -2049,20 +2059,20 @@ api.post("/offers/:id/respond", asyncHandler(async (req: Request, res: Response)
       const accepted = await acceptOffer(offerId, seller.id, {
         shippingAddress: await webAcceptShippingAddress(pre.rows[0]),
       });
-      res.json({ offer: offerJson(accepted.offer), order_id: accepted.orderId });
+      res.json({ offer: await offerJson(accepted.offer), order_id: accepted.orderId });
       return;
     }
     if (action === "reject") {
-      res.json({ offer: offerJson(await rejectOffer(offerId, seller.id)) });
+      res.json({ offer: await offerJson(await rejectOffer(offerId, seller.id)) });
       return;
     }
     if (action === "withdraw") {
-      res.json({ offer: offerJson(await cancelOffer(offerId, seller.id)) });
+      res.json({ offer: await offerJson(await cancelOffer(offerId, seller.id)) });
       return;
     }
     const countered = await counterOffer(offerId, seller.id, amountCents!);
     res.json({
-      counter: offerJson(countered.counter),
+      counter: await offerJson(countered.counter),
       auto_rejected: countered.autoRejected,
       ...(countered.autoAccepted !== undefined ? { auto_accepted: countered.autoAccepted } : {}),
       ...(countered.orderId ? { order_id: countered.orderId } : {}),

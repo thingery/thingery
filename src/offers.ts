@@ -18,7 +18,9 @@
 import type { PoolClient } from "pg";
 import { pool } from "./db.js";
 import { planAccountNotification } from "./notify/items.js";
-import { createOrder, type ShippingAddress } from "./order-flow.js";
+import { orderFlowConfig, type OrderFlowConfig } from "./config.js";
+import { buyerProtectionBaseCents, buyerProtectionFeeCents } from "./fees.js";
+import { cardOnlyOrderability, createOrder, type ShippingAddress } from "./order-flow.js";
 import type { OrderRow } from "./orders.js";
 
 // Decided product parameters (CEO, 2026-12-21, THI-4936) — constants, not
@@ -52,6 +54,77 @@ export interface OfferRow {
   decided_at: Date | null;
   created_at: Date;
   updated_at: Date;
+}
+
+/** What the fee preview reads: the offer's amount, the seller's payout gate
+ *  (createOrder's sellerPayoutGate columns) and, once the offer has produced
+ *  an order, that order's frozen payment mode and stored fee. */
+export interface OfferFeePreviewInput {
+  amount_cents: number;
+  seller_payout_ready: boolean;
+  seller_stripe_country: string | null;
+  order_payment_mode?: string | null;
+  order_buyer_protection_fee_cents?: number | null;
+}
+
+/** Buyer-protection fee preview for an offer payload (THI-6217) — the twin of
+ *  itemToPublic's field, priced on the OFFER amount instead of the listed
+ *  price. Present exactly when the order this offer produces is a 'stripe'
+ *  order, the only mode that carries the fee:
+ *  - offer already has an order ⇒ that order's STORED fee (frozen at mint,
+ *    src/fees.ts header) when it is a stripe order, absent otherwise;
+ *  - no order yet ⇒ the same route derivation createOrder applies to an
+ *    accepted offer (card-only: the shared gate's channel; otherwise payments
+ *    configured AND seller payout-ready), computed through src/fees.ts.
+ *  Clients never compute the fee; absent means no card charge applies. */
+export function offerFeePreview(
+  cfg: Pick<OrderFlowConfig, "cardOnlyMode" | "stripePaymentsEnabled" | "sellerCountryAllowlist">,
+  input: OfferFeePreviewInput,
+): { buyer_protection_fee_cents?: number } {
+  if (input.order_payment_mode != null) {
+    return input.order_payment_mode === "stripe" && (input.order_buyer_protection_fee_cents ?? 0) > 0
+      ? { buyer_protection_fee_cents: input.order_buyer_protection_fee_cents! }
+      : {};
+  }
+  const cardRoute = cfg.cardOnlyMode
+    ? cardOnlyOrderability(cfg, {
+        priceCents: input.amount_cents,
+        payoutReady: input.seller_payout_ready,
+        country: input.seller_stripe_country,
+      }).channel === "stripe"
+    : cfg.stripePaymentsEnabled && input.seller_payout_ready;
+  return cardRoute
+    ? {
+        buyer_protection_fee_cents: buyerProtectionFeeCents(
+          buyerProtectionBaseCents({ price_cents: input.amount_cents, shipping_price_cents: 0 }),
+        ),
+      }
+    : {};
+}
+
+/** SQL twins of OfferFeePreviewInput for list queries that already join the
+ *  offer's seller (alias `s`) and its order (alias `ord`, LEFT JOIN). */
+export const OFFER_FEE_PREVIEW_COLUMNS =
+  `(s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
+   s.stripe_account_country AS seller_stripe_country,
+   ord.payment_mode AS order_payment_mode,
+   ord.buyer_protection_fee_cents AS order_buyer_protection_fee_cents`;
+
+/** Single-offer read of the preview inputs (mutation responses). `orderId`
+ *  overrides the row's order_id when the caller holds a fresher link. */
+export async function loadOfferFeePreview(
+  offer: Pick<OfferRow, "amount_cents" | "seller_id" | "order_id">,
+  orderId: string | null = offer.order_id,
+): Promise<{ buyer_protection_fee_cents?: number }> {
+  const { rows } = await pool.query<Omit<OfferFeePreviewInput, "amount_cents">>(
+    `SELECT ${OFFER_FEE_PREVIEW_COLUMNS}
+       FROM sellers s
+       LEFT JOIN orders ord ON ord.id = $2
+      WHERE s.id = $1`,
+    [offer.seller_id, orderId],
+  );
+  if (!rows[0]) return {};
+  return offerFeePreview(orderFlowConfig(), { ...rows[0], amount_cents: offer.amount_cents });
 }
 
 export class OfferError extends Error {

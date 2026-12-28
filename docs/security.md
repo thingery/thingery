@@ -1316,6 +1316,16 @@ anyone can run it anytime.
   (GHSA-qxg6-89mg-rqv8 — code injection via unauthenticated manual mock
   registration, and GHSA-xp26-3454-mjgp — Windows backslash traversal bypassing the
   redirect allowlist; both affecting ≤ 4.1.11) were cleared by the 4.1.12 bump.
+- **Weekly audit 2026-12-28 (post-merge sweep):** prod `1 low` — `hono`
+  < 4.13.26 via `@modelcontextprotocol/sdk` (GHSA-fchq-xxfc-3c5m: AWS-Lambda
+  adapter Host-header path confusion; this deployment runs the Express
+  transport behind Caddy, no ALB → no practical exposure; bump when the SDK
+  ships the fixed transitive). Dev-only `3 high` — `tmp` ≤ 0.2.5
+  (GHSA-52f5-9888-hmc6 symlink dir write + GHSA-ph9p-34f9-6g65 prefix/postfix
+  traversal; **no fix available**; CI/build-time only) and `zod` < 4.6.6 under
+  `@anthropic-ai/mcpb` (GHSA-mrhx-c7xc-m3w5 oversized-collection memory
+  exhaustion; build-time only). Companion repo prod: same single `hono` low.
+  All accepted per the dev-only/dev-time posture above; no production finding.
 - `npm outdated`: `express` 4→5 (+ `@types/express` 4→5), `jose` 5→6,
   `typescript` 5→7, `@types/node` 22→26 are behind majors; `zod` is current on 4.x
   (THI-326). No action forced; plan `express` 5 deliberately (rate-limit and
@@ -1714,6 +1724,34 @@ are met and names where the remediation is tracked.
   explicit, logged keep path once surfaced.
 - **Removal criteria:** none planned — inherent to agent-mediated commerce; revisit on a
   buyer-complaint pattern. Tracked here.
+
+### R5 — A merged PR can be a silent no-op (empty merge diff) — ACCEPTED 2026-12-28
+
+- **What:** a PR whose branch lost its content (stale branch, update-merge
+  conflict resolution, or a recreated dependabot branch) still merges green —
+  an empty diff vs parent 1 is invisible in the PR UI and reads as success.
+  Observed twice in the 2026-12-28 weekly audit window: the dependabot bump of
+  `@simplewebauthn/server` 13.3.3 → 14.1.0 merged with zero file changes (the
+  lockfile still pins 13.3.3, which carries the known low advisory
+  GHSA-6hxq-p678-4hr2 — attestation trust-anchor chaining, not applicable to
+  this deployment's no-attestation-verification model but still unpatched
+  upstream), and the labels refund-hook PR (#763) merged empty (its content
+  reached `main` days later via a follow-up PR, so no product defect
+  persisted).
+- **Class:** integrity/process failure (Integrity Failures lens), not a
+  runtime vulnerability: the worst outcome so far is a delayed or lost
+  dependency bump, but the same class could silently drop a security fix
+  while everyone believes it shipped.
+- **Bounds:** DREAD Damage 2 / Reproducibility 5 / Exploitability 3 / Affected 3
+  / Discoverability 4 — low severity, low current exploitability; blast radius
+  is repo content drift, no data or privilege exposure.
+- **Compensating controls:** the post-merge weekly Security audit diffs every
+  merged PR and now explicitly checks for empty merge diffs; gate-integrity
+  continues to alert on merges by non-sanctioned actors and direct pushes.
+- **Removal criteria:** a CI or merge-driver check that refuses (or loudly
+  alerts on) a merged PR whose diff against its base is empty while the PR
+  claims changes — plus re-running the lost `@simplewebauthn/server` bump with
+  content verified in the merge commit. Tracked here until that check exists.
 
 ## 10. Keeping this document honest
 

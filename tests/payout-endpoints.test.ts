@@ -359,6 +359,26 @@ describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
     expect((await listed.json()).countries).toContain("IT");
   });
 
+  it("payout countries: card_only_mode marks a card-only deployment, signed out, and is absent otherwise (THI-6217)", async () => {
+    const saved = process.env.CARD_ONLY_MODE;
+    try {
+      delete process.env.CARD_ONLY_MODE;
+      const off = await (await get("/api/payouts/countries")).json();
+      expect(off.countries).toContain("IT");
+      expect(off).not.toHaveProperty("card_only_mode");
+
+      process.env.CARD_ONLY_MODE = "true";
+      const on = await get("/api/payouts/countries");
+      expect(on.status).toBe(200);
+      const body = await on.json();
+      expect(body.card_only_mode).toBe(true);
+      expect(body.countries).toEqual(off.countries);
+    } finally {
+      if (saved === undefined) delete process.env.CARD_ONLY_MODE;
+      else process.env.CARD_ONLY_MODE = saved;
+    }
+  });
+
   it("account-session: schedule drift → 409 payout_schedule_not_manual", async () => {
     const s = await mkSeller({ onboarded: true });
     await db.query("UPDATE sellers SET last_credential_auth_at = now() WHERE id = $1", [s.id]);

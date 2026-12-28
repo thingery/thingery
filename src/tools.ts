@@ -48,7 +48,10 @@ import { buyerProtectionBaseCents, buyerProtectionFeeCents } from "./fees.js";
 import { cancelOrder, cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder, getOrderView, listOrdersForAccount, MAX_ORDER_LIST_LIMIT, ORDER_ROLES, OrderFlowError, paypalEligibleFor, sellerPayPalDirectSettings, sellerPayoutGate, shareShippingAddress, shippingAddressConsent, shippingAddressForSeller, labelBasisForSeller, shippingVerificationFor, type CardOnlyOrderabilityReason, type OrderRole } from "./order-flow.js";
 // Price offers (spec docs/specs/price-offers.md, THI-4936 core / THI-4938 tools):
 // the MCP surface wraps the PR-1 core — no offer state machine lives here.
-import { createOffer, MAX_MONEY_CENTS, OfferError, type OfferRow } from "./offers.js";
+import {
+  createOffer, loadOfferFeePreview, offerFeePreview, MAX_MONEY_CENTS, OFFER_FEE_PREVIEW_COLUMNS, OfferError,
+  type OfferFeePreviewInput, type OfferRow,
+} from "./offers.js";
 import { acceptOffer, cancelOffer, counterOffer, rejectOffer } from "./offers-lifecycle.js";
 import { ORDER_STATUSES, type OrderStatus } from "./orders.js";
 import { getSellerSummary, SellerNotFoundError, SELLER_LISTINGS_MAX_LIMIT, SELLER_LISTINGS_MAX_OFFSET } from "./sellers.js";
@@ -663,6 +666,13 @@ function offerToPublic(o: OfferRow & { item_title?: string | null }) {
   };
 }
 
+/** offerToPublic plus the buyer-protection fee preview (THI-6217): what a card
+ *  order at this offer's amount adds, absent when no card charge applies
+ *  (src/offers.ts offerFeePreview — the one derivation, never restated). */
+async function offerWithFeePreview(o: OfferRow, orderId: string | null = o.order_id) {
+  return { ...offerToPublic(o), ...(await loadOfferFeePreview(o, orderId)) };
+}
+
 /** Offer-tool shipping-address resolution (price-offers spec §accept, built
  *  on PR-1's "address collected by the accept path"): shippable items need
  *  the BUYER's address when an offer is accepted or auto-accepts — the buyer
@@ -751,7 +761,7 @@ async function createOrderFromOffer(
           return ok({
             order: orderToPublic(existing),
             payment_url: existing.payment_url,
-            offer: offerToPublic(offer),
+            offer: await offerWithFeePreview(offer),
             next_steps: [
               "This order was created when the offer was accepted — pay via payment_url within the 24 h window (order.payment_deadline)",
               "Track with get_order",
@@ -784,7 +794,7 @@ async function createOrderFromOffer(
         return ok({
           order: orderToPublic(order),
           payment_url: paymentUrl,
-          offer: offerToPublic(offer),
+          offer: await offerWithFeePreview(offer, order.id),
           next_steps: [
             paymentUrl ? "Open payment_url to pay with card — the order expires unpaid in 24h" : "Agree payment directly with the seller (off-platform)",
             "Track with get_order",
@@ -2892,8 +2902,10 @@ export function registerTools(
         "auto-accept threshold — the item is ordered at YOUR price immediately; shippable items then need " +
         "shipping_address or address_id, same rules as create_order), or 'rejected_by_floor' (below the seller's " +
         "floor — the offer is terminal and the seller is never told about it). Seller rule amounts are never " +
-        "disclosed. Track with my_offers; respond via respond_to_offer; events ride list_notifications. " +
-        "Requires authentication (buyer account).",
+        "disclosed. When a card order applies, the offer carries buyer_protection_fee_cents — the 'Buyer protection' " +
+        "line a card order at this offer's amount adds (shipping is never part of it); tell the buyer the total and " +
+        "never compute the fee yourself. Absent when no card charge applies. Track with my_offers; respond via " +
+        "respond_to_offer; events ride list_notifications. Requires authentication (buyer account).",
       inputSchema: {
         item_id: z.string().uuid().describe("First-party listing to offer on"),
         amount_cents: z.number().int().min(1).max(MAX_MONEY_CENTS).describe("Offered price in the listing's minor currency units (e.g. 8500 = 85.00 EUR)"),
@@ -2953,7 +2965,7 @@ export function registerTools(
           return err("This is a referral listing from an external shop — offers are only supported on first-party Thingery listings.", "external_not_supported");
         }
         const res = await createOffer({ itemId: args.item_id, buyerId: seller.id, amountCents: args.amount_cents, shippingAddress });
-        const offer = offerToPublic(res.offer);
+        const offer = await offerWithFeePreview(res.offer);
         if (res.autoAccepted && res.orderId) {
           const view = await getOrderView(res.orderId, seller.id);
           return ok({
@@ -3009,8 +3021,10 @@ export function registerTools(
         "only — refuses. action 'counter' — recipient only, needs amount_cents — proposes a new price as a new offer in " +
         "the chain (parent_offer_id links it); a buyer counter re-runs the system rules, so it can auto-accept or be " +
         "floor-rejected on arrival. action 'withdraw' — the offer's author cancels their own pending offer (frees the " +
-        "one-pending-offer slot). Expired offers refuse with code 'offer_expired'. Track with my_offers; events ride " +
-        "list_notifications. Requires authentication.",
+        "one-pending-offer slot). Expired offers refuse with code 'offer_expired'. The returned offer carries " +
+        "buyer_protection_fee_cents when a card order applies — the 'Buyer protection' line on its amount (see " +
+        "make_offer); quote it before a counter or accept. Track with my_offers; events ride list_notifications. " +
+        "Requires authentication.",
       inputSchema: {
         offer_id: z.string().uuid().describe("The offer to act on"),
         action: z.enum(["accept", "reject", "counter", "withdraw"]),
@@ -3058,7 +3072,7 @@ export function registerTools(
             const view = await getOrderView(res.orderId, seller.id);
             return ok({
               outcome: "accepted",
-              offer: offerToPublic(res.offer),
+              offer: await offerWithFeePreview(res.offer),
               order: view ? orderToPublic(view) : undefined,
               payment_url: view?.payment_url ?? null,
               next_steps: [
@@ -3069,7 +3083,7 @@ export function registerTools(
           }
           case "reject": {
             const rejected = await rejectOffer(args.offer_id, seller.id);
-            return ok({ outcome: "rejected", offer: offerToPublic(rejected) });
+            return ok({ outcome: "rejected", offer: await offerWithFeePreview(rejected) });
           }
           case "counter": {
             const res = await counterOffer(args.offer_id, seller.id, args.amount_cents!, shippingAddress ? { shippingAddress } : {});
@@ -3077,7 +3091,7 @@ export function registerTools(
               const view = await getOrderView(res.orderId, seller.id);
               return ok({
                 outcome: "auto_accepted",
-                offer: offerToPublic(res.counter),
+                offer: await offerWithFeePreview(res.counter),
                 order: view ? orderToPublic(view) : undefined,
                 payment_url: view?.payment_url ?? null,
                 next_steps: [
@@ -3088,13 +3102,13 @@ export function registerTools(
             }
             return ok({
               outcome: res.autoRejected ? "rejected_by_floor" : "countered",
-              offer: offerToPublic(res.counter),
+              offer: await offerWithFeePreview(res.counter),
               ...(res.autoRejected ? { note: "The counter is terminal and the buyer will not see it (below their floor)." } : {}),
             });
           }
           case "withdraw": {
             const cancelled = await cancelOffer(args.offer_id, seller.id);
-            return ok({ outcome: "withdrawn", offer: offerToPublic(cancelled) });
+            return ok({ outcome: "withdrawn", offer: await offerWithFeePreview(cancelled) });
           }
         }
       } catch (e) {
@@ -3120,7 +3134,9 @@ export function registerTools(
         "List the authenticated account's price offers, newest first, as buyer and/or seller, optionally for one item. " +
         "Rows carry status, the counter chain (parent_offer_id), and live countdowns: expires_in_seconds on pending " +
         "offers (the 72 h answer window) and payment_window_seconds on accepted offers with an order (the 24 h pay " +
-        "window). Create with make_offer; act with respond_to_offer; events ride list_notifications. Requires authentication.",
+        "window). buyer_protection_fee_cents, when present, is the 'Buyer protection' line a card order at the offer's " +
+        "amount adds (the linked order's stored fee once one exists); absent when no card charge applies. Create with " +
+        "make_offer; act with respond_to_offer; events ride list_notifications. Requires authentication.",
       inputSchema: {
         role: z.enum(["buyer", "seller", "all"]).default("all"),
         item_id: z.string().uuid().optional().describe("Only offers on this listing"),
@@ -3135,10 +3151,14 @@ export function registerTools(
           args.role === "buyer" ? "o.buyer_id = $1" : args.role === "seller" ? "o.seller_id = $1" : "(o.buyer_id = $1 OR o.seller_id = $1)";
         const params: unknown[] = [seller.id];
         if (args.item_id) params.push(args.item_id);
-        const rows = await pool.query<OfferRow & { item_title: string; order_payment_deadline: Date | null }>(
-          `SELECT o.*, i.title AS item_title, ord.payment_deadline AS order_payment_deadline
+        const rows = await pool.query<
+          OfferRow & Omit<OfferFeePreviewInput, "amount_cents"> & { item_title: string; order_payment_deadline: Date | null }
+        >(
+          `SELECT o.*, i.title AS item_title, ord.payment_deadline AS order_payment_deadline,
+                  ${OFFER_FEE_PREVIEW_COLUMNS}
            FROM item_offers o
            JOIN items i ON i.id = o.item_id
+           JOIN sellers s ON s.id = o.seller_id
            LEFT JOIN orders ord ON ord.id = o.order_id
            WHERE ${rolePredicate}${args.item_id ? " AND o.item_id = $2" : ""}
            ORDER BY o.created_at DESC
@@ -3146,15 +3166,18 @@ export function registerTools(
           params,
         );
         const now = Date.now();
+        const cfg = orderFlowConfig();
         return ok({
           count: rows.rows.length,
           offers: rows.rows.map((o) => {
             const pub: ReturnType<typeof offerToPublic> & {
               role: "buyer" | "seller";
+              buyer_protection_fee_cents?: number;
               expires_in_seconds?: number;
               payment_window_seconds?: number;
             } = {
               ...offerToPublic(o),
+              ...offerFeePreview(cfg, o),
               role: o.buyer_id === seller.id ? "buyer" : "seller",
             };
             if (o.status === "pending") {

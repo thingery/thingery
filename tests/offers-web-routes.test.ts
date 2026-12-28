@@ -505,4 +505,42 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     const row = await db.query<{ status: string }>("SELECT status FROM item_offers WHERE id = $1", [offer.id]);
     expect(row.rows[0].status).toBe("pending");
   });
+
+  it("offer payloads carry buyer_protection_fee_cents on the offer amount only when a card order applies (THI-6217)", async () => {
+    const saved = process.env.STRIPE_SECRET_KEY;
+    const b = await mkBuyer("fee-b");
+    const feeSeller = await mkBuyer("fee-s");
+    const feeItem = (await db.query<{ id: string }>(
+      `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+       VALUES ($1, $2, 10000, 'EUR', 'active', 'local') RETURNING id`,
+      [feeSeller.id, `Fee item ${runTag}`],
+    )).rows[0].id;
+    type FeeOffer = { id: string; amount_cents: number; buyer_protection_fee_cents?: number };
+    const listFor = async (cookie: string) =>
+      ((await (await get(`/api/offers?item_id=${feeItem}`, cookie)).json()) as { offers: FeeOffer[] }).offers;
+
+    // Payments unconfigured: the order would be off_platform — no field anywhere.
+    delete process.env.STRIPE_SECRET_KEY;
+    const first = await makeOffer(8000, b.bearer, feeItem);
+    expect(first.offer).not.toHaveProperty("buyer_protection_fee_cents");
+    expect((await listFor(b.cookie))[0]).not.toHaveProperty("buyer_protection_fee_cents");
+
+    process.env.STRIPE_SECRET_KEY = "sk_test_offer_fee";
+    try {
+      // Payments configured but the seller is not payout-ready: still no card route.
+      expect((await listFor(b.cookie))[0]).not.toHaveProperty("buyer_protection_fee_cents");
+
+      await db.query("UPDATE sellers SET stripe_account_id = 'acct_fee', stripe_onboarded_at = now() WHERE id = $1", [feeSeller.id]);
+      // 5% × 80.00 + 0.70 — on the offer amount, not the 100.00 listing.
+      expect((await listFor(b.cookie))[0].buyer_protection_fee_cents).toBe(470);
+      expect((await listFor(feeSeller.cookie))[0].buyer_protection_fee_cents).toBe(470);
+
+      const res = await post(`/api/offers/${first.offer.id}/respond`, { action: "counter", amount_cents: 9000 }, feeSeller.bearer);
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { counter: FeeOffer }).counter.buyer_protection_fee_cents).toBe(520);
+    } finally {
+      if (saved === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = saved;
+    }
+  });
 });

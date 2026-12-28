@@ -672,6 +672,36 @@ describe.skipIf(!available)("passkey sign-in + management (THI-5295 PR 3)", () =
 
   /** A session that was fresh once but has gone stale (reauth window passed
    *  → backdate last_credential_auth_at). */
+  it("list exposes step_up_from: now for a passkey added before a payout account, ~24 h out for one added after (THI-6217)", async () => {
+    const seller = await signup();
+    const session = await passwordLogin(seller);
+    expect((await registerPasskey(session, makeAuthenticator(), { label: "Before payouts" })).status).toBe(200);
+    await db.query(`UPDATE sellers SET stripe_account_id = 'acct_test_list_wait' WHERE id = $1`, [seller.id]);
+    expect((await registerPasskey(session, makeAuthenticator(), { label: "After payouts" })).status).toBe(200);
+
+    const list = await fetch(`${base}/api/me/passkeys`, { headers: hdrs({ cookie: session }) });
+    expect(list.status).toBe(200);
+    const { passkeys } = (await list.json()) as { passkeys: Array<{ label: string; step_up_from: string }> };
+    const stepUpFrom = (label: string): number => {
+      const value = passkeys.find((p) => p.label === label)!!.step_up_from;
+      expect(value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/); // ISO 8601, as created_at
+      return new Date(value).getTime();
+    };
+    const hour = 3600_000;
+    // No payout account at registration: usable for step-up at once (not in the future).
+    expect(stepUpFrom("Before payouts")).toBeLessThanOrEqual(Date.now());
+    expect(stepUpFrom("Before payouts")).toBeGreaterThan(Date.now() - hour);
+    // Payout account connected at registration: the fixed 24 h wait.
+    expect(stepUpFrom("After payouts")).toBeGreaterThan(Date.now() + 23 * hour);
+    expect(stepUpFrom("After payouts")).toBeLessThanOrEqual(Date.now() + 24 * hour);
+    // The value is the stored column, not a recompute.
+    const stored = await db.query<{ label: string; step_up_from: Date }>(
+      `SELECT label, step_up_from FROM seller_passkeys WHERE seller_id = $1`,
+      [seller.id],
+    );
+    for (const row of stored.rows) expect(stepUpFrom(row.label)).toBe(row.step_up_from.getTime());
+  });
+
   async function signupAndStaleSession(seller: { email: string; password: string }): Promise<string> {
     const session = await passwordLogin(seller);
     await db.query(`UPDATE sellers SET last_credential_auth_at = now() - interval '1 hour' WHERE email = $1`, [seller.email]);

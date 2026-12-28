@@ -13,6 +13,7 @@
 // Security events carry ids and statuses only, never address content
 // (review note N3).
 
+import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool } from "./db.js";
 import { normalizeCountryCode, CountryCodeError } from "./countries.js";
@@ -209,6 +210,62 @@ export function validateAddressInput(input: AddressInput): Required<Pick<Address
   };
 }
 
+type ValidatedAddress = ReturnType<typeof validateAddressInput>;
+
+/** The account's saved address with the same content as `address`, if any
+ *  (default first, then oldest). Saving is idempotent on content: a form
+ *  that re-submits the same address (a retried or double-clicked save)
+ *  must get the row it already created back, not a duplicate. Fields are
+ *  stored trimmed, so equality is case-insensitive per field and a missing
+ *  line2 equals an empty one. The label is part of the content — the same
+ *  street saved as "Home" and "Work" is a deliberate second entry. Runs
+ *  under the caller's per-account lock, so two concurrent identical saves
+ *  cannot both miss each other; FOR UPDATE keeps a concurrent delete (which
+ *  takes no account lock) from removing the row before it is returned. */
+async function findIdenticalAddress(
+  client: PoolClient,
+  accountId: string,
+  address: ValidatedAddress,
+): Promise<AccountAddressRow | null> {
+  const { rows } = await client.query<AccountAddressRow>(
+    `SELECT * FROM account_addresses
+     WHERE account_id = $1
+       AND lower(label) = lower($2)
+       AND lower(name) = lower($3)
+       AND lower(line1) = lower($4)
+       AND lower(coalesce(line2, '')) = lower(coalesce($5::text, ''))
+       AND lower(city) = lower($6)
+       AND lower(postal_code) = lower($7)
+       AND country = $8
+     ORDER BY is_default DESC, created_at
+     LIMIT 1
+     FOR UPDATE`,
+    [accountId, address.label, address.name, address.line1, address.line2, address.city, address.postal_code, address.country],
+  );
+  return rows[0] ?? null;
+}
+
+/** Makes an existing row the account's default: clear-then-set inside the
+ *  caller's transaction (review note N5), same order as updateAddress. */
+async function promoteToDefault(
+  client: PoolClient,
+  accountId: string,
+  row: AccountAddressRow,
+): Promise<AccountAddressRow> {
+  await client.query(
+    `UPDATE account_addresses SET is_default = false, updated_at = now()
+     WHERE account_id = $1 AND is_default AND id <> $2`,
+    [accountId, row.id],
+  );
+  const { rows } = await client.query<AccountAddressRow>(
+    `UPDATE account_addresses SET is_default = true, updated_at = now()
+     WHERE id = $1 AND account_id = $2
+     RETURNING *`,
+    [row.id, accountId],
+  );
+  return rows[0] ?? row;
+}
+
 /** Saves a new address. The 10-row cap is race-safe by construction
  *  (review note N1): the INSERT only runs where the account is under the
  *  cap — a concurrent writer that fills the last slot makes this INSERT
@@ -218,7 +275,9 @@ export function validateAddressInput(input: AddressInput): Required<Pick<Address
  *  write. An account's first saved address is always the default
  *  (docs/specs/seller-default-address.md, option A), on every
  *  surface — even when the caller explicitly asks for is_default: false,
- *  because with zero prior rows there is no existing default to protect. */
+ *  because with zero prior rows there is no existing default to protect.
+ *  Saving content the account already holds is idempotent (see
+ *  findIdenticalAddress): the existing row is returned, no row is added. */
 export async function saveAddress(
   accountId: string,
   input: AddressInput,
@@ -244,6 +303,17 @@ export async function saveAddress(
     // scoped — released at COMMIT/ROLLBACK. A hash collision merely
     // serializes two unrelated accounts' rare address writes: harmless.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [accountId]);
+    const identical = await findIdenticalAddress(client, accountId, address);
+    if (identical) {
+      const kept = isDefault && !identical.is_default
+        ? await promoteToDefault(client, accountId, identical)
+        : identical;
+      await client.query("COMMIT");
+      logAddressWrite("save", "success", accountId, kept.id);
+      // No second advisory check: the content is unchanged, so the stored
+      // verdict stands and a retried submit never costs a provider check.
+      return mapRow(kept);
+    }
     if (!isDefault) {
       const { rows } = await client.query<{ n: string }>(
         "SELECT count(*) AS n FROM account_addresses WHERE account_id = $1",

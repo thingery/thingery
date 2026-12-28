@@ -638,18 +638,21 @@ resume tracking `sha-<commit>` and silence the warning.
 
 **Manual compose on the box: export the running pin first (THI-2297 deviation,
 2026-12-14).** The wrapper exports `APP_IMAGE_TAG` per SSH session only — it is **not**
-persisted in `.env` — so under any invocation that skips the wrapper, compose resolves
-`image: ghcr.io/thingery/thingery-app:${APP_IMAGE_TAG:-sha-local}` to the `sha-local`
-default: whatever the last on-box build produced, not what the pipeline last deployed.
+persisted in `.env` — so under any invocation that skips the wrapper, the pin must come
+from the session environment: compose interpolates
+`image: ghcr.io/thingery/thingery-app:${APP_IMAGE_TAG:?…}`, so an unpinned invocation
+aborts with the THI-5019 error before touching the stack, and an explicit pin is
+honored verbatim. (Before THI-5019 the line read `:-sha-local`: an unpinned recreate
+silently served whatever the last on-box build produced, not what the pipeline last
+deployed.)
 compose v2 recomputes the whole project even for a single-service `up -d`, and the
 resolved image tag is part of a service's computed config — when the resolution changes
 for an unnamed service, compose recreates it too. Observed incident: a manual
 web-overlay recreate (`up -d web` with `/opt/thingery-web/docker-compose.web.yml`)
 recreated `app-1` on a stale `sha-local` build from the previous day; the in-flight
 pipeline deploy re-pinned it ~3 minutes later and healthz stayed 200 throughout, but
-the same pattern can serve an arbitrarily old build for as long as the next deploy
-takes. (With no local `sha-local` image present, compose fails the recreate instead —
-still disruptive, but loud.) Rule for manual compose invocations on the box: export the
+the same pre-THI-5019 pattern could serve an arbitrarily old build for as long as the
+next deploy took. Rule for manual compose invocations on the box: export the
 running pin from the running container before touching compose, then recreate only the
 service you mean to touch:
 

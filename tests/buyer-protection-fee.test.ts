@@ -149,6 +149,14 @@ describe("createCheckoutSession — one fee line inside the same charge", () => 
     expect(params.metadata.buyer_protection_fee_cents).toBeUndefined();
     expect(calls[0].opts?.idempotencyKey).toMatch(/checkout:ord-1/);
   });
+
+  it("turns Adaptive Pricing off so Checkout charges in the listing currency (THI-6165)", async () => {
+    const { client, calls } = fakeCheckout();
+    await createCheckoutSession({ ...sessionBase, buyerProtectionFeeCents: 250 }, client);
+    expect(calls[0].arg.adaptive_pricing).toEqual({ enabled: false });
+    const params = calls[0].arg as { line_items: Array<{ price_data: { currency: string } }> };
+    expect(params.line_items.every((l) => l.price_data.currency === "eur")).toBe(true);
+  });
 });
 
 // ------------------------------------------------------------ R1: payout leg

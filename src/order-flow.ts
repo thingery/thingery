@@ -610,7 +610,10 @@ export async function createOrder(
       const session = await createCheckoutSession(
         {
           orderId: order.id,
-          item: { title: row.title, currency: row.currency, price_cents: row.price_cents },
+          // The order's STORED price, never the listing's: an offer order
+          // snapshots the agreed price (priceOverrideCents), and the webhook
+          // accepts the session only when it totals chargeTotalCents(order).
+          item: { title: row.title, currency: row.currency, price_cents: order.price_cents },
           shippingPriceCents: order.shipping_price_cents,
           labelQuoteAmountCents: labelQuoteAmountCents,
           buyerProtectionFeeCents,

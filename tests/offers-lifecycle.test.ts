@@ -18,7 +18,8 @@ import {
   type OfferRow,
 } from "../src/offers.js";
 import { acceptOffer, cancelOffer, counterOffer, rejectOffer } from "../src/offers-lifecycle.js";
-import { OrderFlowError } from "../src/order-flow.js";
+import { createOrder, OrderFlowError } from "../src/order-flow.js";
+import { chargeTotalCents, setStripeForTests } from "../src/stripe.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaPath = path.resolve(__dirname, "..", "db", "schema.sql");
@@ -391,4 +392,64 @@ describe("createOffer auto-accept", () => {
     const res = await createOffer({ itemId: ids.itemId, buyerId: ids.buyerId, amountCents: 1 });
     expect(res.offer.status).toBe("pending");
   });
+});
+
+// ---------------------------------------------------------------------------
+// Card checkout on an offer order charges the agreed price
+
+describe("offer order → Stripe Checkout", () => {
+  /** Payout-ready seller + pickup listing at 100.00, payments on, capturing fake Stripe. */
+  async function cardListing() {
+    const ids = await seedListing({ priceCents: 10000 });
+    await client.query("UPDATE sellers SET stripe_account_id = 'acct_offer', stripe_onboarded_at = now() WHERE id = $1", [ids.sellerId]);
+    await client.query("UPDATE items SET shipping_tier = 'local' WHERE id = $1", [ids.itemId]);
+    const sessions: Array<{ line_items: Array<{ price_data: { unit_amount: number } }> }> = [];
+    setStripeForTests({
+      checkout: {
+        sessions: {
+          create: async (params: (typeof sessions)[number]) => {
+            sessions.push(params);
+            return { id: `cs_offer_${ids.itemId}`, url: "https://pay.test/offer" };
+          },
+        },
+      },
+    } as never);
+    const lines = () => sessions[0].line_items.map((line) => line.price_data.unit_amount);
+    return { ids, lines };
+  }
+
+  const savedKey = process.env.STRIPE_SECRET_KEY;
+  const withPayments = async (run: () => Promise<void>) => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_offer_checkout";
+    try {
+      await run();
+    } finally {
+      setStripeForTests(null);
+      if (savedKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = savedKey;
+    }
+  };
+
+  it("accepted offer: Checkout lines are the agreed price + its fee, and total what the webhook expects", () =>
+    withPayments(async () => {
+      const { ids, lines } = await cardListing();
+      const offer = await buyerOffer(ids, 8000);
+      const { orderId } = await acceptOffer(offer.id, ids.sellerId);
+      const order = (await client.query("SELECT * FROM orders WHERE id = $1", [orderId])).rows[0];
+      expect(order).toMatchObject({ payment_mode: "stripe", price_cents: 8000, buyer_protection_fee_cents: 470 });
+      // The listed 10000 must not reach Stripe: item line = agreed 8000, fee = 5% × 8000 + 70.
+      expect(lines()).toEqual([8000, 470]);
+      // Webhook F5 acceptance compares the session total with chargeTotalCents(order).
+      expect(lines().reduce((sum, cents) => sum + cents, 0)).toBe(chargeTotalCents(order));
+      expect(chargeTotalCents(order)).toBe(8470);
+    }));
+
+  it("direct order (no offer) is unchanged: listed price + its fee", () =>
+    withPayments(async () => {
+      const { ids, lines } = await cardListing();
+      const { order } = await createOrder({ buyerId: ids.buyerId, itemId: ids.itemId });
+      expect(order).toMatchObject({ payment_mode: "stripe", price_cents: 10000, buyer_protection_fee_cents: 570 });
+      expect(lines()).toEqual([10000, 570]);
+      expect(lines().reduce((sum, cents) => sum + cents, 0)).toBe(chargeTotalCents(order));
+    }));
 });

@@ -14,6 +14,7 @@ import type Stripe from "stripe";
 import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setStripeForTests } from "../src/stripe.js";
 import { cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder, OrderFlowError } from "../src/order-flow.js";
+import { buyerProtectionBaseCents, buyerProtectionFeeCents } from "../src/fees.js";
 import { itemToPublic } from "../src/tools.js";
 import { registerTools } from "../src/tools.js";
 import { orderFlowConfig } from "../src/config.js";
@@ -170,6 +171,78 @@ function row(
     ...overrides,
   } as unknown as ItemRow & { seller_payout_ready?: boolean; seller_stripe_country?: string | null };
 }
+
+// THI-6165: the fee a card order will add is shown BEFORE the order exists —
+// present exactly when payment_available is true, absent on every surface
+// where the order would not be a card ('stripe') order. DB-free.
+describe("itemToPublic buyer_protection_fee_cents preview (THI-6165)", () => {
+  const fee = (priceCents: number) =>
+    buyerProtectionFeeCents(buyerProtectionBaseCents({ price_cents: priceCents, shipping_price_cents: 0 }));
+
+  it("flag OFF: present with the src/fees.ts value when card payment is available", () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    const out = itemToPublic(row({ price_cents: 100, seller_payout_ready: true }));
+    expect(out).toMatchObject({ payment_available: true, buyer_protection_fee_cents: fee(100) });
+    expect(fee(100)).toBe(75); // the first live €1 order: €1 + €0.75 = the €1.75 Stripe charged
+  });
+
+  it("flag OFF: shipping never enters the previewed fee (item price is the base)", () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    const shipped = itemToPublic(
+      row({ price_cents: 10000, shipping_tier: "parcel", shipping_price_cents: 500, seller_payout_ready: true }),
+    ) as Record<string, unknown>;
+    expect(shipped.buyer_protection_fee_cents).toBe(fee(10000));
+    expect(shipped.total_price_cents).toBe(10500); // unchanged: price + shipping, fee excluded
+  });
+
+  it("flag OFF: absent when the order would be off_platform", () => {
+    // payments not configured on the deployment
+    expect(itemToPublic(row({ seller_payout_ready: true }))).not.toHaveProperty("buyer_protection_fee_cents");
+    // seller not payout-ready
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    const notReady = itemToPublic(row({ seller_payout_ready: false }));
+    expect(notReady.payment_available).toBe(false);
+    expect(notReady).not.toHaveProperty("buyer_protection_fee_cents");
+    // rows that never join sellers carry neither field
+    const bare = itemToPublic(row());
+    expect(bare).not.toHaveProperty("payment_available");
+    expect(bare).not.toHaveProperty("buyer_protection_fee_cents");
+  });
+
+  it("card-only: present on the stripe channel, absent on every refusal and on the PayPal-direct arm", () => {
+    process.env.CARD_ONLY_MODE = "true";
+    process.env.SELLER_COUNTRY_ALLOWLIST = "NL,DE";
+    process.env.STRIPE_SECRET_KEY = "sk_test_k1";
+    process.env.PAYPAL_DIRECT_ENABLED = "true";
+    process.env.PAYPAL_SELLER_COUNTRIES = "IT";
+
+    const ok = itemToPublic(row({ price_cents: 2599, seller_payout_ready: true, seller_stripe_country: "NL" }));
+    expect(ok).toMatchObject({ payment_available: true, buyer_protection_fee_cents: fee(2599) });
+
+    const refused = [
+      row({ seller_payout_ready: false, seller_stripe_country: null }),
+      row({ seller_payout_ready: true, seller_stripe_country: "US" }),
+      row({ price_cents: 0, seller_payout_ready: true, seller_stripe_country: "NL" }),
+    ];
+    for (const r of refused) {
+      const out = itemToPublic(r);
+      expect(out.payment_available).toBe(false);
+      expect(out).not.toHaveProperty("buyer_protection_fee_cents");
+    }
+
+    const arm = itemToPublic(
+      row({
+        seller_payout_ready: false,
+        seller_stripe_country: null,
+        paypal_me_username: "mioskopasta",
+        paypal_me_country: "IT",
+        paypal_commercial_attested_at: new Date(),
+      }),
+    );
+    expect(arm).toMatchObject({ orderable: true, payment_available: false });
+    expect(arm).not.toHaveProperty("buyer_protection_fee_cents"); // PayPal-direct orders carry no fee
+  });
+});
 
 describe.skipIf(!available)("itemToPublic card-only surfaces", () => {
   it("flag OFF: today's output byte-for-byte — no payment_unavailable_reason key ever", () => {

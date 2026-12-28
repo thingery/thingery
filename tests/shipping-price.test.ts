@@ -653,6 +653,33 @@ describe.skipIf(!available)("shipping price through the order flow (DB)", () => 
     expect(refunded).toBe(13370); // full charge back — fee line included
   });
 
+  it("get_item previews the buyer protection fee create_order then stores (THI-6165)", async () => {
+    const item = await list();
+    // No card route yet (payments unconfigured): the order would be off_platform, so no preview.
+    const offPlatform = await callTool(buyerTools, "get_item", { id: item.id });
+    expect(offPlatform.body.item.payment_available).toBe(false);
+    expect(offPlatform.body.item).not.toHaveProperty("buyer_protection_fee_cents");
+
+    process.env.STRIPE_SECRET_KEY = "sk_test_shipping";
+    await db.query("UPDATE sellers SET stripe_account_id = 'acct_x', stripe_onboarded_at = now() WHERE id = $1", [sellerId]);
+    setStripeForTests({
+      checkout: { sessions: { create: async () => ({ id: "cs_preview", url: "https://pay.test/preview" }) } },
+    } as unknown as Stripe);
+
+    const got = await callTool(buyerTools, "get_item", { id: item.id });
+    expect(got.body.item).toMatchObject({ payment_available: true, buyer_protection_fee_cents: 670, total_price_cents: 12700 });
+    const found = await callTool(buyerTools, "search_items", {});
+    expect(found.body.results[0].buyer_protection_fee_cents).toBe(670);
+
+    const ordered = await callTool(buyerTools, "create_order", { item_id: item.id, shipping_address: address });
+    expect(ordered.body.order.payment_mode).toBe("stripe");
+    expect(ordered.body.order.buyer_protection_fee_cents).toBe(got.body.item.buyer_protection_fee_cents);
+    const stored = await db.query("SELECT buyer_protection_fee_cents FROM orders WHERE id = $1", [ordered.body.order.id]);
+    expect(stored.rows[0].buyer_protection_fee_cents).toBe(got.body.item.buyer_protection_fee_cents);
+    // What the buyer pays = the item page's total + the previewed fee.
+    expect(ordered.body.order.total_price_cents).toBe(got.body.item.total_price_cents + got.body.item.buyer_protection_fee_cents);
+  });
+
   it("B1 regression (THI-1013): free item + bought label — cancel settles the zero remainder without a Stripe refund", async () => {
     // Fails against pre-fix code: the charge is the label line only, so the
     // cancel-site remainder is 0 and Stripe (here: the fake, mirroring the

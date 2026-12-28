@@ -44,6 +44,7 @@ import { orderFlowConfig } from "./config.js";
 // get_item paypal_direct_available flag. Pure module, no I/O (§5.4 single
 // source of truth — preview can never disagree with create_order's offer).
 import { paypalDirectOrderability } from "./paypal-direct.js";
+import { buyerProtectionBaseCents, buyerProtectionFeeCents } from "./fees.js";
 import { cancelOrder, cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder, getOrderView, listOrdersForAccount, MAX_ORDER_LIST_LIMIT, ORDER_ROLES, OrderFlowError, paypalEligibleFor, sellerPayPalDirectSettings, sellerPayoutGate, shareShippingAddress, shippingAddressConsent, shippingAddressForSeller, labelBasisForSeller, shippingVerificationFor, type CardOnlyOrderabilityReason, type OrderRole } from "./order-flow.js";
 // Price offers (spec docs/specs/price-offers.md, THI-4936 core / THI-4938 tools):
 // the MCP surface wraps the PR-1 core — no offer state machine lives here.
@@ -382,6 +383,20 @@ export function itemToPublic(item: ItemRow & { score?: number }) {
   // (off_platform orders track the deal regardless), payment_available is
   // the plain stripe-readiness view.
   const cfg = orderFlowConfig();
+  // THI-6165: the buyer sees the full card total before committing. Emitted
+  // exactly when payment_available is true — the same condition under which
+  // create_order's default route is a 'stripe' order, the only mode that
+  // carries the fee — and computed through src/fees.ts from the listed
+  // price, i.e. the value createOrder stores for a direct order. Absent
+  // otherwise (off_platform and PayPal-direct orders carry no fee).
+  const feePreview = (paymentAvailable: boolean) =>
+    paymentAvailable
+      ? {
+          buyer_protection_fee_cents: buyerProtectionFeeCents(
+            buyerProtectionBaseCents({ price_cents, shipping_price_cents: buyerShippingCents(item) }),
+          ),
+        }
+      : {};
   if (cfg.cardOnlyMode && seller_payout_ready !== undefined) {
     // THI-4087 (spec §3.2 derivation core, Security F3/F4): the card-only
     // branch consumes the extended gate — the PayPal-direct arm input comes
@@ -405,6 +420,7 @@ export function itemToPublic(item: ItemRow & { score?: number }) {
     return {
       ...base,
       payment_available: gate.channel === "stripe",
+      ...feePreview(gate.channel === "stripe"),
       orderable: item.status === "active" && gate.orderable,
       ...(gate.reason ? { payment_unavailable_reason: gate.reason } : {}),
       // THI-4087 (spec §3.2): the mark is a capability statement — uniform
@@ -425,12 +441,12 @@ export function itemToPublic(item: ItemRow & { score?: number }) {
       url: `${publicBaseUrl()}/item/${id}`,
     };
   }
+  const paymentAvailable = cfg.stripePaymentsEnabled && seller_payout_ready === true;
   return {
     ...base,
     // §11.2: buyers see payment availability before ordering.
-    ...(seller_payout_ready !== undefined
-      ? { payment_available: cfg.stripePaymentsEnabled && seller_payout_ready === true }
-      : {}),
+    ...(seller_payout_ready !== undefined ? { payment_available: paymentAvailable } : {}),
+    ...feePreview(paymentAvailable),
     // THI-3706 P3-d (spec §5.2 item 3): the PayPal-direct mark — the item-page
     // "Pay with PayPal" logo's only data source (P3-e). True only when the ONE
     // predicate (§5.4) passes against the seller's LIVE settings and the
@@ -1709,6 +1725,9 @@ export function registerTools(
         "Removed or operator-suspended items return not_found to everyone (the seller sees those in their own listings). " +
         "On card-only deployments (card_only_mode: true) orderable/payment_available apply card-only rules and " +
         "payment_unavailable_reason names the blocker; 'off_platform' is never a fallback there. " +
+        "When payment_available is true, buyer_protection_fee_cents is the 'Buyer protection' line a card order adds " +
+        "on top of total_price_cents (absent when the order would not be a card order) — tell the buyer the full total " +
+        "before they order. " +
         "Listings our availability engine has unverified or delisted (sold at the source shop) also return not_found " +
         "until a re-check restores them. " +
         CONTENT_PROVENANCE_NOTE + paypalDirectItemSuffix,

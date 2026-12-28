@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { z } from "zod";
 import type { SellerRow } from "../src/db.js";
 import { pool } from "../src/db.js";
+import { MASKED_DISPLAY_NAME } from "../src/display-names.js";
 import { PROTECTED_TOOLS, registerTools } from "../src/tools.js";
 
 const schemaPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "db", "schema.sql");
@@ -138,6 +139,7 @@ describe.skipIf(!(await dbAvailable()))("my_orders (DB)", () => {
   });
 
   afterAll(async () => {
+    await client.query("DELETE FROM order_messages WHERE order_id = ANY($1::uuid[])", [orderIds]);
     await client.query("DELETE FROM orders WHERE id = ANY($1::uuid[])", [orderIds]);
     await client.query("DELETE FROM items WHERE seller_id = ANY($1::uuid[])", [accountIds]);
     await client.query("DELETE FROM sellers WHERE id = ANY($1::uuid[])", [accountIds]);
@@ -169,6 +171,60 @@ describe.skipIf(!(await dbAvailable()))("my_orders (DB)", () => {
       expect(body.orders[0]).toMatchObject({ item_title: "Lamp", total_price_cents: 1250, status: "cancelled" });
       for (const field of [...NEVER_SELECTED, "buyer_id", "seller_id"]) expect(body.orders[0]).not.toHaveProperty(field);
       expect(JSON.stringify(body)).not.toContain("Secret St");
+    }
+  });
+
+  async function seedMessage(orderId: string, sender: SellerRow, role: "buyer" | "seller", body: string, at: string) {
+    const { rows } = await client.query<{ id: string }>(
+      "INSERT INTO order_messages (order_id, sender_id, sender_role, body, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+      [orderId, sender.id, role, body, at],
+    );
+    return rows[0].id;
+  }
+
+  it("shows the newest message and counts only the other party's unread ones", async () => {
+    const [seller, buyer] = await seedAccounts("s", "b");
+    const quiet = await seedOrder(seller, buyer, "2026-02-01T00:00:00Z");
+    const busy = await seedOrder(seller, buyer, "2026-02-02T00:00:00Z", "sold");
+    const first = await seedMessage(busy, seller, "seller", "Hello", "2026-02-02T10:00:00Z");
+    await seedMessage(busy, seller, "seller", "Posting it today", "2026-02-02T11:00:00Z");
+    await seedMessage(busy, buyer, "buyer", "x".repeat(500), "2026-02-02T12:00:00Z");
+
+    const rows = async (viewer: SellerRow) =>
+      Object.fromEntries((await callMyOrders(viewer)).body.orders.map((o) => [o.id as string, o]));
+
+    const asBuyer = await rows(buyer);
+    expect(asBuyer[quiet]).toMatchObject({ last_message: null, unread_messages: 0 });
+    expect(asBuyer[busy]).toMatchObject({
+      last_message: { preview: "x".repeat(140), sender_role: "buyer", created_at: "2026-02-02T12:00:00.000Z" },
+      unread_messages: 2,
+    });
+    expect((await rows(seller))[busy]).toMatchObject({ unread_messages: 1 });
+
+    // The buyer's marker moves the buyer's count and nobody else's; listing moves none.
+    await client.query(
+      "INSERT INTO order_reads (order_id, reader_account_id, last_read_message_id) VALUES ($1, $2, $3)",
+      [busy, buyer.id, first],
+    );
+    expect((await rows(buyer))[busy]).toMatchObject({ unread_messages: 1 });
+    expect((await rows(buyer))[busy]).toMatchObject({ unread_messages: 1 });
+    expect((await rows(seller))[busy]).toMatchObject({ unread_messages: 1 });
+  });
+
+  it("names both parties, masks an email-derived handle and exposes no email or marker", async () => {
+    const [seller, buyer] = await seedAccounts("s", "b");
+    await client.query("UPDATE sellers SET display_name = 'Marta' WHERE id = $1", [seller.id]);
+    await client.query("UPDATE sellers SET display_name = split_part(email, '@', 1) WHERE id = $1", [buyer.id]);
+    await seedOrder(seller, buyer, "2026-02-01T00:00:00Z");
+
+    for (const viewer of [seller, buyer]) {
+      const { body } = await callMyOrders(viewer);
+      expect(body.orders[0]).toMatchObject({ seller_display_name: "Marta", buyer_display_name: MASKED_DISPLAY_NAME });
+      for (const field of ["buyer_email", "seller_email", "buyer_name", "seller_name", "last_read"]) {
+        expect(body.orders[0]).not.toHaveProperty(field);
+      }
+      expect(JSON.stringify(body)).not.toContain("@t.dev");
+      expect(JSON.stringify(body)).not.toContain("morders-b-");
     }
   });
 

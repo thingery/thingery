@@ -514,11 +514,14 @@ export interface PasskeyListing {
   label: string;
   created_at: Date;
   last_used_at: Date | null;
+  /** When this passkey starts counting as fresh credential auth (RA1). Fixed
+   *  at insert; a past value means it is already usable for step-up. */
+  step_up_from: Date;
 }
 
 export async function listPasskeys(sellerId: string): Promise<PasskeyListing[]> {
   const { rows } = await pool.query<PasskeyListing>(
-    `SELECT id, label, created_at, last_used_at
+    `SELECT id, label, created_at, last_used_at, step_up_from
        FROM seller_passkeys WHERE seller_id = $1 ORDER BY created_at DESC`,
     [sellerId],
   );

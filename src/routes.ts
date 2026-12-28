@@ -801,7 +801,18 @@ api.get("/me/passkeys", asyncHandler(async (req: Request, res: Response) => {
   }
   const rows = await listPasskeys(seller.id);
   res.set("Cache-Control", "no-store");
-  res.json({ passkeys: rows.map((row) => ({ id: row.id, label: row.label, created_at: row.created_at, last_used_at: row.last_used_at })) });
+  // step_up_from (THI-6217): read-only disclosure to the owner of when each
+  // passkey starts counting for step-up, so Settings can show the 24 h wait.
+  // The gate itself (src/passkeys.ts assertion path) is unchanged.
+  res.json({
+    passkeys: rows.map((row) => ({
+      id: row.id,
+      label: row.label,
+      created_at: row.created_at,
+      last_used_at: row.last_used_at,
+      step_up_from: row.step_up_from,
+    })),
+  });
 }));
 
 // DELETE /api/me/passkeys/:id — remove one passkey (+ its security notice,

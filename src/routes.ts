@@ -157,6 +157,7 @@ import {
   createOffer,
   loadOfferFeePreview,
   offerFeePreview,
+  quoteOfferFee,
   saveOfferSettings,
   OfferError,
   MAX_MONEY_CENTS,
@@ -307,6 +308,11 @@ const paypalSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 const offersReadLimiter = new RateLimiter(240, 60 * 60_000);
 const offersWriteLimiter = new RateLimiter(10, 60 * 60_000);
 const offerSettingsLimiter = new RateLimiter(60, 60 * 60_000);
+// THI-6217: the offer form's fee quote is called while the buyer types
+// (debounced client-side) — one indexed SELECT, nothing written. Its own
+// bucket (600/h per account, ~10/min) so typing never spends the offer inbox's
+// read budget.
+const offerFeeQuoteLimiter = new RateLimiter(600, 60 * 60_000);
 
 /** Public base for email links (THI-760 plan §3): NOTIFY_PUBLIC_BASE_URL
  * overrides, PUBLIC_BASE_URL next, then the dev default — dry-run bodies need
@@ -1793,6 +1799,13 @@ const offerSettingsWriteSchema = z.object({
   auto_accept_cents: z.number().int().min(0).max(MAX_MONEY_CENTS).nullable().optional(),
 });
 
+// Query strings only: digits, no sign/exponent/decimal — then the same money
+// bounds as the offer amount, minus zero (a fee quote needs a positive price).
+const offerFeeQuoteQuerySchema = z.object({
+  item_id: uuidShape,
+  amount_cents: z.string().regex(/^\d{1,10}$/).transform(Number).pipe(z.number().int().min(1).max(MAX_MONEY_CENTS)),
+});
+
 const offerListQuerySchema = z.object({
   role: z.enum(["buyer", "seller", "all"]).default("all"),
   item_id: uuidShape.optional(),
@@ -1986,6 +1999,39 @@ api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
       };
     }),
   });
+}));
+
+// GET /api/offers/fee-preview?item_id=&amount_cents= (THI-6217) — the buyer
+// protection fee an offer of this amount would carry, before it is sent.
+// Read-only and per-account (cookie or bearer, like the inbox read); the
+// figure comes from the offer payload's own derivation (src/offers.ts), so
+// it equals the buyer_protection_fee_cents of the offer then created. Fee and
+// total are absent when no card charge would apply. Anything that is not an
+// active first-party listing is one 404 — no status oracle. It does not
+// validate the offer (floor, caps, own item): POST /api/offers enforces that.
+api.get("/offers/fee-preview", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromCookieOrBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return;
+  }
+  if (!offerFeeQuoteLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offers/fee-preview" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return;
+  }
+  const parsed = offerFeeQuoteQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid query parameters.", code: "invalid_request" });
+    return;
+  }
+  const quote = await quoteOfferFee(parsed.data.item_id, parsed.data.amount_cents);
+  if (!quote) {
+    res.status(404).json({ error: "Item not found.", code: "not_found" });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json(quote);
 }));
 
 // §2 — POST /api/offers — the buyer's opening move (and re-open after a

@@ -78,6 +78,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       // slugs — one per route shape.
       | "/api/offers"
       | "/api/offers/:id/respond"
+      | "/api/offers/fee-preview"
       | "/api/me/offer-settings"
       // Password-reset spec (docs/specs/password-reset.md): request + use
       // limiter slugs (per-IP caps on both endpoints).
@@ -131,6 +132,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/ebay-compliance",
       "/api/offers",
       "/api/offers/:id/respond",
+      "/api/offers/fee-preview",
       "/api/me/offer-settings",
       "/api/forgot-password",
       "/api/reset-password",

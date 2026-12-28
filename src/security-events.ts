@@ -86,6 +86,7 @@ export type SecurityEventRoute =
   // (create/respond, one bucket), and the settings read/write pair.
   | "/api/offers"
   | "/api/offers/:id/respond"
+  | "/api/offers/fee-preview"
   | "/api/me/offer-settings"
   // THI-5278 (spec docs/specs/password-reset.md): forgot/reset limiter 429s —
   // one slug per route (request limiter on /api/forgot-password, consumption

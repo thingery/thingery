@@ -127,6 +127,41 @@ export async function loadOfferFeePreview(
   return offerFeePreview(orderFlowConfig(), { ...rows[0], amount_cents: offer.amount_cents });
 }
 
+/** Fee quote for an offer amount that has not been sent yet (THI-6217): what
+ *  the web offer form shows while the buyer types. Same derivation as the
+ *  offer payload (offerFeePreview, no order yet), so the quote can never
+ *  disagree with the offer then created. Read-only; null when the id is not
+ *  an active first-party listing. Deliberately NOT an offer validation: the
+ *  min-offer floor, caps and own-item rule stay with createOffer. */
+export async function quoteOfferFee(
+  itemId: string,
+  amountCents: number,
+): Promise<{ amount_cents: number; currency: string; buyer_protection_fee_cents?: number; total_cents?: number } | null> {
+  const { rows } = await pool.query<
+    Pick<OfferFeePreviewInput, "seller_payout_ready" | "seller_stripe_country"> & { currency: string }
+  >(
+    `SELECT i.currency,
+            (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
+            s.stripe_account_country AS seller_stripe_country
+       FROM items i
+       JOIN sellers s ON s.id = i.seller_id
+      WHERE i.id = $1 AND i.status = 'active'`,
+    [itemId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const { buyer_protection_fee_cents: fee } = offerFeePreview(orderFlowConfig(), {
+    amount_cents: amountCents,
+    seller_payout_ready: row.seller_payout_ready,
+    seller_stripe_country: row.seller_stripe_country,
+  });
+  return {
+    amount_cents: amountCents,
+    currency: row.currency,
+    ...(fee !== undefined ? { buyer_protection_fee_cents: fee, total_cents: amountCents + fee } : {}),
+  };
+}
+
 export class OfferError extends Error {
   constructor(
     public readonly code:

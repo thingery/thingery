@@ -221,7 +221,13 @@ do not opt in (API evolution lens: extend, never mutate meaning).
    (strings) in the order payload allowlist (`orderToPublic`). Description
    updated: party display names are included — names only, never contact
    details.
-4. **`my_orders`**: unchanged (no names, no markers in v1 — non-goal).
+4. **`my_orders`** (added after v1, for the conversation list): each order gains
+   `buyer_display_name` and `seller_display_name` (same mask as `get_order`),
+   `last_message` (`{ preview, sender_role, created_at }` or `null`, the preview
+   cut at 140 characters) and `unread_messages` (counterparty messages strictly
+   newer than the caller's marker, computed in the database). Listing never
+   advances the marker and never exposes the counterparty's. The server-side
+   chat agent returns the same fields, as its parity with the MCP tool requires.
 
 Named rejected alternative: a separate `mark_order_messages_read` write tool.
 Rejected — it cannot solve the phone case (any default-marking list already
@@ -322,7 +328,9 @@ discussion live on the review side.
 
 - OQ1 — advance the marker on send? No: a sender's own messages are never
   unread for the sender; nothing to do. (Resolved; listed for the record.)
-- OQ2 — unread counts on `my_orders` or a digest? Non-goal (YAGNI): any
+- OQ2 — unread counts on `my_orders` or a digest? Added to `my_orders` once
+  the conversation list needed them (see the tool changes above). A digest
+  stays a non-goal: any
   future count surface derives from the same marker with no schema change.
 - OQ3 — refresh `last_read_at` on re-reads with nothing new? No: it means
   "when the marker last advanced". A "last seen" analytics column would be a

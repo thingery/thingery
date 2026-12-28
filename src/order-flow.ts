@@ -775,7 +775,40 @@ export type OrderListEntry = Pick<
   | "fulfillment" | "carrier" | "tracking_code" | "label_url" | "label_quote" | "payment_deadline" | "dispute_deadline"
   | "status_changed_at" | "created_at" | "updated_at" | "shipping_verification"
   | "buyer_protection_fee_cents"
-> & { item_title: string };
+> & {
+  item_title: string;
+  buyer_display_name: string;
+  seller_display_name: string;
+  /** The newest message of the order's thread, whoever sent it; null on an empty thread. */
+  last_message: { preview: string; sender_role: "buyer" | "seller"; created_at: Date } | null;
+  /** Counterparty messages newer than the viewer's own read position. */
+  unread_messages: number;
+};
+
+/** Enough for one line of a conversation list; the thread has the full text. */
+export const MESSAGE_PREVIEW_CHARS = 140;
+
+/** A list row as queried; the emails are mask input only and never leave this module. */
+type OrderListRow = Omit<OrderListEntry, "buyer_display_name" | "seller_display_name" | "last_message"> & {
+  buyer_name: string; buyer_email: string | null; seller_name: string; seller_email: string | null;
+  last_preview: string | null; last_sender_role: "buyer" | "seller" | null; last_message_at: Date | null;
+};
+
+function toOrderListEntry(row: OrderListRow): OrderListEntry {
+  const {
+    buyer_name, buyer_email, seller_name, seller_email,
+    last_preview, last_sender_role, last_message_at, ...order
+  } = row;
+  return {
+    ...order,
+    buyer_display_name: partyDisplayName(buyer_name, buyer_email),
+    seller_display_name: partyDisplayName(seller_name, seller_email),
+    last_message:
+      last_preview !== null && last_sender_role && last_message_at
+        ? { preview: last_preview, sender_role: last_sender_role, created_at: last_message_at }
+        : null,
+  };
+}
 
 /**
  * The account's orders, newest first. Columns are listed explicitly so the
@@ -786,6 +819,11 @@ export type OrderListEntry = Pick<
  * id cannot be used to probe that order's position. buyer_id rides for the
  * shipping_verification visibility rule (buyer-owned list entries may carry
  * the kept suggestion; seller-owned ones never do).
+ *
+ * The page is cut first, so thread lookups run once per returned order and
+ * never over the account's whole history. The unread count reads only the
+ * viewer's own marker: the other party's position is never selected (no read
+ * receipts, spec docs/specs/order-reads-and-party-names.md).
  */
 export async function listOrdersForAccount(params: {
   accountId: string;
@@ -796,8 +834,9 @@ export async function listOrdersForAccount(params: {
 }): Promise<{ orders: OrderListEntry[]; nextCursor: string | null }> {
   const { accountId, role, status = null, cursor = null } = params;
   const limit = Math.min(Math.max(params.limit, 1), MAX_ORDER_LIST_LIMIT);
-  const { rows } = await pool.query<OrderListEntry>(
-    `SELECT o.id, o.item_id, o.buyer_id, o.status, o.payment_mode, o.price_cents, o.shipping_price_cents, o.currency,
+  const { rows } = await pool.query<OrderListRow>(
+    `WITH page AS (
+     SELECT o.id, o.item_id, o.buyer_id, o.seller_id, o.status, o.payment_mode, o.price_cents, o.shipping_price_cents, o.currency,
             o.fulfillment, o.carrier, o.tracking_code, o.label_url, o.label_quote, o.payment_deadline, o.dispute_deadline,
             o.status_changed_at, o.created_at, o.updated_at, o.shipping_verification, o.buyer_protection_fee_cents, i.title AS item_title
      FROM orders o JOIN items i ON i.id = o.item_id
@@ -808,14 +847,40 @@ export async function listOrdersForAccount(params: {
          WHERE c.id = $3 AND (c.buyer_id = $1 OR c.seller_id = $1)
        ))
      ORDER BY o.created_at DESC, o.id DESC
-     LIMIT $4`,
+     LIMIT $4
+     )
+     SELECT page.id, page.item_id, page.buyer_id, page.status, page.payment_mode, page.price_cents,
+            page.shipping_price_cents, page.currency, page.fulfillment, page.carrier, page.tracking_code,
+            page.label_url, page.label_quote, page.payment_deadline, page.dispute_deadline,
+            page.status_changed_at, page.created_at, page.updated_at, page.shipping_verification,
+            page.buyer_protection_fee_cents, page.item_title,
+            b.display_name AS buyer_name, b.email AS buyer_email,
+            s.display_name AS seller_name, s.email AS seller_email,
+            newest.preview AS last_preview, newest.sender_role AS last_sender_role,
+            newest.created_at AS last_message_at,
+            (SELECT COUNT(*)::int FROM order_messages m
+             WHERE m.order_id = page.id AND m.sender_id <> $1
+               AND m.created_at > COALESCE((
+                 SELECT seen.created_at FROM order_reads r
+                 JOIN order_messages seen ON seen.id = r.last_read_message_id
+                 WHERE r.order_id = page.id AND r.reader_account_id = $1
+               ), '-infinity'::timestamptz)) AS unread_messages
+     FROM page
+     JOIN sellers b ON b.id = page.buyer_id
+     JOIN sellers s ON s.id = page.seller_id
+     LEFT JOIN LATERAL (
+       SELECT left(m.body, ${MESSAGE_PREVIEW_CHARS}) AS preview, m.sender_role, m.created_at
+       FROM order_messages m WHERE m.order_id = page.id
+       ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+     ) newest ON true
+     ORDER BY page.created_at DESC, page.id DESC`,
     // One extra row reveals whether another page exists.
     [accountId, status, cursor, limit + 1],
   );
   if (rows.length === 0 && cursor && !(await isOrderParty(cursor, accountId))) {
     throw new OrderFlowError("invalid_cursor", "Unknown cursor — pass next_cursor from a previous my_orders result.");
   }
-  const orders = rows.slice(0, limit);
+  const orders = rows.slice(0, limit).map(toOrderListEntry);
   return { orders, nextCursor: rows.length > limit ? orders[orders.length - 1].id : null };
 }
 

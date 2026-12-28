@@ -543,4 +543,86 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
       else process.env.STRIPE_SECRET_KEY = saved;
     }
   });
+
+  it("GET /api/offers/fee-preview quotes the fee for an unsent amount, equal to the offer then created (THI-6217)", async () => {
+    const saved = process.env.STRIPE_SECRET_KEY;
+    const b = await mkBuyer("quote-b");
+    const quoteSeller = await mkBuyer("quote-s");
+    const mkItem = async (status: string) =>
+      (await db.query<{ id: string }>(
+        `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+         VALUES ($1, $2, 10000, 'EUR', $3, 'local') RETURNING id`,
+        [quoteSeller.id, `Quote item ${status} ${runTag}`, status],
+      )).rows[0].id;
+    const quoteItem = await mkItem("active");
+    const soldItem = await mkItem("sold");
+    const preview = (query: string, auth: { cookie?: string } = b) => get(`/api/offers/fee-preview?${query}`, auth.cookie);
+    const count = async (table: string) => Number((await db.query(`SELECT COUNT(*) AS n FROM ${table}`)).rows[0].n);
+
+    // Unauthenticated → 401 before anything is read.
+    const anon = await preview(`item_id=${quoteItem}&amount_cents=6000`, {});
+    expect(anon.status).toBe(401);
+    expect((await anon.json()).code).toBe("session_required");
+
+    // No card route (payments unconfigured): amount + currency only.
+    delete process.env.STRIPE_SECRET_KEY;
+    const plain = await preview(`item_id=${quoteItem}&amount_cents=6000`);
+    expect(plain.status).toBe(200);
+    expect(plain.headers.get("cache-control")).toContain("no-store");
+    expect(await plain.json()).toEqual({ amount_cents: 6000, currency: "EUR" });
+
+    process.env.STRIPE_SECRET_KEY = "sk_test_offer_quote";
+    try {
+      // Payments configured, seller not payout-ready: still no card charge.
+      expect(await (await preview(`item_id=${quoteItem}&amount_cents=6000`)).json()).toEqual({ amount_cents: 6000, currency: "EUR" });
+
+      await db.query("UPDATE sellers SET stripe_account_id = 'acct_quote', stripe_onboarded_at = now() WHERE id = $1", [quoteSeller.id]);
+      const offersBefore = await count("item_offers");
+      const ordersBefore = await count("orders");
+      // 5% × 60.00 + 0.70 = 3.70 → "€63.70 incl. Buyer Protection"; shipping is never part of it.
+      const quoted = await preview(`item_id=${quoteItem}&amount_cents=6000`);
+      expect(quoted.status).toBe(200);
+      const quote = await quoted.json();
+      expect(quote).toEqual({ amount_cents: 6000, currency: "EUR", buyer_protection_fee_cents: 370, total_cents: 6370 });
+      // The session bearer works too (same account, same answer).
+      const viaBearer = await fetch(`${base}/api/offers/fee-preview?item_id=${quoteItem}&amount_cents=6000`, {
+        headers: { Authorization: b.bearer },
+      });
+      expect(await viaBearer.json()).toEqual(quote);
+      // Not an offer validation: an amount below the min-offer floor still quotes.
+      expect((await (await preview(`item_id=${quoteItem}&amount_cents=100`)).json()).buyer_protection_fee_cents).toBe(75);
+      // Read-only: nothing was created.
+      expect(await count("item_offers")).toBe(offersBefore);
+      expect(await count("orders")).toBe(ordersBefore);
+
+      // The offer then created for the same amount carries the same fee.
+      const created = (await makeOffer(6000, b.bearer, quoteItem)) as { offer: { buyer_protection_fee_cents?: number } };
+      expect(created.offer.buyer_protection_fee_cents).toBe(quote.buyer_protection_fee_cents);
+
+      // Bad input → 400; unknown or non-active item → one 404.
+      for (const query of [
+        `item_id=not-a-uuid&amount_cents=6000`,
+        `item_id=${quoteItem}`,
+        `amount_cents=6000`,
+        `item_id=${quoteItem}&amount_cents=0`,
+        `item_id=${quoteItem}&amount_cents=-5`,
+        `item_id=${quoteItem}&amount_cents=60.5`,
+        `item_id=${quoteItem}&amount_cents=1e3`,
+        `item_id=${quoteItem}&amount_cents=abc`,
+        `item_id=${quoteItem}&amount_cents=99999999999`,
+      ]) {
+        const bad = await preview(query);
+        expect(bad.status, query).toBe(400);
+        expect((await bad.json()).code).toBe("invalid_request");
+      }
+      for (const id of ["00000000-0000-4000-8000-000000000000", soldItem]) {
+        const missing = await preview(`item_id=${id}&amount_cents=6000`);
+        expect(missing.status).toBe(404);
+        expect(await missing.json()).toEqual({ error: "Item not found.", code: "not_found" });
+      }
+    } finally {
+      if (saved === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = saved;
+    }
+  });
 });

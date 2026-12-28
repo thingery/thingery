@@ -241,4 +241,18 @@ describe.skipIf(!available)("/api/me/addresses (saved-addresses step 3)", () => 
     const again = await fetch(`${base}/api/me/addresses/${id}`, { method: "DELETE", headers: { Cookie: cookie } });
     expect(again.status).toBe(404);
   });
+
+  it("a repeated identical POST answers 201 with the same address and adds no row (THI-6165)", async () => {
+    const body = { ...ADDRESS, label: "Submitted twice" };
+    const first = await post(body);
+    const second = await post(body);
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201); // same response shape for a retried submit
+    const firstId = ((await first.json()) as { address: { id: string } }).address.id;
+    const secondId = ((await second.json()) as { address: { id: string } }).address.id;
+    expect(secondId).toBe(firstId);
+    const list = await fetch(`${base}/api/me/addresses`, { headers: { Cookie: cookie } });
+    const { addresses } = (await list.json()) as { addresses: Array<{ label: string }> };
+    expect(addresses.filter((a) => a.label === "Submitted twice")).toHaveLength(1);
+  });
 });

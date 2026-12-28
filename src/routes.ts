@@ -1160,9 +1160,16 @@ async function payoutTakeoverBlocked(sellerId: string): Promise<boolean> {
 }
 
 /** Countries a seller may pick before their payout account exists. Public
- *  deployment configuration, not tied to the payouts flag. */
+ *  deployment configuration, not tied to the payouts flag. THI-6217:
+ *  `card_only_mode` is the same explicit deployment marker /api/me's payouts
+ *  block and item payloads carry — present only when the flag is on, so a
+ *  signed-out payout page never promises off-platform orders on a deployment
+ *  that refuses them. Absent when off (shape unchanged). */
 api.get("/payouts/countries", (_req: Request, res: Response) => {
-  res.json({ countries: payoutCountries() });
+  res.json({
+    countries: payoutCountries(),
+    ...(orderFlowConfig().cardOnlyMode ? { card_only_mode: true as const } : {}),
+  });
 });
 
 // THI-5447 (Security THI-5356 C2/C3/C4): the seller-confirmed individual

@@ -84,6 +84,8 @@ describe.skipIf(!available)("/api/me payouts state", () => {
   afterEach(() => {
     if (savedKey === undefined) delete process.env.STRIPE_SECRET_KEY;
     else process.env.STRIPE_SECRET_KEY = savedKey;
+    delete process.env.CARD_ONLY_MODE;
+    delete process.env.SELLER_COUNTRY_ALLOWLIST;
   });
 
   afterAll(async () => {
@@ -110,6 +112,24 @@ describe.skipIf(!available)("/api/me payouts state", () => {
     const cookies = { new: newCookie, started: startedCookie, onboarded: onboardedCookie };
     const body = await me(cookies[who as keyof typeof cookies]);
     expect(body.seller?.payouts).toEqual(expected);
+  });
+
+  it("card-only deployments mark payouts with card_only_mode: true; the field is absent otherwise (THI-6165)", async () => {
+    process.env.STRIPE_SECRET_KEY = "sk_test_me_payouts";
+    const off = await me(newCookie);
+    expect(off.seller?.payouts).not.toHaveProperty("card_only_mode");
+
+    process.env.CARD_ONLY_MODE = "true";
+    process.env.SELLER_COUNTRY_ALLOWLIST = "NL,DE";
+    for (const cookie of [newCookie, startedCookie, onboardedCookie]) {
+      const on = await me(cookie);
+      expect(on.seller?.payouts).toMatchObject({ configured: true, card_only_mode: true });
+    }
+    // The marker is deployment state, not payments state: it rides even when Stripe is unconfigured.
+    delete process.env.STRIPE_SECRET_KEY;
+    expect((await me(newCookie)).seller?.payouts).toEqual({
+      configured: false, started: false, onboarded: false, entity_type: null, card_only_mode: true,
+    });
   });
 
   it("never exposes Stripe identifiers", async () => {

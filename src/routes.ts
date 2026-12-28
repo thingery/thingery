@@ -1041,7 +1041,11 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
   // / business" choice (our own DB — Stripe never echoes entity_type back) so
   // the "Selling as" row and the entity-choice step can render without a
   // second call. Additive field; anonymous shape unchanged.
-  const payoutsConfigured = orderFlowConfig().stripePaymentsEnabled;
+  // THI-6165: `card_only_mode` is the same explicit deployment marker item
+  // payloads carry (itemToPublic) — present only when the flag is on, so the
+  // payout-setup screen never promises off-platform orders on a deployment
+  // that refuses them. Absent when off (shape unchanged).
+  const { stripePaymentsEnabled: payoutsConfigured, cardOnlyMode } = orderFlowConfig();
   const payoutSetup = await getPayoutSetup(seller.id).catch(() => null);
   res.json({
     seller: {
@@ -1054,6 +1058,7 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
         started: payoutSetup !== null,
         onboarded: payoutSetup?.onboardedAt != null,
         entity_type: payoutSetup?.entityType ?? null,
+        ...(cardOnlyMode ? { card_only_mode: true as const } : {}),
       },
     },
   });

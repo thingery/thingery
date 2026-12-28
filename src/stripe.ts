@@ -208,6 +208,10 @@ export async function createCheckoutSession(
       // `processing`, which must never flip an order to sold (F5). SDK v23
       // spells the restriction `allowed_payment_method_types`.
       allowed_payment_method_types: ["card"],
+      // The buyer pays in the listing currency (THI-6165): Adaptive Pricing
+      // otherwise lets Checkout present a converted local-currency total
+      // (a EUR order shown as USD) that matches nothing the buyer saw.
+      adaptive_pricing: { enabled: false },
       client_reference_id: input.orderId,
       metadata: { ...metadata },
       payment_intent_data: { metadata: { ...metadata } },

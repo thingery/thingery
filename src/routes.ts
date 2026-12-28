@@ -673,7 +673,7 @@ const passkeyIdRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
  *  bank-edit components (RA1: the gate is server-side). */
 function reauthNeeded(res: Response): boolean {
   res.status(403).json({
-    error: "This action needs a fresh sign-in — verify your password first.",
+    error: "This action needs a fresh sign-in — sign in again first.",
     code: "reauth_required",
   });
   return true;
@@ -1338,7 +1338,7 @@ api.post("/payouts/account-session", asyncHandler(async (req: Request, res: Resp
   ) {
     logAccountSessionOutcome("reauth_required", 403, seller.id);
     res.status(403).json({
-      error: "This action needs a fresh sign-in — verify your password first.",
+      error: "This action needs a fresh sign-in — sign in again first.",
       code: "reauth_required",
     });
     return;
@@ -1456,7 +1456,7 @@ api.post("/payouts/reconfirm", asyncHandler(async (req: Request, res: Response) 
   }
   if (!(await hasFreshCredentialAuth(seller.id, orderFlowConfig().payout.reauthWindowMinutes))) {
     res.status(403).json({
-      error: "This action needs a fresh sign-in — verify your password first.",
+      error: "This action needs a fresh sign-in — sign in again first.",
       code: "reauth_required",
     });
     return;

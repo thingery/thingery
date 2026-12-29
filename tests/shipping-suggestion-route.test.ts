@@ -463,6 +463,21 @@ describe.skipIf(!available)("POST /api/orders/:id/shipping-suggestion (DB)", () 
     expect(snapshot.shipping_verification.awaiting_buyer).toBe(true);
   });
 
+  it("a new session that cannot be read back as open is expired again, and nothing changes", async () => {
+    const order = await pendingOrder();
+    // Stripe creates the replacement but the read-back fails: nobody may rely on that session.
+    onRetrieve = async (id) => {
+      if (id !== order.checkout_session_id) throw new Error("stripe unavailable");
+    };
+    const res = await asBuyer(order.id, "use");
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("inconsistent_state");
+    expect(await orderRow(order.id)).toEqual(order);
+    expect(sessions.get(order.checkout_session_id)!.status).toBe("open"); // the order is still payable as it was
+    const minted = [...sessions.values()].filter((s) => s.id !== order.checkout_session_id);
+    expect(minted.map((s) => s.status)).toEqual(["expired"]); // not left payable next to it
+  });
+
   it("keep refuses while payment is under way, with the marker intact", async () => {
     const order = await pendingOrder();
     Object.assign(sessions.get(order.checkout_session_id)!, { status: "complete", payment_status: "paid" });

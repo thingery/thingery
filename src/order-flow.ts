@@ -1164,6 +1164,8 @@ async function mintReplacementSession(
     stripe,
   );
   if ((await getCheckoutSessionState(session.id, stripe)) !== "open") {
+    // Nobody will ever point an order at this session: do not leave it payable.
+    await expireCheckoutSession(session.id, stripe); // best-effort
     throw new OrderFlowError("inconsistent_state", "The new payment session is not payable; nothing was changed. Try again.");
   }
   return session.id;

@@ -35,6 +35,7 @@ import {
   type ShippingProviderId,
 } from "./shipping/provider.js";
 import { isIsoCountryCode } from "./countries.js";
+import { webPushKeys, type WebPushKeys } from "./notify/web-push.js";
 
 /** Empty/whitespace strings count as unset (F1). */
 export function envValue(name: string): string | undefined {
@@ -702,6 +703,18 @@ export function notifyConfig(env: NodeJS.ProcessEnv = process.env): NotifyConfig
     operatorAlertEmail: value("OPERATOR_ALERT_EMAIL") ?? undefined,
     reportAlertEmail: value("REPORT_ALERT_EMAIL") ?? undefined,
   };
+}
+
+/** The keys that sign push notifications, or null when the feature is off. An unusable key turns it
+ *  off with a boot error; the value itself is never logged. */
+export function webPushConfig(env: NodeJS.ProcessEnv = process.env): WebPushKeys | null {
+  const privateKey = env.WEB_PUSH_PRIVATE_KEY?.trim();
+  if (!privateKey) return null;
+  const keys = webPushKeys(privateKey, `mailto:${notifyConfig(env).replyToAddress}`);
+  if (!keys) {
+    console.error("[config] WEB_PUSH_PRIVATE_KEY is not a valid key — push notifications stay off");
+  }
+  return keys;
 }
 
 /** Boot-time report (fail-closed errors are logged, never swallowed). */

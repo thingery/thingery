@@ -87,6 +87,11 @@ tags = ["secret", "thingery"]
 # trips every later history scan). Scoped to the exact strings; any other
 # sk_test_/sk_live_/rk_ occurrence still fails the scan. Character-class
 # form keeps this config file itself clean under the default ruleset.
+#
+# False positive (2026-12-29): tests/notify-web-push.test.ts checks the push
+# encryption against the worked example printed in RFC 8291, appendix A. Its
+# "auth" value trips generic-api-key. It is public by definition and must stay
+# byte for byte, or the check proves nothing. Scoped to the exact string.
 [allowlist]
 description = "Known test fixtures (fake credentials used by tests)"
 regexes = [
@@ -100,4 +105,5 @@ regexes = [
   '''thg_regtest0123456789abcdef''',
   '''sk_[t][e][s][t]_SECRETVALUE123''',
   '''sk_[t][e][s][t]_SWEEPSECRET9''',
+  '''BTBZMqHH6r4Tts7J_aSIgg''',
 ]

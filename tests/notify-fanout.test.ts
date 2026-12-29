@@ -180,11 +180,13 @@ describe.skipIf(!available)("notify fan-out (THI-763 PR 3 — DB)", () => {
   });
 
   it("first run initializes the watermark without notifying on history", async () => {
-    const before = await db.query<{ c: string }>("SELECT count(*)::text AS c FROM notifications");
+    // Only what the fan-out writes: other test files plan their own notifications meanwhile.
+    const planned = "SELECT count(*)::text AS c FROM notifications WHERE order_id IS NOT NULL";
+    const before = await db.query<{ c: string }>(planned);
     const r = await runNotifyFanout(flow, new Date(), BASE);
     expect(r.initialized).toBe(true);
     expect(r.notificationsInserted).toBe(0);
-    const after = await db.query<{ c: string }>("SELECT count(*)::text AS c FROM notifications");
+    const after = await db.query<{ c: string }>(planned);
     expect(after.rows[0].c).toBe(before.rows[0].c);
   });
 

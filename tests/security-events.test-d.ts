@@ -46,6 +46,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/notifications"
       | "/api/notifications/:id/read"
       | "/api/notifications/read-all"
+      | "/api/push/devices"
       // THI-788 step 2 (spec docs/specs/item-reports.md): report limiter slug.
       | "/api/items/:id/report"
       // THI-780 (THI-760 Phase 2): preferences limiter slug.

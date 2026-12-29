@@ -2009,6 +2009,32 @@ CREATE TABLE IF NOT EXISTS offer_chat_reads (
 -- The seller's side of the chat list (buyers have item_offers_buyer_idx).
 CREATE INDEX IF NOT EXISTS item_offers_seller_idx ON item_offers (seller_id, created_at DESC);
 
+-- Push notifications (docs/specs/push-notifications.md). One row per browser that turned them on:
+-- where its maker's push service receives messages, and the keys only that browser can decrypt
+-- with. session_epoch ties it to the account's sessions: once they are all signed out, it is mute.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id    UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  endpoint      TEXT NOT NULL UNIQUE CHECK (char_length(endpoint) <= 1000),
+  p256dh        TEXT NOT NULL,
+  auth          TEXT NOT NULL,
+  locale        TEXT NOT NULL CHECK (locale IN ('en','it')),
+  session_epoch INTEGER NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  confirmed_at  TIMESTAMPTZ NOT NULL DEFAULT now()  -- last time the browser said it is still on
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_account_idx ON push_subscriptions (account_id);
+-- What is still to be sent, per device. A row leaves once it is sent or given up on.
+CREATE TABLE IF NOT EXISTS push_outbox (
+  notification_id UUID NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+  subscription_id UUID NOT NULL REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (notification_id, subscription_id)
+);
+CREATE INDEX IF NOT EXISTS push_outbox_due_idx ON push_outbox (next_attempt_at);
+CREATE INDEX IF NOT EXISTS push_outbox_subscription_idx ON push_outbox (subscription_id);
+
 -- Seller standing rules (decided product parameters, CEO 2026-12-21): floor
 -- price X → buyer moves below X auto-reject instantly; auto-accept ≥ Y →
 -- instant accept + payment window. Both are money amounts in ONE currency

@@ -672,6 +672,26 @@ off by default: no provider key configured → no mail leaves the host, and no p
 relationship is created. Operators who enable it choose the provider and from-address
 and carry the corresponding obligations.
 
+## 4a-bis. Push notifications — privacy & retention statement
+
+Push notifications (spec `docs/specs/push-notifications.md`) are off per deployment until a key is
+configured, and off per device until the person turns them on there.
+
+**What is stored — live.** One row per device in `push_subscriptions`: the push address its browser
+gave us, the browser's public encryption keys, and the interface language. The address identifies a
+device, so it is never logged or returned. Rows go with the account (`ON DELETE CASCADE`), when the
+device is turned off or signed out, and when the browser reports the address as gone. Signing out
+every session (new API key, password reset) mutes the account's devices.
+
+**Who receives it — live.** The notification travels through the push service of the browser's maker
+(Google, Apple, Mozilla or Microsoft), encrypted so that only the browser can read it (RFC 8291).
+The service sees that a device got something, and when. The text holds the other party's public name
+and the item's title, never what was written, an address or a phone number.
+
+**Where the server posts — live.** The address comes from the client, so only the four makers' hosts
+are accepted, over HTTPS, checked when it is stored and again when it is used, and redirects are
+refused (`src/notify/web-push.ts`).
+
 ## 4b. Saved shipping addresses — privacy & processor statement
 
 Saved addresses (spec `docs/specs/saved-addresses.md`; table `account_addresses`) are

@@ -202,6 +202,9 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       NOTIFY_FROM_ADDRESS: ${NOTIFY_FROM_ADDRESS:-}
       NOTIFY_PUBLIC_BASE_URL: ${NOTIFY_PUBLIC_BASE_URL:-}
+      # Push notifications (docs/specs/push-notifications.md). Unset = off.
+      # The value lives in the VPS .env only.
+      WEB_PUSH_PRIVATE_KEY: ${WEB_PUSH_PRIVATE_KEY:-}
       # PostHog server-side product events (THI-4905, provisioning THI-4987).
       # Passthrough only: the key lives in the VPS .env. Unset or empty means
       # the client is never constructed (src/posthog-events.ts), so events stay

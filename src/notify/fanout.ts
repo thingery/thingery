@@ -18,6 +18,7 @@ import { captureServerException } from "../posthog-events.js";
 import type { PoolClient } from "pg";
 import { pool } from "../db.js";
 import { notifyConfig, orderFlowConfig, type NotifyConfig, type OrderFlowConfig } from "../config.js";
+import { queuePush } from "./push.js";
 import { renderOrderEmail } from "./templates.js";
 
 const WATERMARK = "order-events";
@@ -207,6 +208,7 @@ async function insertNotificationAndOutbox(
       [inserted.rows[0].id, to.rows[0]?.email ?? "", subject, `${plan.eventType}.v1`, JSON.stringify(plan.payload), inserted.rows[0].id],
     );
   }
+  await queuePush(db, inserted.rows[0].id, plan);
   return true;
 }
 

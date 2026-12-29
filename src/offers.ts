@@ -528,8 +528,14 @@ export async function completeAcceptance(
       // must never see or pick the buyer's address. The address is the one
       // the buyer already chose, so it ships as given. The retry reads the
       // suggestion the first attempt just cached (no second provider call)
-      // and stores it on the order as suggested/kept for the buyer to see.
-      ({ order } = await createOrder({ ...orderInput, verificationChoice: "keep_original" }));
+      // and stores it on the order as suggested/kept for the buyer to see —
+      // marked awaiting_buyer, because this keep was not the buyer's choice
+      // (THI-6255): they can still resolve it while the order is unpaid.
+      ({ order } = await createOrder({
+        ...orderInput,
+        verificationChoice: "keep_original",
+        verificationUnprompted: true,
+      }));
     }
   } catch (err) {
     await compensateFailedAcceptance(target);

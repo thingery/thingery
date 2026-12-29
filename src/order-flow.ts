@@ -79,6 +79,12 @@ export interface CreateOrderInput {
   /** Buyer's choice after a correction was offered (PR3 wires it into
    *  create_order's input). Only "keep_original" exists today. */
   verificationChoice?: "keep_original";
+  /** THI-6255: the keep_original choice above was made FOR the buyer (offer
+   *  acceptance has no one to ask), not by them. A kept suggestion is then
+   *  stored with awaiting_buyer: true, in the order INSERT itself, so the
+   *  buyer can still resolve it while the order is unpaid. No effect on any
+   *  other verification outcome; direct orders never pass it. */
+  verificationUnprompted?: boolean;
   /** Offer handoff (price-offers spec §Order handoff): the agreed offer
    *  price snapshotted into orders.price_cents instead of the listed price.
    *  Shipping resolution, fees and every other order-machine read consume
@@ -451,6 +457,13 @@ export async function createOrder(
         });
       }
       shippingVerification = outcome.kind === "record" ? outcome.record : null;
+      if (
+        input.verificationUnprompted &&
+        shippingVerification?.status === "suggested" &&
+        "kept" in shippingVerification
+      ) {
+        shippingVerification = { ...shippingVerification, awaiting_buyer: true };
+      }
     }
 
     // #1 create_order: conditional reservation — 0 rows = racing buyer won.
@@ -993,9 +1006,20 @@ export function shippingVerificationFor(
     checked_at: record.checked_at,
     ...(record.status === "unverified" && record.reason !== undefined ? { reason: record.reason } : {}),
   };
-  if (order.buyer_id === viewerId) return record;
+  // THI-6255: awaiting_buyer is a prompt for the buyer, not address data. It
+  // leaves storage only for the buyer, on the single-order surface, while the
+  // order is still pending (the only state the choice can be acted on) — the
+  // seller never sees it, even where the address-release rule hands over the
+  // kept suggestion, and list surfaces carry nothing new.
+  const { awaiting_buyer: awaitingBuyer, ...settled } = record as ShippingVerificationRecord & { awaiting_buyer?: true };
+  if (order.buyer_id === viewerId) {
+    const promptable = surface === "order" && (order as Pick<OrderRow, "status">).status === "pending";
+    return awaitingBuyer && promptable ? record : (settled as ShippingVerificationRecord);
+  }
   if (surface === "list") return meta;
-  return shippingAddressForSeller(order as Parameters<typeof shippingAddressForSeller>[0], viewerId) ? record : meta;
+  return shippingAddressForSeller(order as Parameters<typeof shippingAddressForSeller>[0], viewerId)
+    ? (settled as ShippingVerificationRecord)
+    : meta;
 }
 
 export type ShippingAddressConsent =

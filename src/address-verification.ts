@@ -58,11 +58,16 @@ const GLOBAL_DAILY_CAP_DEFAULT = 1_000;
 /** The stored record shape: status, when it was checked, and — only for a
  *  kept correction — the validated suggestion. Never the provider response,
  *  never error details. `accepted` = the buyer re-submitted exactly the
- *  suggested address; `kept` = the buyer chose to keep their typed address. */
+ *  suggested address; `kept` = the buyer chose to keep their typed address.
+ *  `awaiting_buyer` (THI-6255) marks a kept record nobody asked the buyer
+ *  about: an accepted offer orders the buyer's address as given, so the
+ *  choice is still theirs to make while the order is unpaid. Absent on every
+ *  record the buyer decided themselves. Buyer-only, and only while the order
+ *  is pending (order-flow.ts shippingVerificationFor). */
 export type ShippingVerificationRecord =
   | { status: "verified"; checked_at: string }
   | { status: "unverified"; checked_at: string; reason?: string }
-  | { status: "suggested"; kept: true; suggestion: ShippingAddress; checked_at: string }
+  | { status: "suggested"; kept: true; suggestion: ShippingAddress; checked_at: string; awaiting_buyer?: true }
   | { status: "suggested"; accepted: true; checked_at: string };
 
 /** Outcome for createOrder: a record to store (or null = not_checked), or the

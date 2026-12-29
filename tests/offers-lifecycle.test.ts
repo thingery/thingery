@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { describe, expect, it, beforeAll, afterAll } from "vitest";
+import { describe, expect, it, beforeAll, afterAll, afterEach, vi } from "vitest";
 import {
   createOffer,
   saveOfferSettings,
@@ -20,6 +20,7 @@ import {
 import { acceptOffer, cancelOffer, counterOffer, rejectOffer } from "../src/offers-lifecycle.js";
 import { createOrder, OrderFlowError } from "../src/order-flow.js";
 import { chargeTotalCents, setStripeForTests } from "../src/stripe.js";
+import { __resetAddressVerificationForTests } from "../src/address-verification.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaPath = path.resolve(__dirname, "..", "db", "schema.sql");
@@ -452,4 +453,59 @@ describe("offer order → Stripe Checkout", () => {
       expect(lines()).toEqual([10000, 570]);
       expect(lines().reduce((sum, cents) => sum + cents, 0)).toBe(chargeTotalCents(order));
     }));
+});
+
+describe("acceptOffer when the carrier suggests an address correction", () => {
+  const SUGGESTED = { ...ADDRESS, line1: "Via Test 1/A", postal_code: "20121" };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.SHIPPING_PROVIDER;
+    delete process.env.SHIPPO_API_KEY;
+    __resetAddressVerificationForTests();
+  });
+
+  it("orders the buyer's address as given and keeps the suggestion on the order", async () => {
+    __resetAddressVerificationForTests();
+    process.env.SHIPPING_PROVIDER = "shippo";
+    process.env.SHIPPO_API_KEY = "shippo_test_KEY";
+    const providerCalls = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          analysis: {
+            validation_result: { value: "partially_valid" },
+            changed_attributes: ["postal"],
+            confidence_result: { score: "high" },
+          },
+          recommended_address: {
+            address_line_1: SUGGESTED.line1,
+            city_locality: SUGGESTED.city,
+            postal_code: SUGGESTED.postal_code,
+            country_code: SUGGESTED.country,
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", providerCalls);
+
+    const ids = await seedListing();
+    const offer = await buyerOffer(ids, 8000);
+    const { offer: accepted, orderId } = await acceptOffer(offer.id, ids.sellerId, { shippingAddress: ADDRESS });
+
+    expect(accepted.status).toBe("accepted");
+    expect(accepted.order_id).toBe(orderId);
+    expect(providerCalls).toHaveBeenCalledTimes(1);
+    const order = (
+      await client.query("SELECT price_cents, shipping_address, shipping_verification FROM orders WHERE id = $1", [orderId])
+    ).rows[0];
+    expect(order.price_cents).toBe(8000);
+    expect(order.shipping_address).toEqual(ADDRESS);
+    expect(order.shipping_verification).toEqual({
+      status: "suggested",
+      kept: true,
+      suggestion: SUGGESTED,
+      checked_at: expect.any(String),
+    });
+  });
 });

@@ -210,7 +210,8 @@ import { runShopManually } from "./sync/scheduler.js";
 import { stepAvailability, type AvailState } from "./sync/state-machine.js";
 import { applyTransition, IllegalTransitionError, settleNothingDueRefund, type OrderRow } from "./orders.js";
 import { voidLabel } from "./label-void.js"; // D5 admin void (label-void spec, THI-4124)
-import { OrderFlowError } from "./order-flow.js";
+import { getOrderView, OrderFlowError, resolveShippingSuggestion } from "./order-flow.js";
+import { orderForViewer } from "./tools.js";
 import { logSecurityEvent } from "./security-events.js";
 import { captureServerException } from "./posthog-events.js";
 import {
@@ -327,6 +328,10 @@ const offerChatsReadLimiter = new RateLimiter(600, 60 * 60_000);
 // bucket (600/h per account, ~10/min) so typing never spends the offer inbox's
 // read budget.
 const offerFeeQuoteLimiter = new RateLimiter(600, 60 * 60_000);
+// THI-6255: answering an address suggestion is a one-shot order write that can
+// cost a carrier quote and two Stripe calls — write class (10/h per account),
+// its own bucket so it neither spends nor is starved by the offer moves.
+const shippingSuggestionLimiter = new RateLimiter(10, 60 * 60_000);
 
 /** Public base for email links (THI-760 plan §3): NOTIFY_PUBLIC_BASE_URL
  * overrides, PUBLIC_BASE_URL next, then the dev default — dry-run bodies need
@@ -2014,6 +2019,66 @@ api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
       };
     }),
   });
+}));
+
+const shippingSuggestionSchema = z.object({ choice: z.enum(["use", "keep"]) }).strict();
+
+// POST /api/orders/:id/shipping-suggestion { choice: "use" | "keep" } (THI-6255)
+// — the buyer answers a carrier address suggestion that an offer acceptance
+// kept on their behalf (shipping_verification.awaiting_buyer). Session bearer
+// only (order write, same CSRF posture as the offer moves); buyer of the
+// order only — everyone else, the seller included, gets the one 404. Valid
+// only while the order is pending, unpaid and still awaiting the answer;
+// every other state is a 409 with a code and changes nothing. The rules and
+// the Checkout-session replacement live in order-flow.ts
+// (resolveShippingSuggestion). Responds with the order exactly as get_order
+// shows it to the buyer, plus payment_url (new on a `use` of a card order).
+api.post("/orders/:id/shipping-suggestion", asyncHandler(async (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  const buyer = await sellerFromSessionBearer(req);
+  if (!buyer) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  if (!shippingSuggestionLimiter.allow(`seller:${buyer.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/orders/:id/shipping-suggestion" }, { sellerId: buyer.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return;
+  }
+  const orderId = typeof req.params.id === "string" ? req.params.id : "";
+  if (!uuidShape.safeParse(orderId).success) {
+    res.status(404).json({ error: "Order not found.", code: "not_found" });
+    return;
+  }
+  const parsed = shippingSuggestionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  try {
+    await resolveShippingSuggestion({ orderId, buyerId: buyer.id, choice: parsed.data.choice });
+  } catch (e) {
+    if (!(e instanceof OrderFlowError)) throw e;
+    const status: Partial<Record<string, number>> = {
+      not_found: 404,
+      order_not_pending: 409,
+      no_pending_suggestion: 409,
+      order_already_paid: 409,
+      payment_window_closing: 409,
+      inconsistent_state: 409,
+      payments_not_configured: 503,
+    };
+    const code = status[e.code];
+    if (!code) throw e;
+    res.status(code).json({ error: e.message, code: e.code });
+    return;
+  }
+  const view = await getOrderView(orderId, buyer.id);
+  if (!view) {
+    res.status(404).json({ error: "Order not found.", code: "not_found" });
+    return;
+  }
+  res.json({ order: orderForViewer(view, buyer.id), payment_url: view.payment_url });
 }));
 
 // GET /api/offers/fee-preview?item_id=&amount_cents= (THI-6217) — the buyer

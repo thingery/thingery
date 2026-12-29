@@ -644,6 +644,29 @@ function orderToPublic(order: Parameters<typeof getOrderView>[0] extends never ?
       (order.buyer_protection_fee_cents ?? 0),
   };
 }
+/** get_order's `order` payload for one viewer — the single-order shape every
+ *  surface that returns "the order as this party sees it" shares (get_order,
+ *  and the web's shipping-suggestion route, THI-6255), so they cannot drift.
+ *  Viewer-scoped members follow their own rules: address and label basis are
+ *  seller-side release rules, verification is shippingVerificationFor. */
+export function orderForViewer(order: NonNullable<Awaited<ReturnType<typeof getOrderView>>>, viewerId: string) {
+  const shippingAddress = shippingAddressForSeller(order, viewerId);
+  const consent = shippingAddressConsent(order, viewerId);
+  const verification = shippingVerificationFor(order, viewerId, "order");
+  const labelBasis = labelBasisForSeller(order, viewerId);
+  return {
+    ...orderToPublic(order),
+    ...(labelBasis ? { label_basis: labelBasis } : {}),
+    // §5 derived refund status (label-void spec): seller-only, keyed on
+    // the current label's registry entry; "none" for buyers and whenever
+    // there is no live snapshot/entry (post-void included).
+    ...(deriveRefundStatus(order, viewerId) === "none" ? {} : { label_refund_status: deriveRefundStatus(order, viewerId) }),
+    ...(shippingAddress ? { shipping_address: shippingAddress } : {}),
+    ...(consent ? { shipping_address_consent: consent } : {}),
+    ...(verification ? { shipping_verification: verification } : {}),
+  };
+}
+
 /** Price-offer payload for tool responses (price-offers spec §MCP, THI-4938).
  *  The counter chain is navigable via parent_offer_id; seller rule amounts
  *  (floor, auto-accept) are never disclosed — arrival outcomes only. Derived
@@ -2643,23 +2666,7 @@ export function registerTools(
       if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
       const order = await getOrderView(args.order_id, seller.id);
       if (!order) return err("Order not found.", "not_found");
-      const shippingAddress = shippingAddressForSeller(order, seller.id);
-      const consent = shippingAddressConsent(order, seller.id);
-      const verification = shippingVerificationFor(order, seller.id, "order");
-      const labelBasis = labelBasisForSeller(order, seller.id);
-      return ok({
-        order: {
-          ...orderToPublic(order),
-          ...(labelBasis ? { label_basis: labelBasis } : {}),
-          // §5 derived refund status (label-void spec): seller-only, keyed on
-          // the current label's registry entry; "none" for buyers and whenever
-          // there is no live snapshot/entry (post-void included).
-          ...(deriveRefundStatus(order, seller.id) === "none" ? {} : { label_refund_status: deriveRefundStatus(order, seller.id) }),
-          ...(shippingAddress ? { shipping_address: shippingAddress } : {}),
-          ...(consent ? { shipping_address_consent: consent } : {}),
-          ...(verification ? { shipping_verification: verification } : {}),
-        },
-      });
+      return ok({ order: orderForViewer(order, seller.id) });
     },
   );
 

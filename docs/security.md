@@ -32,7 +32,7 @@ It is maintained by the Security role; changes go through PR like everything els
 | Infrastructure secrets (`SESSION_SECRET`, `POSTGRES_PASSWORD`, `EMBED_API_KEY`, `LLM_API_KEY`) | Trust anchors + cost-bearing credentials | Session forgery, DB access, provider bill |
 | Platform trust (spam-free, non-malicious listings) | Why agents and humans use Thingery at all | Slow death by spam; agent users poisoned |
 | Saved shipping addresses (`account_addresses`) | PII: recipient name, street, city, postal code — owner-scoped | Address disclosure beyond the owner (leak = PII breach) |
-| Chat history (`chat_messages`) | Signed-in users' conversation with the assistant — user-authored text, owner-scoped, ≤ 80 rows per account | Disclosure of the owner's chat content beyond the owner (PII-adjacent; privacy statement §4d) |
+| Chat history (`chats`, `chat_messages`) | Signed-in users' conversation with the assistant — user-authored text, owner-scoped, ≤ 50 chats of ≤ 80 rows per account | Disclosure of the owner's chat content beyond the owner (PII-adjacent; privacy statement §4d) |
 
 **Actors:** anonymous buyers (browser + agents), authenticated sellers (MCP clients with
 API keys, browsers with sessions), the chat assistant (server-side LLM agent acting for a
@@ -775,25 +775,30 @@ live-only discipline as §4a–4c so the statement cannot overstate.
 **What is stored — live.** One row per message: role (`user`/`assistant`), text
 content (≤ 8,000 characters, enforced by the normalizer and a `CHECK` constraint),
 the assistant reply's tool names and follow-up suggestions, and a timestamp. Rows
-are keyed by the account id taken from the session — no client-supplied IDs — and
-anonymous chat turns are never stored at all. Confirm/decline tokens are stripped
+are keyed by the account id taken from the session, and grouped into chats
+(`chats`: a title of ≤ 120 characters cut from the first message, and two
+timestamps). A client-supplied chat id is only ever used together with the session's
+account id: another account's id and a malformed one answer the same 404.
+Anonymous chat turns are never stored at all. Confirm/decline tokens are stripped
 before persisting: a `chat-confirm <token>` message is stored as "(confirmed the
 pending change)", so the signed token itself never reaches the database
 (`src/chat-history.ts` `normalizeStoredUserMessage`).
 
 **Who can read it — live.** The account owner only, via the session-authenticated
-chat UI (`GET /api/chat/history`; `Cache-Control: no-store`, 240 reads/clears per
-hour per account). No MCP tool exposes chat history — API-key clients manage
+chat UI (`GET /api/chat/threads`, `GET /api/chat/threads/:id` and, for older
+clients, `GET /api/chat/history`; `Cache-Control: no-store`, 240 reads/deletes per
+hour per account across all of them). No MCP tool exposes chat history — API-key clients manage
 listings and orders, not chat content.
 
 **Retention — live. Capped, user-clearable, no auto-expiry (accepted).** Hard cap
-of 80 rows per account: every append is one transaction that inserts the turn and
-deletes rows outside the newest 80 (`src/chat-history.ts` `appendChatTurn`), and
-reads clamp their `LIMIT` to 1..80. The user can clear their history from the chat
-UI (`DELETE /api/chat/history` — a hard delete), and deleting the account wipes
+of 50 chats per account and 80 rows per chat: every append is one transaction that
+inserts the turn and deletes rows outside the chat's newest 80, and starting a chat
+deletes those outside the account's newest 50 (`src/chat-history.ts`
+`appendChatTurn`). The user can delete each chat from the chat UI
+(`DELETE /api/chat/threads/:id`, a hard delete), and deleting the account wipes
 the rows (`ON DELETE CASCADE` on `sellers`). There is **no time-based expiry** —
 reviewed and accepted at the post-hoc review of PR #334 (THI-1057 / THI-1075):
-the 80-row cap bounds per-account storage and rows are owner-scoped and
+the caps (at most 4,000 rows) bound per-account storage and rows are owner-scoped and
 user-clearable, so an aging history is bounded residue, not unbounded growth.
 As with every delete, rows persist in the encrypted nightly backups until they
 age out of the retention rotation (same caveat as §4b).

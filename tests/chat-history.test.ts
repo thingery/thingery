@@ -7,6 +7,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 import {
+  MAX_STORED_CHATS,
   MAX_STORED_CHAT_MESSAGES,
   MAX_STORED_CONTENT_LENGTH,
   appendChatTurn,
@@ -198,5 +199,139 @@ describe.skipIf(!available)("/api/chat/history (DB + HTTP)", () => {
     expect(body.messages).toHaveLength(MAX_STORED_CHAT_MESSAGES);
     expect(body.messages[0]?.content).toBe("msg 4");
     expect(body.messages.at(-1)?.content).toBe(`reply ${turns}`);
+  });
+
+  type Reply = { status: number; body: Record<string, never> & { chat_id?: string | null } };
+  async function say(cookie: string, message: string, chatId?: string | null): Promise<Reply> {
+    const res = await fetch(`${base}/api/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ message, history: [], chat_id: chatId }),
+    });
+    return { status: res.status, body: (await res.json()) as Reply["body"] };
+  }
+  async function call(cookie: string, path: string, method = "GET") {
+    const res = await fetch(`${base}/api/chat/${path}`, { method, headers: { cookie } });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- asserted field by field
+    return { status: res.status, cache: res.headers.get("cache-control"), body: (await res.json()) as any };
+  }
+
+  it("keeps separate chats, newest first, and reads only the one asked for", async () => {
+    const alice = await seedSeller();
+    stubLlmReply("Here you go.");
+    const first = await say(alice.cookie, "[Context: item 1]\nFind me  sneakers\nsize 42", null);
+    const second = await say(alice.cookie, "Sell my lamp", null);
+    expect(first.body.chat_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second.body.chat_id).not.toBe(first.body.chat_id);
+    expect((await say(alice.cookie, "Cheaper ones?", first.body.chat_id)).body.chat_id).toBe(
+      first.body.chat_id,
+    );
+
+    const list = await call(alice.cookie, "threads");
+    expect(list.cache).toBe("no-store");
+    expect(list.body.chats).toEqual([
+      {
+        id: first.body.chat_id,
+        title: "Find me sneakers size 42",
+        preview: "Here you go.",
+        last_message_at: expect.any(String),
+      },
+      expect.objectContaining({ id: second.body.chat_id, title: "Sell my lamp" }),
+    ]);
+    const lamp = await call(alice.cookie, `threads/${second.body.chat_id}`);
+    expect(lamp.body.messages.map((m: { content: string }) => m.content)).toEqual([
+      "Sell my lamp",
+      "Here you go.",
+    ]);
+  });
+
+  it("answers another account's chat and a malformed id with the same 404", async () => {
+    const alice = await seedSeller();
+    const bob = await seedSeller();
+    stubLlmReply("Private answer.");
+    const { body } = await say(alice.cookie, "My secret", null);
+    const missing = { error: "Chat not found.", code: "not_found" };
+    for (const id of [body.chat_id!, "00000000-0000-4000-8000-000000000000", "not-an-id"]) {
+      for (const method of ["GET", "DELETE"]) {
+        expect(await call(bob.cookie, `threads/${id}`, method)).toMatchObject({
+          status: 404,
+          body: missing,
+        });
+      }
+      expect(await say(bob.cookie, "hi", id)).toEqual({ status: 404, body: missing });
+    }
+    expect((await call(bob.cookie, "threads")).body).toEqual({ chats: [] });
+    expect((await call(alice.cookie, `threads/${body.chat_id}`)).body.messages).toHaveLength(2);
+  });
+
+  it("deletes one chat and leaves the others", async () => {
+    const alice = await seedSeller();
+    const keep = await appendChatTurn(alice.id, { userContent: "a", assistantContent: "b" }, null);
+    const drop = await appendChatTurn(alice.id, { userContent: "c", assistantContent: "d" }, null);
+    expect(await call(alice.cookie, `threads/${drop}`, "DELETE")).toMatchObject({
+      status: 200,
+      body: { ok: true },
+    });
+    const { rows } = await db.query("SELECT DISTINCT chat_id FROM chat_messages WHERE seller_id = $1", [
+      alice.id,
+    ]);
+    expect(rows).toEqual([{ chat_id: keep }]);
+    // A reply that lands after its chat was deleted does not bring it back.
+    expect(
+      await appendChatTurn(alice.id, { userContent: "e", assistantContent: "f" }, drop),
+    ).toBeNull();
+    expect((await call(alice.cookie, "threads")).body.chats).toHaveLength(1);
+  });
+
+  it("refuses the chats list and one chat when signed out", async () => {
+    for (const path of ["threads", "threads/00000000-0000-4000-8000-000000000000"]) {
+      expect((await call("", path)).status).toBe(401);
+    }
+  });
+
+  it("keeps the latest MAX_STORED_CHATS chats", async () => {
+    const alice = await seedSeller();
+    for (let i = 1; i <= MAX_STORED_CHATS + 2; i++) {
+      await appendChatTurn(alice.id, { userContent: `chat ${i}`, assistantContent: "ok" }, null);
+    }
+    const { chats } = (await call(alice.cookie, "threads")).body;
+    expect(chats).toHaveLength(MAX_STORED_CHATS);
+    expect(chats.at(-1).title).toBe("chat 3");
+  });
+
+  it("serves a client without chat ids from the latest chat, in the old reply shape", async () => {
+    const alice = await seedSeller();
+    stubLlmReply("Sure.");
+    await appendChatTurn(alice.id, { userContent: "older", assistantContent: "ok" }, null);
+    await appendChatTurn(alice.id, { userContent: "newer", assistantContent: "ok" }, null);
+    const reply = await say(alice.cookie, "more");
+    expect(Object.keys(reply.body)).toEqual(["reply"]);
+    const history = await call(alice.cookie, "history");
+    expect(history.body.messages.map((m: { content: string }) => m.content)).toEqual([
+      "newer", "ok", "more", "Sure.",
+    ]);
+    await call(alice.cookie, "history", "DELETE");
+    const { chats } = (await call(alice.cookie, "threads")).body;
+    expect(chats.map((c: { title: string }) => c.title)).toEqual(["older"]);
+  });
+
+  it("migrates the single conversation of an account into one chat, once", async () => {
+    const alice = await seedSeller();
+    await db.query(
+      `INSERT INTO chat_messages (seller_id, role, content, created_at) VALUES
+         ($1, 'user', E'[Context: item 1]\\nIs it   new?', '2026-11-01'),
+         ($1, 'assistant', 'Yes.', '2026-11-02')`,
+      [alice.id],
+    );
+    const schema = readFileSync(schemaPath, "utf8");
+    await db.query(schema);
+    const once = (await call(alice.cookie, "threads")).body;
+    expect(once.chats).toEqual([
+      expect.objectContaining({ title: "Is it new?", preview: "Yes." }),
+    ]);
+    expect(once.chats[0].last_message_at).toMatch(/^2026-11-0/);
+    expect((await call(alice.cookie, `threads/${once.chats[0].id}`)).body.messages).toHaveLength(2);
+    await db.query(schema);
+    expect((await call(alice.cookie, "threads")).body).toEqual(once);
   });
 });

@@ -74,7 +74,15 @@ import { planAccountNotification } from "./notify/items.js";
 import { planPaypalHandleChangeEmail } from "./notify/seller-security.js";
 import { subjectSafe } from "./notify/templates.js";
 import { chatTurn, chatConfigured, resolveReplyLocale, LOCALE_TAG_RE, type ChatMessage } from "./chat.js";
-import { appendChatTurn, clearChatHistory, loadChatHistory } from "./chat-history.js";
+import {
+  appendChatTurn,
+  clearChatHistory,
+  deleteChat,
+  listChats,
+  loadChat,
+  loadChatHistory,
+  ownsChat,
+} from "./chat-history.js";
 import { chatLimits, dailyTokenBudget } from "./chat-limits.js";
 import {
   draftListing,
@@ -3677,6 +3685,11 @@ const chatSchema = z.object({
   // never carry prompt text; the browser's Accept-Language is the fallback when
   // absent (resolveReplyLocale), so old clients keep working.
   locale: z.string().max(35).regex(LOCALE_TAG_RE).optional(),
+  // Which stored chat the turn belongs to: an id, or null to start one. Absent
+  // on clients from before separate chats, whose turns join the latest chat.
+  // The shape is checked with ownership, so a bad id and a foreign one answer
+  // the same 404. Ignored when signed out: those chats are never stored.
+  chat_id: z.string().max(64).nullable().optional(),
 });
 
 // No inner try/catch → next(e): asyncHandler forwards rejections to the
@@ -3780,6 +3793,12 @@ api.post("/chat", asyncHandler(async (req: Request, res: Response) => {
     res.status(400).json({ error: "Message required (max 4000 characters)." });
     return;
   }
+  const chatId = parsed.data.chat_id;
+  // Before the model runs: a turn for a chat that is not theirs costs nothing.
+  if (seller && chatId && !(uuidShape.safeParse(chatId).success && (await ownsChat(seller.id, chatId)))) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
   const { usage, ...reply } = await chatTurn(
     parsed.data.history as ChatMessage[],
     parsed.data.message,
@@ -3814,13 +3833,18 @@ api.post("/chat", asyncHandler(async (req: Request, res: Response) => {
     );
   }
   if (seller) {
-    await appendChatTurn(seller.id, {
-      userContent: parsed.data.message,
-      assistantContent: reply.text,
-      tools: reply.tools,
-    }).catch((err: unknown) => {
+    const storedIn = await appendChatTurn(
+      seller.id,
+      { userContent: parsed.data.message, assistantContent: reply.text, tools: reply.tools },
+      chatId,
+    ).catch((err: unknown) => {
       console.error("[chat-history] failed to persist turn:", err);
+      return null;
     });
+    if (chatId !== undefined) {
+      res.json({ reply, chat_id: storedIn });
+      return;
+    }
   }
   res.json({ reply }); // byte-identical to the pre-THI-180 shape — no usage key leaks
 }));
@@ -3856,6 +3880,57 @@ api.delete("/chat/history", asyncHandler(async (req: Request, res: Response) => 
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true });
 }));
+
+// The account's separate chats: the list, one chat, and deleting one. A bad id
+// and another account's id are one 404, so ids cannot be probed.
+api.get("/chat/threads", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await chatHistorySeller(req, res, "/api/chat/threads");
+  if (!seller) return;
+  res.json({ chats: await listChats(seller.id) });
+}));
+
+api.get("/chat/threads/:id", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await chatHistorySeller(req, res, "/api/chat/threads/:id");
+  if (!seller) return;
+  const id = uuidShape.safeParse(req.params.id);
+  const messages = id.success ? await loadChat(seller.id, id.data) : null;
+  if (!messages) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
+  res.json({ messages });
+}));
+
+api.delete("/chat/threads/:id", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await chatHistorySeller(req, res, "/api/chat/threads/:id");
+  if (!seller) return;
+  const id = uuidShape.safeParse(req.params.id);
+  if (!id.success || !(await deleteChat(seller.id, id.data))) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
+  res.json({ ok: true });
+}));
+
+/** The signed-in account behind a stored-chats request, or null once refused. */
+async function chatHistorySeller(
+  req: Request,
+  res: Response,
+  route: "/api/chat/threads" | "/api/chat/threads/:id",
+) {
+  res.setHeader("Cache-Control", "no-store");
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to see your chats." });
+    return null;
+  }
+  if (!chatHistoryLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return null;
+  }
+  return seller;
+}
 
 // --- admin: dispute resolution (spec THI-3 §4.3, PR-9) ----------------------
 

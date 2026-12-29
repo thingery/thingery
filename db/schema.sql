@@ -1403,10 +1403,10 @@ CREATE INDEX IF NOT EXISTS account_addresses_account_idx
 CREATE UNIQUE INDEX IF NOT EXISTS account_addresses_one_default
   ON account_addresses (account_id) WHERE is_default;
 
--- Persistent assistant chat history per signed-in account. One continuous
--- conversation per account, capped to the latest 80 rows on write and wiped
--- by DELETE /api/chat/history ("New chat"). Anonymous chats stay client-side
--- in sessionStorage. Confirmation tokens are never stored here.
+-- Persistent assistant chat history per signed-in account. An account keeps
+-- its latest 50 chats (table chats below), each capped to its latest 80 rows
+-- on write. Anonymous chats stay client-side in sessionStorage. Confirmation
+-- tokens are never stored here.
 CREATE TABLE IF NOT EXISTS chat_messages (
   id          BIGSERIAL PRIMARY KEY,
   seller_id   UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
@@ -1418,6 +1418,45 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 CREATE INDEX IF NOT EXISTS chat_messages_seller_id_idx
   ON chat_messages (seller_id, id DESC);
+
+-- An account's separate chats with the assistant. The title is the first
+-- thing the person wrote, set once: pruning old messages never renames a chat.
+CREATE TABLE IF NOT EXISTS chats (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id       UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  title           TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_message_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS chats_seller_recent_idx
+  ON chats (seller_id, last_message_at DESC, id);
+
+-- Expand only: chat_id stays nullable so code from before this column can
+-- still write during a deploy or after a rollback.
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS chat_id UUID REFERENCES chats(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS chat_messages_chat_id_idx ON chat_messages (chat_id, id DESC);
+
+-- Backfill, replay-safe: messages without a chat (the single conversation each
+-- account had, or rows written by old code mid-deploy) join the account's
+-- latest chat, which is created first when there is none. A replay with no
+-- such rows changes nothing.
+INSERT INTO chats (seller_id, title, created_at, last_message_at)
+SELECT m.seller_id,
+       COALESCE((
+         SELECT NULLIF(left(btrim(regexp_replace(
+                  regexp_replace(f.content, '^\[Context: [^\n]+\]\n', ''), '\s+', ' ', 'g')), 120), '')
+           FROM chat_messages f
+          WHERE f.seller_id = m.seller_id AND f.chat_id IS NULL AND f.role = 'user'
+          ORDER BY f.id LIMIT 1), '…'),
+       min(m.created_at), max(m.created_at)
+  FROM chat_messages m
+ WHERE m.chat_id IS NULL
+   AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.seller_id = m.seller_id)
+ GROUP BY m.seller_id;
+UPDATE chat_messages m
+   SET chat_id = (SELECT c.id FROM chats c WHERE c.seller_id = m.seller_id
+                   ORDER BY c.last_message_at DESC, c.id LIMIT 1)
+ WHERE m.chat_id IS NULL;
 
 -- Inventory sync & auto-delist engine (THI-3122 spec §4; rollout PR 1 — dark:
 -- nothing reads or writes these tables until the engine PRs land behind

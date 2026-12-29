@@ -90,6 +90,7 @@ export type SecurityEventRoute =
   | "/api/offer-chats"
   | "/api/offers/:id/respond"
   | "/api/offers/fee-preview"
+  | "/api/orders/:id/shipping-suggestion"
   | "/api/me/offer-settings"
   // THI-5278 (spec docs/specs/password-reset.md): forgot/reset limiter 429s —
   // one slug per route (request limiter on /api/forgot-password, consumption

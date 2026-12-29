@@ -117,6 +117,34 @@ Additive, no backfill, inert on rollback. Shapes: `{status:"verified"|"unverifie
 `suggestion` inside a stored record is always the F2-validated shape; never the provider's
 raw response, never error bodies.
 
+**Kept on the buyer's behalf (accepted offers).** An offer acceptance has nobody to ask, so
+it orders the buyer's address as given and stores the kept record with `awaiting_buyer: true`.
+The marker is shown only to the buyer, only on the single-order view, and only while the
+order is `pending`; the seller and list views never carry it. Next to it the buyer's view
+carries `current`, the address the order ships to now, derived when the order is read (it is
+not stored in the record) and bound to the same rule: it disappears with the marker. The buyer answers once with
+`POST /api/orders/:id/shipping-suggestion` and `{ "choice": "use" | "keep" }` (session bearer,
+buyer only):
+
+- `keep` clears the marker and changes neither the address nor any amount.
+- `use` ships to the suggestion: the address and the record (`suggested/accepted`, original
+  `checked_at`) change, shipping is quoted again for the new address exactly as at order
+  creation, and a card order gets a new Checkout session for the new total. The old session
+  is expired first-hand before anything is saved; if it cannot be expired because payment is
+  already under way, the request is refused (`order_already_paid`) and the order is unchanged.
+
+On a card order both answers first read the order's stored Checkout session. Payment under
+way, or a session that cannot be read, refuses with `order_already_paid`. A stored session
+that is dead but unpaid is replaced with a fresh one for the order's amounts before the
+answer is recorded; when too little of the payment window is left for that, the request is
+refused and the question stays open. An answer is never recorded on an order that cannot
+be paid.
+
+Refusals are `409` with a code: `order_not_pending`, `no_pending_suggestion`,
+`order_already_paid`, `payment_window_closing` (a new Checkout session needs at least 30
+minutes of the payment window). The response is the order as `get_order` shows it to the
+buyer, plus `payment_url`. Events record the choice and the totals, never address data.
+
 ### API surface
 
 | Change | Shape |

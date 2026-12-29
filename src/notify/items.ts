@@ -25,6 +25,8 @@ export async function planAccountNotification(p: {
   subject: string;
   payload: Record<string, unknown>;
   dedupeKey: string;
+  /** Holds the email back, for a notice that may be read on the site first. */
+  emailDelayMinutes?: number;
   client?: PoolClient;
 }): Promise<string | null> {
   // THI-3863 ops.* writer invariant: this writer plans account-row
@@ -55,10 +57,10 @@ export async function planAccountNotification(p: {
       return null;
     }
     await client.query(
-      `INSERT INTO email_outbox (notification_id, to_email, subject, template, payload, dedupe_key)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+      `INSERT INTO email_outbox (notification_id, to_email, subject, template, payload, dedupe_key, next_attempt_at)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, now() + make_interval(mins => $7))
        ON CONFLICT (dedupe_key) DO NOTHING`,
-      [notif.rows[0].id, p.toEmail ?? "", p.subject, templateKeyFor(p.eventType), JSON.stringify(p.payload), `${notif.rows[0].id}`],
+      [notif.rows[0].id, p.toEmail ?? "", p.subject, templateKeyFor(p.eventType), JSON.stringify(p.payload), `${notif.rows[0].id}`, p.emailDelayMinutes ?? 0],
     );
     if (own) await client.query("COMMIT");
     return notif.rows[0].id;

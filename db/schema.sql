@@ -1976,11 +1976,13 @@ CREATE TABLE IF NOT EXISTS offer_buyer_quota (
   offers   INT NOT NULL DEFAULT 0,
   PRIMARY KEY (buyer_id, day)
 );
+-- Chats started with a message that day (src/offer-chats.ts), under their own cap.
+ALTER TABLE offer_buyer_quota ADD COLUMN IF NOT EXISTS chats INT NOT NULL DEFAULT 0;
 
--- The chat an offer opens (docs/specs/offer-chats.md): text between the buyer and
+-- The chat about an item (docs/specs/offer-chats.md): text between the buyer and
 -- the seller of one item before there is an order. Additive only. A chat is the
--- pair (item_id, buyer_id) and exists while item_offers has a row for it, which
--- src/offer-chats.ts checks on every read and send; sender_role is derived there,
+-- pair (item_id, buyer_id) and exists while item_offers or offer_messages has a
+-- row for it; sender_role is derived there,
 -- never client-supplied. Bodies are stored as written and masked on read until
 -- the pair has an order, whose own thread (order_messages) then takes over.
 CREATE TABLE IF NOT EXISTS offer_messages (
@@ -1994,6 +1996,8 @@ CREATE TABLE IF NOT EXISTS offer_messages (
 );
 CREATE INDEX IF NOT EXISTS offer_messages_chat_idx
   ON offer_messages (item_id, buyer_id, created_at DESC);
+-- The buyer's side of the chat list, for chats without an offer.
+CREATE INDEX IF NOT EXISTS offer_messages_buyer_idx ON offer_messages (buyer_id);
 -- Each party's private read position; never exposed to the other one.
 CREATE TABLE IF NOT EXISTS offer_chat_reads (
   item_id           UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,

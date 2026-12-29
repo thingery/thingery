@@ -1751,6 +1751,31 @@ export interface BalanceSnapshot {
   balance_url: string;
 }
 
+/** Where the seller's money goes, for the web balance page only: enough to
+ *  recognise the account, never enough to use it. */
+export interface PayoutDestination {
+  /** ISO 3166-1 alpha-2, or null when Stripe reports none. */
+  country: string | null;
+  bank: { name: string | null; last4: string; currency: string } | null;
+}
+
+/** Picks the display fields by name, so holder names, routing numbers and
+ *  whatever else Stripe puts on the account never travel with them. */
+export function payoutDestination(account: Stripe.Account): PayoutDestination {
+  const accounts = account.external_accounts?.data ?? [];
+  const chosen = accounts.find((a) => a.default_for_currency === true) ?? accounts[0];
+  return {
+    country: account.country ?? null,
+    bank: chosen?.last4
+      ? {
+          name: (chosen.object === "bank_account" ? chosen.bank_name : chosen.brand) ?? null,
+          last4: chosen.last4,
+          currency: normCurrency(chosen.currency ?? account.default_currency ?? ""),
+        }
+      : null,
+  };
+}
+
 /** The seller's whole-balance snapshot. Returns null when the seller has no
  *  connected account (callers map that to payout_account_not_ready).
  *  `webBaseUrl` is the deployment origin (PUBLIC_BASE_URL) — the balance
@@ -1760,6 +1785,31 @@ export async function getSellerBalanceSnapshot(
   webBaseUrl: string,
   stripe: Stripe = getStripe() ?? undefined!,
 ): Promise<BalanceSnapshot | null> {
+  return (await readSellerBalance(sellerId, webBaseUrl, stripe))?.snapshot ?? null;
+}
+
+/** The snapshot plus the payout destination, for the session-authenticated
+ *  web page. The get_seller_balance tool keeps the plain snapshot: API keys
+ *  and connected agents have no use for bank details. Null destination when
+ *  the account could not be read. */
+export async function getSellerBalancePage(
+  sellerId: string,
+  webBaseUrl: string,
+  stripe: Stripe = getStripe() ?? undefined!,
+): Promise<(BalanceSnapshot & { payout_destination: PayoutDestination | null }) | null> {
+  const read = await readSellerBalance(sellerId, webBaseUrl, stripe);
+  if (!read) return null;
+  return {
+    ...read.snapshot,
+    payout_destination: read.account ? payoutDestination(read.account) : null,
+  };
+}
+
+async function readSellerBalance(
+  sellerId: string,
+  webBaseUrl: string,
+  stripe: Stripe,
+): Promise<{ snapshot: BalanceSnapshot; account: Stripe.Account | null } | null> {
   const { rows } = await pool.query<{ stripe_account_id: string | null }>(
     "SELECT stripe_account_id FROM sellers WHERE id = $1",
     [sellerId],
@@ -1803,7 +1853,7 @@ export async function getSellerBalanceSnapshot(
       ? Math.max(0, cfg.autoTransferDays - Math.floor((Date.now() / 1000 - anchorS) / 86400))
       : null;
 
-  return {
+  const snapshot: BalanceSnapshot = {
     stripe_account_id: accountId,
     balances: [...byCurrency.values()],
     payouts: payouts.data.map((p) => ({
@@ -1819,4 +1869,5 @@ export async function getSellerBalanceSnapshot(
     manual_payout_minimum_eur: cfg.manualMinEur,
     balance_url: `${webBaseUrl.replace(/\/$/, "")}/account/balance`,
   };
+  return { snapshot, account };
 }

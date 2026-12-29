@@ -723,6 +723,41 @@ describe.skipIf(!available)("SB-3 payout REST endpoints", () => {
     expect(body.stripe_account_id).toBe(accountId);
   });
 
+  it("balance page: names the default bank account and nothing else about it", async () => {
+    const s = await mkSeller({ onboarded: true });
+    const bank = (over: object) => ({
+      id: "ba_secret", object: "bank_account", bank_name: "Other Bank", last4: "1111", currency: "eur",
+      account_holder_name: "Private Holder", routing_number: "PRIVATEROUTE", fingerprint: "privatefp",
+      default_for_currency: false, ...over,
+    });
+    setStripeForTests(fakeStripe({
+      "accounts.retrieve": () => ({
+        id: "acct_snap", type: "none", country: "PT", default_currency: "eur", capabilities: {},
+        individual: { first_name: "Private", dob: { day: 1, month: 2, year: 1990 } },
+        external_accounts: { data: [bank({}), bank({ bank_name: "Example Bank", last4: "4821", default_for_currency: true })] },
+      }),
+    }).client);
+    const res = await get("/api/payouts/balance", { cookie: s.cookie });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(JSON.parse(text).payout_destination).toEqual({
+      country: "PT",
+      bank: { name: "Example Bank", last4: "4821", currency: "eur" },
+    });
+    expect(text).not.toMatch(/private|ba_secret|1111/i);
+  });
+
+  it("balance page: no bank account yet, or an unreadable account, keeps the balance", async () => {
+    const s = await mkSeller({ onboarded: true });
+    setStripeForTests(fakeStripe().client);
+    const empty = await (await get("/api/payouts/balance", { cookie: s.cookie })).json();
+    expect(empty.payout_destination).toEqual({ country: "EE", bank: null });
+    setStripeForTests(fakeStripe({ "accounts.retrieve": async () => { throw new Error("down"); } }).client);
+    const res = await get("/api/payouts/balance", { cookie: s.cookie });
+    expect(res.status).toBe(200);
+    expect((await res.json()).payout_destination).toBeNull();
+  });
+
   it("balance snapshot: anonymous → 401; no connected account → 409", async () => {
     setStripeForTests(fakeStripe().client);
     expect((await get("/api/payouts/balance")).status).toBe(401);

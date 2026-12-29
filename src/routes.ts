@@ -212,7 +212,7 @@ import {
 import {
   createAccountSession,
   createWholeBalancePayout,
-  getSellerBalanceSnapshot,
+  getSellerBalancePage,
   getOrCreateStripeAccount,
   getStripe,
   isStripeTransportError,
@@ -1596,8 +1596,9 @@ api.post("/payouts/whole-balance", asyncHandler(async (req: Request, res: Respon
 /** §S8 — GET /api/payouts/balance
  *  The balance page's snapshot: per-currency available/pending, last payouts,
  *  the §S4 holding-limit estimate + config, the manual minimum, and the
- *  balance page URL (for MCP parity — SB-8's tool reuses
- *  getSellerBalanceSnapshot). Read-only: no mint, no Stripe write, so it is
+ *  balance page URL (for MCP parity — SB-8's tool reads the same snapshot),
+ *  plus `payout_destination` (bank name, last four digits, country), which
+ *  only this session-authenticated route returns. Read-only: no mint, no Stripe write, so it is
  *  NOT behind the origin gate (GETs are excluded by F1's own terms). */
 api.get("/payouts/balance", asyncHandler(async (req: Request, res: Response) => {
   if (manualPayoutsOff(res)) return;
@@ -1612,7 +1613,7 @@ api.get("/payouts/balance", asyncHandler(async (req: Request, res: Response) => 
     return;
   }
   if (paymentsUnconfigured(res)) return;
-  const snapshot = await getSellerBalanceSnapshot(seller.id, deploymentOrigin(), getStripe()!);
+  const snapshot = await getSellerBalancePage(seller.id, deploymentOrigin(), getStripe()!);
   if (!snapshot) {
     res.status(409).json({ error: "No payout account connected.", code: "payout_account_not_ready" });
     return;

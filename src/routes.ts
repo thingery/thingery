@@ -75,7 +75,7 @@ import { planPaypalHandleChangeEmail } from "./notify/seller-security.js";
 import { subjectSafe } from "./notify/templates.js";
 import { chatTurn, chatConfigured, resolveReplyLocale, LOCALE_TAG_RE, type ChatMessage } from "./chat.js";
 import {
-  listOfferChats, OfferChatError, readOfferChat, readOfferChatOfOrder, sendOfferMessage, type OfferChat,
+  listOfferChats, messageSeller, OfferChatError, readOfferChat, readOfferChatOfOrder, sendOfferMessage, type OfferChat,
 } from "./offer-chats.js";
 import { MAX_MESSAGE_BODY_CHARS } from "./order-messages.js";
 import {
@@ -2049,11 +2049,13 @@ api.get("/offers/fee-preview", asyncHandler(async (req: Request, res: Response) 
   res.json(quote);
 }));
 
-// --- the chat an offer opens (docs/specs/offer-chats.md) ---------------------
+// --- the chat about an item (docs/specs/offer-chats.md) ---------------------
 
 const OFFER_CHATS_LISTED = 100;
 const offerChatReadQuerySchema = z.object({ mark_read: z.enum(["true", "false"]).optional() });
+const offerChatListQuerySchema = z.object({ item_id: uuidShape.optional() });
 const offerMessageSchema = z.object({ body: z.string().min(1).max(MAX_MESSAGE_BODY_CHARS) });
+const newOfferChatSchema = offerMessageSchema.extend({ item_id: uuidShape });
 
 function sendOfferChatError(res: Response, e: unknown): boolean {
   if (!(e instanceof OfferChatError)) return false;
@@ -2097,7 +2099,33 @@ async function offerChatJson({ chat, offers, messages }: OfferChat) {
 api.get("/offer-chats", asyncHandler(async (req: Request, res: Response) => {
   const account = await offerChatReader(req, res);
   if (!account) return;
-  res.json({ chats: await listOfferChats(account.id, OFFER_CHATS_LISTED) });
+  const query = offerChatListQuerySchema.safeParse(req.query);
+  if (!query.success) {
+    res.status(400).json({ error: "Invalid query parameters.", code: "invalid_request" });
+    return;
+  }
+  res.json({ chats: await listOfferChats(account.id, OFFER_CHATS_LISTED, query.data.item_id ?? null) });
+}));
+
+/** A buyer's message about an item: starts the chat with its seller, or joins the one they have. */
+api.post("/offer-chats", asyncHandler(async (req: Request, res: Response) => {
+  const account = await sellerFromSessionBearer(req);
+  if (!account) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  const parsed = newOfferChatSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  try {
+    res.status(201).json(
+      await messageSeller({ itemId: parsed.data.item_id, buyerId: account.id, body: parsed.data.body }),
+    );
+  } catch (e) {
+    if (!sendOfferChatError(res, e)) throw e;
+  }
 }));
 
 /** Both chat reads: a malformed id is the same 404 as a missing or foreign one. */

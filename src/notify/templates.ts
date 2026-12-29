@@ -896,6 +896,34 @@ function renderOfferEmail(
   });
 }
 
+/** `{buyer|seller}.message_received.v1`: someone wrote in the chat about an item. The message
+ *  itself stays in the chat, where contact details are covered. */
+export function renderMessageReceived(p: {
+  role: "buyer" | "seller";
+  itemTitle: string;
+  chatUrl: string;
+  itemUrl?: string;
+}): RenderedEmail {
+  const heading = p.role === "seller" ? "A buyer wrote to you." : "The seller answered you.";
+  const paragraph = "Open the chat to read the message and reply.";
+  return {
+    subject: subjectSafe(`New message about ${p.itemTitle.slice(0, 80)} — Thingery`),
+    text:
+      `${heading}\n\nItem: ${p.itemTitle}\n\n${paragraph}\n${p.chatUrl}\n` +
+      `${p.itemUrl ? `${p.itemUrl}\n` : ""}\n— ${CANONICAL_SENTENCE}\n`,
+    html: layoutHtml({
+      tag: "New message",
+      tone: "normal",
+      origin: new URL(p.chatUrl).origin,
+      heading,
+      paragraph,
+      panelTitle: p.itemTitle,
+      button: { label: "Open the chat", url: p.chatUrl },
+      ...(p.itemUrl ? { secondary: [{ label: "View the item", url: p.itemUrl }] } : {}),
+    }),
+  };
+}
+
 export function renderBuyerOrderCancelled(p: OrderFacts & { reason: string }): RenderedEmail {
   // Refund follow-up decided on the RAW reason code (the fan-out contract),
   // never on the translated display text. (THI-1585)
@@ -1979,6 +2007,14 @@ export function renderOrderEmail(
     case "buyer.offer_cancelled":
     case "buyer.offer_payment_timeout":
       return renderOfferEmail(eventType, str, facts);
+    case "seller.message_received":
+    case "buyer.message_received":
+      return renderMessageReceived({
+        role: eventType === "seller.message_received" ? "seller" : "buyer",
+        itemTitle: facts.itemTitle,
+        chatUrl: `${baseUrl}/account/offers/${str("chat_id") ?? ""}`,
+        itemUrl: facts.itemUrl,
+      });
     default:
       throw new Error(`renderOrderEmail: unknown event type ${eventType}`);
   }

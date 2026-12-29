@@ -1,4 +1,4 @@
-// The chat an offer opens (docs/specs/offer-chats.md). DB-backed, same contract as
+// The chat about an item (docs/specs/offer-chats.md). DB-backed, same contract as
 // tests/offers-web-routes.test.ts: a reachable Postgres is required, and every fixture is
 // unique to the run, so suites sharing the database stay apart.
 
@@ -10,7 +10,8 @@ import express from "express";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
-import { MESSAGES_PER_OFFER_CHAT_PER_SENDER, sendOfferMessage } from "../src/offer-chats.js";
+import { renderOrderEmail } from "../src/notify/templates.js";
+import { MAX_NEW_CHATS_PER_BUYER_PER_DAY, MESSAGES_PER_OFFER_CHAT_PER_SENDER, messageSeller, sendOfferMessage } from "../src/offer-chats.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { mountApiRoutes } from "../src/routes.js";
 
@@ -259,6 +260,135 @@ describe.skipIf(!available)("offer chats", () => {
     await expect(
       sendOfferMessage({ offerId: id, senderId: seller, body: "one" }, new RateLimiter(0, 60_000)),
     ).rejects.toMatchObject({ code: "rate_limited" });
+  });
+
+  const ask = (body: string, who = buyer, about = item) =>
+    post("/api/offer-chats", { item_id: about, body }, bearer(who));
+  const notices = async (who: string) =>
+    (
+      await db.query<{ event_type: string; payload: Record<string, string>; read_at: Date | null; to_email: string; subject: string }>(
+        `SELECT n.event_type, n.payload, n.read_at, e.to_email, e.subject
+           FROM notifications n JOIN email_outbox e ON e.notification_id = n.id
+          WHERE n.recipient_id = $1 AND n.event_type LIKE '%.message_received' ORDER BY n.created_at`,
+        [who],
+      )
+    ).rows;
+
+  it("starts with a buyer's question, and a later offer joins the same chat", async () => {
+    const asked = await ask("Any marks? Call 912 345 678");
+    expect(asked.status).toBe(201);
+    expect(asked.body.message.body).toBe("Any marks? Call •••");
+    const id = asked.body.chat_id as string;
+
+    for (const [who, role, unread] of [[seller, "seller", 1], [buyer, "buyer", 0]] as const) {
+      const { chats } = (await get("/api/offer-chats", who)).body;
+      expect(chats).toHaveLength(1);
+      expect(chats[0]).toMatchObject({ id, role, unread, latest_offer: null, currency: "EUR", can_send: true });
+      expect(JSON.stringify(chats)).not.toContain("345");
+    }
+    expect((await say(id, "None at all.", seller)).status).toBe(201);
+    expect((await ask("Thanks!")).body.chat_id).toBe(id);
+
+    const offerId = await offer();
+    const whole = (await get(`/api/offer-chats/${offerId}`, buyer)).body;
+    expect(whole.chat).toMatchObject({ id, latest_offer: { id: offerId } });
+    expect(whole.messages).toHaveLength(3);
+    expect((await get("/api/offer-chats", seller)).body.chats).toHaveLength(1);
+  });
+
+  it("finds the chat about one item, and only that one", async () => {
+    const id = (await ask("hi")).body.chat_id;
+    const other = await listing();
+    expect((await get(`/api/offer-chats?item_id=${item}`, buyer)).body.chats).toMatchObject([{ id }]);
+    expect((await get(`/api/offer-chats?item_id=${other}`, buyer)).body.chats).toEqual([]);
+    expect((await get(`/api/offer-chats?item_id=${item}`, stranger)).body.chats).toEqual([]);
+    expect((await get("/api/offer-chats?item_id=nope", buyer)).status).toBe(400);
+  });
+
+  it("keeps a chat without offers private, and only a buyer can start one", async () => {
+    const id = (await ask("hi")).body.chat_id;
+    expect((await get(`/api/offer-chats/${id}`, stranger)).status).toBe(404);
+    expect((await say(id, "hi", stranger)).status).toBe(404);
+    expect((await ask("hi", seller)).status).toBe(409);
+    expect((await ask("hi", buyer, crypto.randomUUID())).status).toBe(404);
+    const cookie = { cookie: `${SESSION_COOKIE}=${signSession(buyer)}` };
+    expect((await post("/api/offer-chats", { item_id: item, body: "hi" }, cookie)).status).toBe(401);
+    expect((await ask("   ")).status).toBe(400);
+  });
+
+  it("starts no chat about a listing that is gone", async () => {
+    await db.query("UPDATE items SET status = 'sold' WHERE id = $1", [item]);
+    expect((await ask("hi")).status).toBe(409);
+    expect((await get("/api/offer-chats", buyer)).body.chats).toEqual([]);
+  });
+
+  it("hands a chat without offers over to the order", async () => {
+    const id = (await ask("My number is 912 345 678")).body.chat_id;
+    const orderId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO orders (item_id, buyer_id, seller_id, price_cents, currency, fulfillment)
+         VALUES ($1, $2, $3, 10000, 'EUR', 'pickup') RETURNING id`,
+        [item, buyer, seller],
+      )
+    ).rows[0].id;
+    expect((await get("/api/offer-chats", buyer)).body.chats[0]).toMatchObject({ order_id: orderId, can_send: false });
+    expect((await ask("still here?")).status).toBe(409);
+    expect((await say(id, "still here?", seller)).status).toBe(409);
+    const before = (await get(`/api/orders/${orderId}/offer-chat`, seller)).body;
+    expect(before).toMatchObject({ offers: [], messages: [{ body: "My number is 912 345 678" }] });
+  });
+
+  it("bounds the new chats of a day, even when started at once; known chats stay open", async () => {
+    const roomy = new RateLimiter(1000, 60_000);
+    const items = await Promise.all(Array.from({ length: MAX_NEW_CHATS_PER_BUYER_PER_DAY + 2 }, listing));
+    const results = await Promise.allSettled(
+      items.map((itemId) => messageSeller({ itemId, buyerId: buyer, body: "hi" }, roomy)),
+    );
+    const started = items.filter((_, i) => results[i].status === "fulfilled");
+    expect(started).toHaveLength(MAX_NEW_CHATS_PER_BUYER_PER_DAY);
+    for (const result of results) {
+      if (result.status === "rejected") expect(result.reason).toMatchObject({ code: "rate_limited" });
+    }
+    await expect(messageSeller({ itemId: started[0], buyerId: buyer, body: "again" }, roomy)).resolves.toBeDefined();
+  });
+
+  it("starts one chat when the first message is sent twice at once", async () => {
+    const [a, b] = await Promise.all([ask("one"), ask("two")]);
+    expect(a.body.chat_id).toBe(b.body.chat_id);
+    const { rows } = await db.query("SELECT chats FROM offer_buyer_quota WHERE buyer_id = $1", [buyer]);
+    expect(rows).toEqual([{ chats: 1 }]);
+  });
+
+  it("tells the other party once per run of messages, without what was written", async () => {
+    const id = (await ask("secret one")).body.chat_id;
+    await say(id, "secret two", buyer);
+    const [notice, ...rest] = await notices(seller);
+    expect(rest).toEqual([]);
+    expect(notice).toMatchObject({
+      event_type: "seller.message_received",
+      payload: { chat_id: id, item_id: item, item_title: `Chat item ${tag}` },
+      read_at: null,
+      to_email: `${tag}-seller-${n}@example.test`,
+    });
+    expect(JSON.stringify(notice)).not.toContain("secret");
+    expect(await notices(buyer)).toEqual([]);
+
+    // Opening the chat reads the notice, and the next message is news again.
+    await get(`/api/offer-chats/${id}`, seller);
+    expect((await notices(seller))[0].read_at).not.toBeNull();
+    await say(id, "three", buyer);
+    expect(await notices(seller)).toHaveLength(2);
+    // So is one that follows their own answer.
+    await say(id, "answer", seller);
+    await say(id, "four", buyer);
+    expect(await notices(seller)).toHaveLength(3);
+    expect(await notices(buyer)).toMatchObject([{ event_type: "buyer.message_received" }]);
+
+    const email = renderOrderEmail(notice.event_type, notice.payload, "https://example.test");
+    expect(email.subject).toBe(notice.subject);
+    for (const part of [email.text, email.html]) {
+      expect(part).toContain(`https://example.test/account/offers/${id}`);
+    }
   });
 
   it.each([[""], ["   "], ["x".repeat(2001)]])("refuses the body %#", async (body) => {

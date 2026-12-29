@@ -1,6 +1,6 @@
-# The chat an offer opens
+# The chat about an item
 
-Status: approved design, first version. Extends `price-offers.md` and `order-messaging.md`.
+Status: approved design, second version: a chat can start with a message, not only with an offer. Extends `price-offers.md` and `order-messaging.md`.
 
 ## Problem
 
@@ -10,14 +10,19 @@ to each other once an order existed.
 
 ## Behavior
 
-- One chat per item and buyer. It exists once that buyer has made an offer on the item, so a chat
-  never starts with a loose message.
+- One chat per item and buyer. The buyer starts it, with an offer or with a message about an item on
+  sale. A seller can only answer, so nobody is written to about something they did not list or ask
+  about. An offer made later joins the same chat.
+- A chat is created by its first message, so there are no empty ones.
 - Offers, counteroffers and their answers are part of the chat, in time order with the messages.
 - Both parties can write while the item is on sale and the pair has no order. A declined or expired
   offer does not close the chat.
 - When the pair gets an order, its message thread takes over: sends to the chat are refused, and the
   order shows the chat as the earlier part of the conversation. If the order falls through unpaid
   and the buyer makes a new offer, the chat opens again.
+- The other party gets a notification and an email when they are written to, once per run of
+  messages: opening the chat or answering ends the run. Neither carries the message. Opening the
+  chat marks its notifications read. The email follows the account's order-email preference.
 - Phone numbers, emails, links and handles are covered with `•••` in every payload until there is an
   order, for the sender too. The stored text is what was written.
 - Unread counts what the other party did since the viewer last opened the chat: messages, offers and
@@ -28,15 +33,18 @@ to each other once an order existed.
 - `offer_messages`: text rows keyed by `(item_id, buyer_id)`. The sender's role is derived on the
   server.
 - `offer_chat_reads`: one read position per party and chat.
+- `offer_buyer_quota.chats`: chats the buyer started with a message that day.
 - `item_offers` stays the source of truth for offers. No offer rule changes.
 
 ## API
 
-A chat is addressed by the id of any of its offers. The first offer's id is the canonical one.
+A chat is addressed by the id of any of its offers or messages. The first one's id is the canonical
+one. `latest_offer` is null in a chat without offers.
 
 | Route | Auth | Answer |
 |---|---|---|
-| `GET /api/offer-chats` | cookie or session bearer | the viewer's latest 100 chats |
+| `GET /api/offer-chats` | cookie or session bearer | the viewer's latest 100 chats. `item_id` keeps only those about one item |
+| `POST /api/offer-chats` | session bearer only | `item_id` and `body`: starts the chat, or joins the buyer's existing one. Answers `chat_id` and the message |
 | `GET /api/offer-chats/:id` | cookie or session bearer | one chat, its offers and messages. `mark_read=false` leaves the read position alone |
 | `GET /api/orders/:id/offer-chat` | cookie or session bearer | the part before that order |
 | `POST /api/offer-chats/:id/messages` | session bearer only | the message sent |
@@ -46,10 +54,11 @@ A missing chat, a malformed id and another party's chat are the same 404. A clos
 ## Limits
 
 - 1 to 2000 characters per message, 30 messages per person per chat.
+- 10 new chats started with a message per buyer per day.
 - 20 messages per account per hour, shared with order messages.
 
 ## Known limits
 
 - A contact written in words, or split across several messages, is not covered.
-- Messages send no email or notification. Offers and their answers still do.
+- After a cancelled order, a chat that began before it opens again only with a new offer.
 - The MCP tools do not carry these messages yet. Offers made by tools do appear in the chat.

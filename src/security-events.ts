@@ -85,6 +85,7 @@ export type SecurityEventRoute =
   // on the boards-approved UI's surfaces — inbox reads, offer moves
   // (create/respond, one bucket), and the settings read/write pair.
   | "/api/offers"
+  | "/api/offer-chats"
   | "/api/offers/:id/respond"
   | "/api/offers/fee-preview"
   | "/api/me/offer-settings"

@@ -74,6 +74,10 @@ import { planAccountNotification } from "./notify/items.js";
 import { planPaypalHandleChangeEmail } from "./notify/seller-security.js";
 import { subjectSafe } from "./notify/templates.js";
 import { chatTurn, chatConfigured, resolveReplyLocale, LOCALE_TAG_RE, type ChatMessage } from "./chat.js";
+import {
+  listOfferChats, OfferChatError, readOfferChat, readOfferChatOfOrder, sendOfferMessage, type OfferChat,
+} from "./offer-chats.js";
+import { MAX_MESSAGE_BODY_CHARS } from "./order-messages.js";
 import { appendChatTurn, clearChatHistory, loadChatHistory } from "./chat-history.js";
 import { chatLimits, dailyTokenBudget } from "./chat-limits.js";
 import {
@@ -308,6 +312,8 @@ const paypalSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 const offersReadLimiter = new RateLimiter(240, 60 * 60_000);
 const offersWriteLimiter = new RateLimiter(10, 60 * 60_000);
 const offerSettingsLimiter = new RateLimiter(60, 60 * 60_000);
+// Opening the inbox or a chat reads this, and an open chat reads it again after each move.
+const offerChatsReadLimiter = new RateLimiter(600, 60 * 60_000);
 // THI-6217: the offer form's fee quote is called while the buyer types
 // (debounced client-side) — one indexed SELECT, nothing written. Its own
 // bucket (600/h per account, ~10/min) so typing never spends the offer inbox's
@@ -2033,6 +2039,106 @@ api.get("/offers/fee-preview", asyncHandler(async (req: Request, res: Response) 
   }
   res.set("Cache-Control", "no-store");
   res.json(quote);
+}));
+
+// --- the chat an offer opens (docs/specs/offer-chats.md) ---------------------
+
+const OFFER_CHATS_LISTED = 100;
+const offerChatReadQuerySchema = z.object({ mark_read: z.enum(["true", "false"]).optional() });
+const offerMessageSchema = z.object({ body: z.string().min(1).max(MAX_MESSAGE_BODY_CHARS) });
+
+function sendOfferChatError(res: Response, e: unknown): boolean {
+  if (!(e instanceof OfferChatError)) return false;
+  const status = { not_found: 404, forbidden: 409, rate_limited: 429, validation: 400 }[e.code];
+  res.status(status).json({ error: e.message, code: e.code });
+  return true;
+}
+
+/** The reader of an offer chat, or null once the refusal has been sent. */
+async function offerChatReader(req: Request, res: Response) {
+  const account = await sellerFromCookieOrBearer(req);
+  if (!account) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return null;
+  }
+  if (!offerChatsReadLimiter.allow(`seller:${account.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offer-chats" }, { sellerId: account.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return null;
+  }
+  res.set("Cache-Control", "no-store");
+  return account;
+}
+
+async function offerChatJson({ chat, offers, messages }: OfferChat) {
+  const now = Date.now();
+  return {
+    chat,
+    offers: await Promise.all(
+      offers.map(async (offer) => ({
+        ...(await offerJson(offer)),
+        ...(offer.status === "pending"
+          ? { expires_in_seconds: Math.max(0, Math.floor((offer.expires_at.getTime() - now) / 1000)) }
+          : {}),
+      })),
+    ),
+    messages,
+  };
+}
+
+api.get("/offer-chats", asyncHandler(async (req: Request, res: Response) => {
+  const account = await offerChatReader(req, res);
+  if (!account) return;
+  res.json({ chats: await listOfferChats(account.id, OFFER_CHATS_LISTED) });
+}));
+
+/** Both chat reads: a malformed id is the same 404 as a missing or foreign one. */
+const offerChatRead = (read: (id: string, viewerId: string, markRead: boolean) => Promise<OfferChat>) =>
+  asyncHandler(async (req: Request, res: Response) => {
+    const account = await offerChatReader(req, res);
+    if (!account) return;
+    const id = uuidShape.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(404).json({ error: "Chat not found.", code: "not_found" });
+      return;
+    }
+    const query = offerChatReadQuerySchema.safeParse(req.query);
+    if (!query.success) {
+      res.status(400).json({ error: "Invalid query parameters.", code: "invalid_request" });
+      return;
+    }
+    try {
+      res.json(await offerChatJson(await read(id.data, account.id, query.data.mark_read !== "false")));
+    } catch (e) {
+      if (!sendOfferChatError(res, e)) throw e;
+    }
+  });
+
+api.get("/offer-chats/:id", offerChatRead((offerId, viewerId, markRead) => readOfferChat({ offerId, viewerId, markRead })));
+api.get("/orders/:id/offer-chat", offerChatRead((orderId, viewerId) => readOfferChatOfOrder({ orderId, viewerId })));
+
+api.post("/offer-chats/:id/messages", asyncHandler(async (req: Request, res: Response) => {
+  const account = await sellerFromSessionBearer(req);
+  if (!account) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  const id = uuidShape.safeParse(req.params.id);
+  if (!id.success) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
+  const parsed = offerMessageSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  try {
+    const message = await sendOfferMessage({ offerId: id.data, senderId: account.id, body: parsed.data.body });
+    res.status(201).json({ message });
+  } catch (e) {
+    if (!sendOfferChatError(res, e)) throw e;
+  }
 }));
 
 // §2 — POST /api/offers — the buyer's opening move (and re-open after a

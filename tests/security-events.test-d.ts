@@ -77,6 +77,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       // THI-4939 PR 3a (price-offer web routes spec): read/write limiter
       // slugs — one per route shape.
       | "/api/offers"
+      | "/api/offer-chats"
       | "/api/offers/:id/respond"
       | "/api/offers/fee-preview"
       | "/api/me/offer-settings"
@@ -131,6 +132,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/me/external-identities/:id",
       "/api/ebay-compliance",
       "/api/offers",
+      "/api/offer-chats",
       "/api/offers/:id/respond",
       "/api/offers/fee-preview",
       "/api/me/offer-settings",

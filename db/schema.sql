@@ -1938,6 +1938,34 @@ CREATE TABLE IF NOT EXISTS offer_buyer_quota (
   PRIMARY KEY (buyer_id, day)
 );
 
+-- The chat an offer opens (docs/specs/offer-chats.md): text between the buyer and
+-- the seller of one item before there is an order. Additive only. A chat is the
+-- pair (item_id, buyer_id) and exists while item_offers has a row for it, which
+-- src/offer-chats.ts checks on every read and send; sender_role is derived there,
+-- never client-supplied. Bodies are stored as written and masked on read until
+-- the pair has an order, whose own thread (order_messages) then takes over.
+CREATE TABLE IF NOT EXISTS offer_messages (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id     UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  buyer_id    UUID NOT NULL REFERENCES sellers(id),  -- sellers IS the accounts table
+  sender_id   UUID NOT NULL REFERENCES sellers(id),
+  sender_role TEXT NOT NULL CHECK (sender_role IN ('buyer','seller')),
+  body        TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 2000),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS offer_messages_chat_idx
+  ON offer_messages (item_id, buyer_id, created_at DESC);
+-- Each party's private read position; never exposed to the other one.
+CREATE TABLE IF NOT EXISTS offer_chat_reads (
+  item_id           UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  buyer_id          UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  reader_account_id UUID NOT NULL REFERENCES sellers(id) ON DELETE CASCADE,
+  last_read_at      TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (item_id, buyer_id, reader_account_id)
+);
+-- The seller's side of the chat list (buyers have item_offers_buyer_idx).
+CREATE INDEX IF NOT EXISTS item_offers_seller_idx ON item_offers (seller_id, created_at DESC);
+
 -- Seller standing rules (decided product parameters, CEO 2026-12-21): floor
 -- price X → buyer moves below X auto-reject instantly; auto-accept ≥ Y →
 -- instant accept + payment window. Both are money amounts in ONE currency

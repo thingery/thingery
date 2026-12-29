@@ -82,6 +82,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/offer-chats"
       | "/api/offers/:id/respond"
       | "/api/offers/fee-preview"
+      | "/api/orders/:id/shipping-suggestion"
       | "/api/me/offer-settings"
       // Password-reset spec (docs/specs/password-reset.md): request + use
       // limiter slugs (per-IP caps on both endpoints).
@@ -139,6 +140,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/offer-chats",
       "/api/offers/:id/respond",
       "/api/offers/fee-preview",
+      "/api/orders/:id/shipping-suggestion",
       "/api/me/offer-settings",
       "/api/forgot-password",
       "/api/reset-password",

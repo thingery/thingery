@@ -29,7 +29,9 @@ import {
 import {
   createCheckoutSession,
   createRefundForOrder,
+  chargeTotalCents,
   expireCheckoutSession,
+  expireCheckoutSessionStrict,
   getCheckoutPaymentStatus,
   getStripe,
 } from "./stripe.js";
@@ -245,6 +247,37 @@ export function cardOnlyOrderability(
     return { orderable: true, reason: null, channel: "paypal_direct" };
   }
   return { orderable: false, reason: paymentsBlocker, channel: null };
+}
+
+/** The buyer-paid shipping quote for a Stripe shipping order (spec §1–§2) —
+ *  ONE call shape for order creation and for a pre-payment address change
+ *  (THI-6255), so both price the same parcel the same way. Never throws:
+ *  every unmet condition, and even a code bug, is flat mode with a reason. */
+async function quoteStripeShipping(
+  cfg: OrderFlowConfig,
+  orderId: string,
+  listing: { seller_id: string; currency: string } & Parameters<typeof listingParcel>[0],
+  buyerAddress: ShippingAddress | undefined,
+): Promise<ShippingQuoteOutcome> {
+  const sellerOrigin = await getSellerDefaultOrigin(listing.seller_id);
+  try {
+    return await resolveShippingQuote({
+      paymentMode: "stripe",
+      fulfillment: "shipping",
+      orderCurrency: listing.currency,
+      ...listingParcel(listing),
+      buyerAddress: (buyerAddress ?? {}) as Record<string, unknown>,
+      sellerOrigin,
+      easypostEnabled: cfg.shippingEnabled,
+      labelMaxCostCents: cfg.labelMaxCostCents,
+      quoteTimeoutMs: cfg.shippingQuoteTimeoutMs,
+    });
+  } catch (e) {
+    // resolveShippingQuote contains every provider outcome; this catch is
+    // defense in depth — an exceptional bug still cannot fail the order.
+    console.error(`[order ${orderId}] shipping quote threw unexpectedly — flat fallback: ${(e as Error).message}`);
+    return { mode: "flat", reason: "quote_failed" };
+  }
 }
 
 // Quote-path rate limit (spec docs/specs/order-create-rate-limit.md): every
@@ -563,26 +596,7 @@ export async function createOrder(
     // data (§1, PII minimization).
     let labelQuoteAmountCents = 0;
     if (mode === "stripe" && fulfillment === "shipping") {
-      const sellerOrigin = await getSellerDefaultOrigin(row.seller_id);
-      let outcome: ShippingQuoteOutcome;
-      try {
-        outcome = await resolveShippingQuote({
-          paymentMode: mode,
-          fulfillment,
-          orderCurrency: row.currency,
-          ...listingParcel(row),
-          buyerAddress: (input.shippingAddress ?? {}) as Record<string, unknown>,
-          sellerOrigin,
-          easypostEnabled: cfg.shippingEnabled,
-          labelMaxCostCents: cfg.labelMaxCostCents,
-          quoteTimeoutMs: cfg.shippingQuoteTimeoutMs,
-        });
-      } catch (e) {
-        // resolveShippingQuote contains every provider outcome; this catch is
-        // defense in depth — an exceptional bug still cannot fail the order.
-        console.error(`[order ${order.id}] shipping quote threw unexpectedly — flat fallback: ${(e as Error).message}`);
-        outcome = { mode: "flat", reason: "quote_failed" };
-      }
+      const outcome = await quoteStripeShipping(cfg, order.id, row, input.shippingAddress);
       if (outcome.mode === "label_quote") {
         // §3: quote mode supersedes the flat amount — it is not charged, not
         // in the payout base, and the charge/refund helpers read the split
@@ -1100,6 +1114,184 @@ export async function shareShippingAddress(orderId: string, buyerId: string): Pr
   if (!current) throw new OrderFlowError("not_found", "Order not found.");
   if (!current.shipping_address_shared_at) throw consentClosedError(current.status);
   return current;
+}
+
+/** Stripe refuses a Checkout session that expires in under 30 minutes; the
+ *  replacement session ends at the order's unchanged payment deadline, so an
+ *  address change needs this much of the window left (margin for the call). */
+const SESSION_REPLACE_MIN_WINDOW_MS = 35 * 60_000;
+
+/**
+ * The buyer answers a carrier address suggestion that an offer acceptance
+ * kept on their behalf (THI-6255; the record carries awaiting_buyer). Only
+ * while the order is pending and unpaid.
+ *
+ * keep — clears the marker; address, amounts and Checkout session untouched.
+ * use  — ships to the suggestion: address + verification (suggested/accepted,
+ *        original check time), a fresh shipping quote for the new address
+ *        (same call as order creation), and — on Stripe orders — a NEW
+ *        Checkout session for the new total, all in ONE transaction that
+ *        holds the order row lock.
+ *
+ * Money safety on `use`: the old session is expired STRICTLY, after the new
+ * one exists and before anything is committed. Stripe expires only `open`
+ * sessions and an expired session can never be paid, so either the old
+ * session is dead and the row moves to the new session and totals, or it was
+ * paid/unclear — then the new session is expired, the transaction rolls back
+ * and the order is exactly as it was (order_already_paid). A payment can
+ * therefore never settle an order whose address or amounts differ from what
+ * that payment's session charged. Events carry amounts and reasons only.
+ */
+export async function resolveShippingSuggestion(input: {
+  orderId: string;
+  buyerId: string;
+  choice: "use" | "keep";
+}): Promise<void> {
+  const cfg = orderFlowConfig();
+  const db = await pool.connect();
+  // A replacement session that exists while the old one is still payable:
+  // if nothing gets committed it must be expired again (see the catch).
+  let orphanReplacementId: string | null = null;
+  try {
+    await db.query("BEGIN");
+    const found = await db.query<
+      OrderRow & {
+        item_title: string; listing_shipping_price_cents: number;
+        shipping_tier: string; weight_grams: number | null; dimensions_mm: string | null;
+      }
+    >(
+      `SELECT o.*, i.title AS item_title, i.shipping_price_cents AS listing_shipping_price_cents,
+              i.shipping_tier, i.weight_grams, i.dimensions_mm
+         FROM orders o JOIN items i ON i.id = o.item_id
+        WHERE o.id = $1
+          FOR UPDATE OF o`,
+      [input.orderId],
+    );
+    const order = found.rows[0];
+    // Buyer only — the seller (and everyone else) gets the same not_found.
+    if (!order || order.buyer_id !== input.buyerId) throw new OrderFlowError("not_found", "Order not found.");
+    if (order.status !== "pending") {
+      throw new OrderFlowError("order_not_pending", "This order is no longer awaiting payment; its address can no longer be changed here.");
+    }
+    const record = order.shipping_verification;
+    if (!record || record.status !== "suggested" || !("kept" in record) || record.awaiting_buyer !== true) {
+      throw new OrderFlowError("no_pending_suggestion", "This order has no address suggestion waiting for your answer.");
+    }
+    const previousTotalCents = chargeTotalCents(order);
+
+    if (input.choice === "keep") {
+      await db.query(
+        "UPDATE orders SET shipping_verification = shipping_verification - 'awaiting_buyer', updated_at = now() WHERE id = $1",
+        [order.id],
+      );
+      await db.query(
+        `INSERT INTO order_events (order_id, event_type, actor_type, actor_id, reason, payload)
+         VALUES ($1, 'shipping_suggestion_resolved', 'buyer', $2, 'keep', $3::jsonb)`,
+        [order.id, input.buyerId, JSON.stringify({ total_cents: previousTotalCents })],
+      );
+      await db.query("COMMIT");
+      return;
+    }
+
+    const address = record.suggestion;
+    const accepted: ShippingVerificationRecord = { status: "suggested", accepted: true, checked_at: record.checked_at };
+    let labelQuote = order.label_quote;
+    let shippingPriceCents = order.shipping_price_cents;
+    let checkoutSessionId = order.checkout_session_id;
+
+    if (order.payment_mode === "stripe") {
+      const stripe = getStripe();
+      if (!stripe) throw new OrderFlowError("payments_not_configured", "Stripe payments are not configured on this deployment.");
+      if (!order.checkout_session_id) {
+        throw new OrderFlowError("inconsistent_state", "Pending card order has no checkout session; refusing to change it.");
+      }
+      // Same paid-check as cancel (F2): paid, processing or unreadable all refuse.
+      if ((await getCheckoutPaymentStatus(order.checkout_session_id, stripe)) !== "unpaid") {
+        throw new OrderFlowError("order_already_paid", "Payment for this order is already under way; the address can no longer be changed here.");
+      }
+      if (!order.payment_deadline || order.payment_deadline.getTime() - Date.now() < SESSION_REPLACE_MIN_WINDOW_MS) {
+        throw new OrderFlowError("payment_window_closing", "Too little of the payment window is left to change the address; pay with the current address or place a new offer.");
+      }
+
+      const outcome = await quoteStripeShipping(cfg, order.id, order, address);
+      if (outcome.mode === "label_quote") {
+        labelQuote = outcome.quote;
+        shippingPriceCents = 0; // §3: quote mode supersedes the flat amount
+        await db.query(
+          `INSERT INTO order_events (order_id, event_type, actor_type, actor_id, reason, payload)
+           VALUES ($1, 'label_quote_created', 'system', NULL, 'buyer_paid_quote', $2::jsonb)`,
+          [order.id, JSON.stringify({ carrier: outcome.quote.carrier, amount_cents: outcome.quote.amount_cents })],
+        );
+      } else {
+        // Flat mode. An order that was already flat keeps its snapshot; one
+        // leaving quote mode stored 0 there, so the listing's flat price —
+        // what order creation would snapshot today — is the only source.
+        if (order.label_quote) shippingPriceCents = order.listing_shipping_price_cents;
+        labelQuote = null;
+        await db.query(
+          `INSERT INTO order_events (order_id, event_type, actor_type, actor_id, reason, payload)
+           VALUES ($1, 'label_quote_fallback', 'system', NULL, $2, $3::jsonb)`,
+          [order.id, outcome.reason, JSON.stringify({ reason: outcome.reason })],
+        );
+      }
+
+      // New session first (the buyer has no URL to it yet), then kill the old
+      // one; only a dead old session lets the row move. The fee is the stored
+      // one — the item price did not change.
+      const session = await createCheckoutSession(
+        {
+          orderId: order.id,
+          item: { title: order.item_title, currency: order.currency, price_cents: order.price_cents },
+          shippingPriceCents,
+          labelQuoteAmountCents: labelQuote?.amount_cents ?? 0,
+          buyerProtectionFeeCents: order.buyer_protection_fee_cents,
+          expiresAt: order.payment_deadline,
+          baseUrl: (process.env.PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/$/, ""),
+          replacesSessionId: order.checkout_session_id,
+        },
+        stripe,
+      );
+      orphanReplacementId = session.id;
+      if (!(await expireCheckoutSessionStrict(order.checkout_session_id, stripe))) {
+        throw new OrderFlowError("order_already_paid", "Payment for this order is already under way; the address can no longer be changed here.");
+      }
+      // The old session is dead: from here the replacement is the order's only
+      // payable session and is kept even if the commit below fails — a retry
+      // resolves to this same session (idempotency key) and finishes the move.
+      orphanReplacementId = null;
+      checkoutSessionId = session.id;
+    }
+
+    await db.query(
+      `UPDATE orders SET shipping_address = $2::jsonb, shipping_verification = $3::jsonb, label_quote = $4::jsonb,
+              shipping_price_cents = $5, checkout_session_id = $6, updated_at = now()
+        WHERE id = $1`,
+      [
+        order.id, JSON.stringify(address), JSON.stringify(accepted),
+        labelQuote === null ? null : JSON.stringify(labelQuote), shippingPriceCents, checkoutSessionId,
+      ],
+    );
+    await db.query(
+      `INSERT INTO order_events (order_id, event_type, actor_type, actor_id, reason, payload)
+       VALUES ($1, 'shipping_suggestion_resolved', 'buyer', $2, 'use', $3::jsonb)`,
+      [
+        order.id, input.buyerId,
+        JSON.stringify({
+          previous_total_cents: previousTotalCents,
+          total_cents: chargeTotalCents({ ...order, label_quote: labelQuote, shipping_price_cents: shippingPriceCents }),
+        }),
+      ],
+    );
+    await db.query("COMMIT");
+  } catch (err) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    // The old session is still payable and the row still points at it: the
+    // replacement must not stay payable next to it.
+    if (orphanReplacementId) await expireCheckoutSession(orphanReplacementId);
+    throw err;
+  } finally {
+    db.release();
+  }
 }
 
 export async function cancelOrder(orderId: string, actorId: string, reason?: string): Promise<OrderRow> {

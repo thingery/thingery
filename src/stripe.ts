@@ -132,6 +132,12 @@ export interface CheckoutSessionInput {
   buyerProtectionFeeCents: number;
   expiresAt: Date; // payment deadline
   baseUrl: string;
+  /** THI-6255: this session REPLACES an earlier one for the same order (the
+   *  buyer changed the address before paying, so the total may differ). The
+   *  default idempotency key is one-per-order and would replay the old
+   *  session; a replacement is keyed on the session it supersedes plus the
+   *  shipping amounts, so a retried replacement still resolves to one session. */
+  replacesSessionId?: string;
 }
 
 export async function createCheckoutSession(
@@ -219,7 +225,11 @@ export async function createCheckoutSession(
       success_url: `${input.baseUrl}/order/${input.orderId}`,
       cancel_url: `${input.baseUrl}/order/${input.orderId}?canceled=1`,
     },
-    { idempotencyKey: `checkout:${input.orderId}` },
+    {
+      idempotencyKey: input.replacesSessionId
+        ? `checkout:${input.orderId}:replaces:${input.replacesSessionId}:${input.shippingPriceCents}:${input.labelQuoteAmountCents ?? 0}`
+        : `checkout:${input.orderId}`,
+    },
   );
 }
 
@@ -229,6 +239,25 @@ export async function expireCheckoutSession(
   stripe: Stripe = getStripe() ?? undefined!,
 ): Promise<void> {
   await stripe.checkout.sessions.expire(sessionId).catch(() => undefined);
+}
+
+/** Strict expiry (THI-6255): true only when the session can no longer be
+ *  paid — Stripe expired it now, or it had already expired. Stripe refuses to
+ *  expire a session that is not `open`; a refusal on anything but an
+ *  already-expired session (paid, or unreadable) is false, and the caller
+ *  must then change nothing. Unlike expireCheckoutSession this never swallows
+ *  the outcome: replacing a session is only safe once the old one is dead. */
+export async function expireCheckoutSessionStrict(
+  sessionId: string,
+  stripe: Stripe = getStripe() ?? undefined!,
+): Promise<boolean> {
+  try {
+    await stripe.checkout.sessions.expire(sessionId);
+    return true;
+  } catch {
+    const session = await stripe.checkout.sessions.retrieve(sessionId).catch(() => null);
+    return session?.status === "expired";
+  }
 }
 
 /** Paid-check (THI-8 F2): the authority cancel paths consult before cancelling. */

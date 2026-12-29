@@ -11,7 +11,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 import { renderOrderEmail } from "../src/notify/templates.js";
-import { MAX_NEW_CHATS_PER_BUYER_PER_DAY, MESSAGES_PER_OFFER_CHAT_PER_SENDER, messageSeller, sendOfferMessage } from "../src/offer-chats.js";
+import { MAX_NEW_CHATS_PER_BUYER_PER_DAY, MESSAGE_EMAIL_DELAY_MINUTES, MESSAGES_PER_OFFER_CHAT_PER_SENDER, messageSeller, sendOfferMessage } from "../src/offer-chats.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { mountApiRoutes } from "../src/routes.js";
 
@@ -266,8 +266,9 @@ describe.skipIf(!available)("offer chats", () => {
     post("/api/offer-chats", { item_id: about, body }, bearer(who));
   const notices = async (who: string) =>
     (
-      await db.query<{ event_type: string; payload: Record<string, string>; read_at: Date | null; to_email: string; subject: string }>(
-        `SELECT n.event_type, n.payload, n.read_at, e.to_email, e.subject
+      await db.query<{ event_type: string; payload: Record<string, string>; read_at: Date | null; to_email: string; subject: string; status: string; wait: number }>(
+        `SELECT n.event_type, n.payload, n.read_at, e.to_email, e.subject, e.status,
+                EXTRACT(EPOCH FROM e.next_attempt_at - e.created_at)::int / 60 AS wait
            FROM notifications n JOIN email_outbox e ON e.notification_id = n.id
           WHERE n.recipient_id = $1 AND n.event_type LIKE '%.message_received' ORDER BY n.created_at`,
         [who],
@@ -369,6 +370,8 @@ describe.skipIf(!available)("offer chats", () => {
       payload: { chat_id: id, item_id: item, item_title: `Chat item ${tag}` },
       read_at: null,
       to_email: `${tag}-seller-${n}@example.test`,
+      status: "pending",
+      wait: MESSAGE_EMAIL_DELAY_MINUTES,
     });
     expect(JSON.stringify(notice)).not.toContain("secret");
     expect(await notices(buyer)).toEqual([]);
@@ -376,8 +379,10 @@ describe.skipIf(!available)("offer chats", () => {
     // Opening the chat reads the notice, and the next message is news again.
     await get(`/api/offer-chats/${id}`, seller);
     expect((await notices(seller))[0].read_at).not.toBeNull();
+    // Read before the email left, so it never does.
+    expect((await notices(seller))[0].status).toBe("skipped");
     await say(id, "three", buyer);
-    expect(await notices(seller)).toHaveLength(2);
+    expect((await notices(seller)).map(({ status }) => status)).toEqual(["skipped", "pending"]);
     // So is one that follows their own answer.
     await say(id, "answer", seller);
     await say(id, "four", buyer);

@@ -26,6 +26,8 @@ import { logSecurityEvent } from "./security-events.js";
 export const MESSAGES_PER_OFFER_CHAT_PER_SENDER = 30;
 /** Chats one buyer can start with a message per day; offers have their own daily cap. */
 export const MAX_NEW_CHATS_PER_BUYER_PER_DAY = 10;
+/** A message read within this time sends no email, so a live conversation sends none. */
+export const MESSAGE_EMAIL_DELAY_MINUTES = 5;
 const PREVIEW_CHARS = 120;
 
 export type OfferChatErrorCode = "not_found" | "forbidden" | "rate_limited" | "validation";
@@ -309,11 +311,18 @@ async function readPair(
            SET last_read_at = GREATEST(offer_chat_reads.last_read_at, EXCLUDED.last_read_at)`,
         [...key, viewerId, seen.rows[0].at],
       );
-      // The chat is open in front of them, so its message notices have done their job.
+      // The chat is open in front of them, so its message notices have done their job, and an email
+      // still waiting is not needed. One being sent right now is locked: skipped, not waited for.
       await db.query(
-        `UPDATE notifications SET read_at = now()
-          WHERE recipient_id = $1 AND read_at IS NULL AND event_type LIKE '%.message_received'
-            AND payload->>'chat_id' = $2`,
+        `WITH seen AS (
+           UPDATE notifications SET read_at = now()
+            WHERE recipient_id = $1 AND read_at IS NULL AND event_type LIKE '%.message_received'
+              AND payload->>'chat_id' = $2
+           RETURNING id
+         )
+         UPDATE email_outbox SET status = 'skipped', last_error = 'skipped:read'
+          WHERE id IN (SELECT e.id FROM email_outbox e JOIN seen ON seen.id = e.notification_id
+                        WHERE e.status = 'pending' FOR UPDATE OF e SKIP LOCKED)`,
         [viewerId, summary.rows[0].id],
       );
     }
@@ -504,6 +513,7 @@ async function notifyMessage(
     subject: `New message about ${recipient.title.slice(0, 80)} — Thingery`,
     dedupeKey: `${role}.message_received:${ids.messageId}`,
     payload: { chat_id: ids.chatId, item_id: pair.item_id, item_title: recipient.title },
+    emailDelayMinutes: MESSAGE_EMAIL_DELAY_MINUTES,
     client: db,
   });
 }

@@ -22,7 +22,8 @@ to each other once an order existed.
   and the buyer makes a new offer, the chat opens again.
 - The other party gets a notification and an email when they are written to, once per run of
   messages: opening the chat or answering ends the run. Neither carries the message. Opening the
-  chat marks its notifications read. The email follows the account's order-email preference.
+  chat marks its notifications read. The email waits 5 minutes and is not sent if the chat is
+  opened first, so a live conversation sends none. It follows the account's order-email preference.
 - Phone numbers, emails, links and handles are covered with `•••` in every payload until there is an
   order, for the sender too. The stored text is what was written.
 - Unread counts what the other party did since the viewer last opened the chat: messages, offers and

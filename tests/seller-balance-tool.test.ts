@@ -186,6 +186,8 @@ describe.skipIf(!available)("get_seller_balance (DB)", () => {
     expect(body.manual_payout_minimum_eur).toBe(0); // off at launch (§S5)
     const base = (process.env.PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/$/, "");
     expect(body.balance_url).toBe(`${base}/account/balance`);
+    // Bank details stay on the session-authenticated page; agents never get them.
+    expect(body).not.toHaveProperty("payout_destination");
     // The note carries the standing board decision's phrasing.
     expect(body.note).toMatch(/entire available balance/);
     expect(body.note).toMatch(/balance page/);

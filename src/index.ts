@@ -29,6 +29,7 @@ import { startOffersSweepTimer } from "./offers-sweep.js";
 import { startReputationSweepTimer } from "./reputation-sweep.js";
 import { startNotifyFanoutTimer } from "./notify/fanout.js";
 import { startNotifyDeliveryTimer } from "./notify/delivery.js";
+import { startPushTimer } from "./notify/push.js";
 import { startNotifyDigestTimer } from "./notify/digest.js";
 import { startReportReviewBackfillTimer } from "./report-review-backfill.js";
 import { buildMailer } from "./mailer.js";
@@ -307,6 +308,8 @@ function runHttp(): void {
     // Delivery sweep: walks email_outbox pending→sent|skipped|dead. Claims
     // nothing while NOTIFY_EMAIL_ENABLED=false (dark deploy — THI-760 §4).
     startNotifyDeliveryTimer(notifyConfig(), buildMailer());
+    // Push notifications: off until WEB_PUSH_PRIVATE_KEY is set.
+    startPushTimer();
     // Review-notify backfill (spec docs/specs/item-reports.md §backfill):
     // bounded retry for open reports with NULL board_issue_ref — attempts,
     // backoff, dead-letter, staleness cutoff. Claims nothing while the

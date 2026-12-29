@@ -57,12 +57,14 @@ export type ServerJob =
   | "notify-fanout"
   | "notify-digest"
   | "notify-delivery"
+  | "notify-push"
   | "report-review-backfill"
   | "sync";
 const SERVER_JOBS: readonly ServerJob[] = [
   "notify-fanout",
   "notify-digest",
   "notify-delivery",
+  "notify-push",
   "report-review-backfill",
   "sync",
 ];

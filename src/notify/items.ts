@@ -11,6 +11,7 @@
 
 import { pool } from "../db.js";
 import type { PoolClient } from "pg";
+import { queuePush } from "./push.js";
 import { templateKeyFor } from "./templates.js";
 
 /** Plan one notification + one outbox email. At-most-once per dedupe_key.
@@ -62,6 +63,7 @@ export async function planAccountNotification(p: {
        ON CONFLICT (dedupe_key) DO NOTHING`,
       [notif.rows[0].id, p.toEmail ?? "", p.subject, templateKeyFor(p.eventType), JSON.stringify(p.payload), `${notif.rows[0].id}`, p.emailDelayMinutes ?? 0],
     );
+    await queuePush(client, notif.rows[0].id, p);
     if (own) await client.query("COMMIT");
     return notif.rows[0].id;
   } catch (err) {

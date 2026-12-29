@@ -71,6 +71,9 @@ import { renderEmailVerification, renderPasswordReset } from "./notify/templates
 import { parseNotificationPrefs, sanitizePrefsUpdate } from "./notify/prefs.js";
 import { verifyDigestUnsubscribeToken } from "./notify/digest.js";
 import { planAccountNotification } from "./notify/items.js";
+import { PUSH_LOCALES } from "./notify/push-messages.js";
+import { deletePushSubscription, savePushSubscription } from "./notify/push.js";
+import { isValidPushTarget } from "./notify/web-push.js";
 import { planPaypalHandleChangeEmail } from "./notify/seller-security.js";
 import { subjectSafe } from "./notify/templates.js";
 import { chatTurn, chatConfigured, resolveReplyLocale, LOCALE_TAG_RE, type ChatMessage } from "./chat.js";
@@ -204,7 +207,7 @@ import {
 } from "./reviews.js";
 import crypto from "node:crypto";
 import { pool } from "./db.js";
-import { orderFlowConfig, envValue } from "./config.js";
+import { orderFlowConfig, envValue, webPushConfig } from "./config.js";
 import { resolveCategory, categoryFilterNames } from "./categories.js";
 import { runShopManually } from "./sync/scheduler.js";
 import { stepAvailability, type AvailState } from "./sync/state-machine.js";
@@ -263,6 +266,14 @@ export const adminAttemptLimiter = new RateLimiter(10, 60 * 60_000); // 10 admin
 // route on the session API gets a cap — 240/h per account is far above any
 // human poller while keeping scripted abuse bounded.
 const notificationsLimiter = new RateLimiter(240, 60 * 60_000);
+// A device confirms itself about once per visit, and is turned on or off by hand.
+const pushDevicesLimiter = new RateLimiter(60, 60 * 60_000);
+const pushDeviceSchema = z.object({
+  endpoint: z.string().min(1).max(1000),
+  p256dh: z.string().max(100),
+  auth: z.string().max(50),
+  locale: z.enum(PUSH_LOCALES).default("en"),
+});
 // THI-760 Phase 2 / THI-780: preference reads/writes — 60/h per account is
 // far above any human settings page while bounding scripted churn (the
 // PATCH is a profile write, so it gets its own bucket, not the read bucket).
@@ -1718,6 +1729,55 @@ api.post("/notifications/read-all", asyncHandler(async (req: Request, res: Respo
     [seller.id],
   );
   res.json({ ok: true, updated: updated.rows.length });
+}));
+
+// Push notifications (docs/specs/push-notifications.md): the key a browser subscribes with (null
+// while the feature is off), and turning this device on or off for the session's account.
+api.get("/push", (_req: Request, res: Response) => {
+  res.json({ public_key: webPushConfig()?.publicKey ?? null });
+});
+
+async function pushDeviceOwner(req: Request, res: Response): Promise<string | null> {
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to manage notifications." });
+    return null;
+  }
+  if (!pushDevicesLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/push/devices" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return null;
+  }
+  return seller.id;
+}
+
+api.post("/push/devices", asyncHandler(async (req: Request, res: Response) => {
+  const accountId = await pushDeviceOwner(req, res);
+  if (!accountId) return;
+  if (!webPushConfig()) {
+    res.status(503).json({ error: "Push notifications are not available." });
+    return;
+  }
+  const device = pushDeviceSchema.safeParse(req.body);
+  if (!device.success || !isValidPushTarget(device.data)) {
+    res.status(400).json({ error: "This browser's push address is not supported." });
+    return;
+  }
+  await savePushSubscription(accountId, device.data, device.data.locale);
+  res.status(201).json({ ok: true });
+}));
+
+// Uniform answer: whether the address was the caller's, someone else's or unknown is not told.
+api.delete("/push/devices", asyncHandler(async (req: Request, res: Response) => {
+  const accountId = await pushDeviceOwner(req, res);
+  if (!accountId) return;
+  const device = pushDeviceSchema.pick({ endpoint: true }).safeParse(req.body);
+  if (!device.success) {
+    res.status(400).json({ error: "endpoint is required." });
+    return;
+  }
+  await deletePushSubscription(accountId, device.data.endpoint);
+  res.json({ ok: true });
 }));
 
 // THI-760 Phase 2 / THI-780 (plan §5): notification preferences, stored in

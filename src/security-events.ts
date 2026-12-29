@@ -58,6 +58,7 @@ export type SecurityEventRoute =
   // Order-reviews spec PR 3: review-report limiter 429s (shared bucket).
   | "/api/reviews/:id/report"
   | "/api/notifications/read-all"
+  | "/api/push/devices"
   // THI-780 (THI-760 Phase 2): preferences limiter 429s.
   | "/api/me/preferences"
   // THI-780 PR 2: digest one-click unsubscribe limiter 429s.

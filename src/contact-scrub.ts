@@ -155,6 +155,36 @@ export function screenDisplayName(text: string): ContactScrubHit | null {
 export const DISPLAY_NAME_CONTACT_MESSAGE =
   "Names can't include contact details — please use the name you go by.";
 
+/** What a masked contact detail reads as. Language-neutral: it lands inside the sender's own text. */
+export const CONTACT_MASK = "•••";
+
+// A link typed without http or www. Endings that are also everyday words ("great.it works", with
+// the space forgotten) count only when a path follows.
+const BARE_LINK =
+  /\b(?:[a-z0-9-]+\.)+(?:(?:com|net|org|io|gg|app|link|shop|info|eu|pt|fr|uk|pl)\b(?:\/\S*)?|[a-z]{2,}\/\S+)/gi;
+
+// "30.12.2026 18": two people arranging a day, not a phone number.
+const DATE = /^(?:\d{1,2}[-. ]\d{1,2}[-. ]20\d\d|20\d\d-\d{1,2}-\d{1,2})(?:\s+\d{1,2})?$/;
+
+/**
+ * Private text between two people who have no order yet (src/offer-chats.ts): the phone numbers,
+ * emails, links and handles are covered and the rest stays. Unlike the public fields above it is
+ * masked, not refused, and an app's name alone is left as it is. Text with nothing to hide is
+ * returned exactly as written; otherwise the answer is the folded form the rules matched on.
+ */
+export function maskContactInfo(raw: string): string {
+  const text = foldForScreening(raw);
+  const masked = text
+    .replace(new RegExp(URL.source, "gi"), CONTACT_MASK)
+    .replace(new RegExp(EMAIL.source, "g"), CONTACT_MASK)
+    .replace(BARE_LINK, CONTACT_MASK)
+    .replace(PHONE, (run) =>
+      run.replace(/\D/g, "").length >= 7 && !DATE.test(run) ? CONTACT_MASK : run,
+    )
+    .replace(new RegExp(HANDLE.source, "g"), (handle) => handle.replace(/@\w+/, CONTACT_MASK));
+  return masked === text ? raw : masked;
+}
+
 // THI-442 rider W1: reference_images are http(s) URLs by construction, so
 // the text-field URL rule would reject all of them — the contact risk is a
 // URL whose host/path IS a contact channel (messaging/meeting deep links,

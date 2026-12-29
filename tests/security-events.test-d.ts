@@ -30,6 +30,8 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       | "/api/items/:id/images/order" // THI-308 PR 4: reorder-route limiter
       | "/api/chat"
       | "/api/chat/history"
+      | "/api/chat/threads"
+      | "/api/chat/threads/:id"
       | "/api/me/llm-credential"
       | "/api/me/chatgpt/connect" // THI-193 PR-2: connect rate-limit log line
       // THI-439 §6.3: wanted-write limiter slugs (one per write route).
@@ -77,6 +79,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       // THI-4939 PR 3a (price-offer web routes spec): read/write limiter
       // slugs — one per route shape.
       | "/api/offers"
+      | "/api/offer-chats"
       | "/api/offers/:id/respond"
       | "/api/offers/fee-preview"
       | "/api/me/offer-settings"
@@ -109,6 +112,8 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/items/:id/images/order",
       "/api/chat",
       "/api/chat/history",
+      "/api/chat/threads",
+      "/api/chat/threads/:id",
       "/api/me/llm-credential",
       "/api/me/chatgpt/connect",
       "/api/wanted",
@@ -131,6 +136,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       "/api/me/external-identities/:id",
       "/api/ebay-compliance",
       "/api/offers",
+      "/api/offer-chats",
       "/api/offers/:id/respond",
       "/api/offers/fee-preview",
       "/api/me/offer-settings",

@@ -74,7 +74,19 @@ import { planAccountNotification } from "./notify/items.js";
 import { planPaypalHandleChangeEmail } from "./notify/seller-security.js";
 import { subjectSafe } from "./notify/templates.js";
 import { chatTurn, chatConfigured, resolveReplyLocale, LOCALE_TAG_RE, type ChatMessage } from "./chat.js";
-import { appendChatTurn, clearChatHistory, loadChatHistory } from "./chat-history.js";
+import {
+  listOfferChats, OfferChatError, readOfferChat, readOfferChatOfOrder, sendOfferMessage, type OfferChat,
+} from "./offer-chats.js";
+import { MAX_MESSAGE_BODY_CHARS } from "./order-messages.js";
+import {
+  appendChatTurn,
+  clearChatHistory,
+  deleteChat,
+  listChats,
+  loadChat,
+  loadChatHistory,
+  ownsChat,
+} from "./chat-history.js";
 import { chatLimits, dailyTokenBudget } from "./chat-limits.js";
 import {
   draftListing,
@@ -308,6 +320,8 @@ const paypalSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 const offersReadLimiter = new RateLimiter(240, 60 * 60_000);
 const offersWriteLimiter = new RateLimiter(10, 60 * 60_000);
 const offerSettingsLimiter = new RateLimiter(60, 60 * 60_000);
+// Opening the inbox or a chat reads this, and an open chat reads it again after each move.
+const offerChatsReadLimiter = new RateLimiter(600, 60 * 60_000);
 // THI-6217: the offer form's fee quote is called while the buyer types
 // (debounced client-side) — one indexed SELECT, nothing written. Its own
 // bucket (600/h per account, ~10/min) so typing never spends the offer inbox's
@@ -2035,6 +2049,106 @@ api.get("/offers/fee-preview", asyncHandler(async (req: Request, res: Response) 
   res.json(quote);
 }));
 
+// --- the chat an offer opens (docs/specs/offer-chats.md) ---------------------
+
+const OFFER_CHATS_LISTED = 100;
+const offerChatReadQuerySchema = z.object({ mark_read: z.enum(["true", "false"]).optional() });
+const offerMessageSchema = z.object({ body: z.string().min(1).max(MAX_MESSAGE_BODY_CHARS) });
+
+function sendOfferChatError(res: Response, e: unknown): boolean {
+  if (!(e instanceof OfferChatError)) return false;
+  const status = { not_found: 404, forbidden: 409, rate_limited: 429, validation: 400 }[e.code];
+  res.status(status).json({ error: e.message, code: e.code });
+  return true;
+}
+
+/** The reader of an offer chat, or null once the refusal has been sent. */
+async function offerChatReader(req: Request, res: Response) {
+  const account = await sellerFromCookieOrBearer(req);
+  if (!account) {
+    res.status(401).json({ error: "Missing or invalid session (cookie or thgs_ bearer).", code: "session_required" });
+    return null;
+  }
+  if (!offerChatsReadLimiter.allow(`seller:${account.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offer-chats" }, { sellerId: account.id });
+    res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
+    return null;
+  }
+  res.set("Cache-Control", "no-store");
+  return account;
+}
+
+async function offerChatJson({ chat, offers, messages }: OfferChat) {
+  const now = Date.now();
+  return {
+    chat,
+    offers: await Promise.all(
+      offers.map(async (offer) => ({
+        ...(await offerJson(offer)),
+        ...(offer.status === "pending"
+          ? { expires_in_seconds: Math.max(0, Math.floor((offer.expires_at.getTime() - now) / 1000)) }
+          : {}),
+      })),
+    ),
+    messages,
+  };
+}
+
+api.get("/offer-chats", asyncHandler(async (req: Request, res: Response) => {
+  const account = await offerChatReader(req, res);
+  if (!account) return;
+  res.json({ chats: await listOfferChats(account.id, OFFER_CHATS_LISTED) });
+}));
+
+/** Both chat reads: a malformed id is the same 404 as a missing or foreign one. */
+const offerChatRead = (read: (id: string, viewerId: string, markRead: boolean) => Promise<OfferChat>) =>
+  asyncHandler(async (req: Request, res: Response) => {
+    const account = await offerChatReader(req, res);
+    if (!account) return;
+    const id = uuidShape.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(404).json({ error: "Chat not found.", code: "not_found" });
+      return;
+    }
+    const query = offerChatReadQuerySchema.safeParse(req.query);
+    if (!query.success) {
+      res.status(400).json({ error: "Invalid query parameters.", code: "invalid_request" });
+      return;
+    }
+    try {
+      res.json(await offerChatJson(await read(id.data, account.id, query.data.mark_read !== "false")));
+    } catch (e) {
+      if (!sendOfferChatError(res, e)) throw e;
+    }
+  });
+
+api.get("/offer-chats/:id", offerChatRead((offerId, viewerId, markRead) => readOfferChat({ offerId, viewerId, markRead })));
+api.get("/orders/:id/offer-chat", offerChatRead((orderId, viewerId) => readOfferChatOfOrder({ orderId, viewerId })));
+
+api.post("/offer-chats/:id/messages", asyncHandler(async (req: Request, res: Response) => {
+  const account = await sellerFromSessionBearer(req);
+  if (!account) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  const id = uuidShape.safeParse(req.params.id);
+  if (!id.success) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
+  const parsed = offerMessageSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  try {
+    const message = await sendOfferMessage({ offerId: id.data, senderId: account.id, body: parsed.data.body });
+    res.status(201).json({ message });
+  } catch (e) {
+    if (!sendOfferChatError(res, e)) throw e;
+  }
+}));
+
 // §2 — POST /api/offers — the buyer's opening move (and re-open after a
 // countered/rejected chain). Bearer-only write. The floor's instant decline
 // is an OUTCOME (status rejected, reason "floor" in the buyer's
@@ -3677,6 +3791,11 @@ const chatSchema = z.object({
   // never carry prompt text; the browser's Accept-Language is the fallback when
   // absent (resolveReplyLocale), so old clients keep working.
   locale: z.string().max(35).regex(LOCALE_TAG_RE).optional(),
+  // Which stored chat the turn belongs to: an id, or null to start one. Absent
+  // on clients from before separate chats, whose turns join the latest chat.
+  // The shape is checked with ownership, so a bad id and a foreign one answer
+  // the same 404. Ignored when signed out: those chats are never stored.
+  chat_id: z.string().max(64).nullable().optional(),
 });
 
 // No inner try/catch → next(e): asyncHandler forwards rejections to the
@@ -3780,6 +3899,12 @@ api.post("/chat", asyncHandler(async (req: Request, res: Response) => {
     res.status(400).json({ error: "Message required (max 4000 characters)." });
     return;
   }
+  const chatId = parsed.data.chat_id;
+  // Before the model runs: a turn for a chat that is not theirs costs nothing.
+  if (seller && chatId && !(uuidShape.safeParse(chatId).success && (await ownsChat(seller.id, chatId)))) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
   const { usage, ...reply } = await chatTurn(
     parsed.data.history as ChatMessage[],
     parsed.data.message,
@@ -3814,13 +3939,18 @@ api.post("/chat", asyncHandler(async (req: Request, res: Response) => {
     );
   }
   if (seller) {
-    await appendChatTurn(seller.id, {
-      userContent: parsed.data.message,
-      assistantContent: reply.text,
-      tools: reply.tools,
-    }).catch((err: unknown) => {
+    const storedIn = await appendChatTurn(
+      seller.id,
+      { userContent: parsed.data.message, assistantContent: reply.text, tools: reply.tools },
+      chatId,
+    ).catch((err: unknown) => {
       console.error("[chat-history] failed to persist turn:", err);
+      return null;
     });
+    if (chatId !== undefined) {
+      res.json({ reply, chat_id: storedIn });
+      return;
+    }
   }
   res.json({ reply }); // byte-identical to the pre-THI-180 shape — no usage key leaks
 }));
@@ -3856,6 +3986,57 @@ api.delete("/chat/history", asyncHandler(async (req: Request, res: Response) => 
   res.setHeader("Cache-Control", "no-store");
   res.json({ ok: true });
 }));
+
+// The account's separate chats: the list, one chat, and deleting one. A bad id
+// and another account's id are one 404, so ids cannot be probed.
+api.get("/chat/threads", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await chatHistorySeller(req, res, "/api/chat/threads");
+  if (!seller) return;
+  res.json({ chats: await listChats(seller.id) });
+}));
+
+api.get("/chat/threads/:id", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await chatHistorySeller(req, res, "/api/chat/threads/:id");
+  if (!seller) return;
+  const id = uuidShape.safeParse(req.params.id);
+  const messages = id.success ? await loadChat(seller.id, id.data) : null;
+  if (!messages) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
+  res.json({ messages });
+}));
+
+api.delete("/chat/threads/:id", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await chatHistorySeller(req, res, "/api/chat/threads/:id");
+  if (!seller) return;
+  const id = uuidShape.safeParse(req.params.id);
+  if (!id.success || !(await deleteChat(seller.id, id.data))) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
+  res.json({ ok: true });
+}));
+
+/** The signed-in account behind a stored-chats request, or null once refused. */
+async function chatHistorySeller(
+  req: Request,
+  res: Response,
+  route: "/api/chat/threads" | "/api/chat/threads/:id",
+) {
+  res.setHeader("Cache-Control", "no-store");
+  const seller = await sellerFromSession(req).catch(() => null);
+  if (!seller) {
+    res.status(401).json({ error: "Log in to see your chats." });
+    return null;
+  }
+  if (!chatHistoryLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return null;
+  }
+  return seller;
+}
 
 // --- admin: dispute resolution (spec THI-3 §4.3, PR-9) ----------------------
 

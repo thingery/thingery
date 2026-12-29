@@ -1,0 +1,268 @@
+// The chat an offer opens (docs/specs/offer-chats.md). DB-backed, same contract as
+// tests/offers-web-routes.test.ts: a reachable Postgres is required, and every fixture is
+// unique to the run, so suites sharing the database stay apart.
+
+import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { Server } from "node:http";
+import path from "node:path";
+import express from "express";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { SESSION_COOKIE, signSession } from "../src/auth.js";
+import { MESSAGES_PER_OFFER_CHAT_PER_SENDER, sendOfferMessage } from "../src/offer-chats.js";
+import { RateLimiter } from "../src/rate-limit.js";
+import { mountApiRoutes } from "../src/routes.js";
+
+const connectionString =
+  process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
+
+async function dbAvailable(): Promise<boolean> {
+  const client = new pg.Client({ connectionString, connectionTimeoutMillis: 1500 });
+  try {
+    await client.connect();
+    await client.end();
+    return true;
+  } catch {
+    await client.end().catch(() => {});
+    return false;
+  }
+}
+
+const available = await dbAvailable();
+
+describe.skipIf(!available)("offer chats", () => {
+  let db: pg.Client;
+  let server: Server;
+  let base = "";
+  const tag = crypto.randomBytes(4).toString("hex");
+  let n = 0;
+  // Fresh people and a fresh item per test: caps and markers are per pair.
+  let seller = "";
+  let buyer = "";
+  let stranger = "";
+  let item = "";
+
+  const account = async (label: string) =>
+    (
+      await db.query<{ id: string }>(
+        "INSERT INTO sellers (api_key_hash, display_name, email) VALUES ($1, $2, $3) RETURNING id",
+        [`thg_${tag}-${label}-${n}`, `${label} ${tag}`, `${tag}-${label}-${n}@example.test`],
+      )
+    ).rows[0].id;
+  const listing = async () =>
+    (
+      await db.query<{ id: string }>(
+        `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+         VALUES ($1, $2, 10000, 'EUR', 'active', 'local') RETURNING id`,
+        [seller, `Chat item ${tag}`],
+      )
+    ).rows[0].id;
+
+  beforeAll(async () => {
+    db = new pg.Client({ connectionString });
+    await db.connect();
+    const schema = readFileSync(path.resolve(__dirname, "..", "db", "schema.sql"), "utf8");
+    // Twice: the whole file runs again on every deploy.
+    await db.query(schema);
+    await db.query(schema);
+    const app = express();
+    app.use(express.json({ limit: "100kb" }));
+    mountApiRoutes(app);
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, "127.0.0.1", () => {
+        base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        resolve();
+      });
+    });
+  });
+  afterAll(async () => {
+    server?.close();
+    await db?.end().catch(() => {});
+  });
+  beforeEach(async () => {
+    n += 1;
+    [seller, buyer, stranger] = [await account("seller"), await account("buyer"), await account("stranger")];
+    item = await listing();
+  });
+
+  const bearer = (id: string) => ({ authorization: `Bearer thgs_${signSession(id)}` });
+  const get = async (url: string, who?: string) => {
+    const res = await fetch(`${base}${url}`, { headers: who ? bearer(who) : {} });
+    return { status: res.status, cache: res.headers.get("cache-control"), body: await res.json() };
+  };
+  const post = async (url: string, body: unknown, headers: Record<string, string>) => {
+    const res = await fetch(`${base}${url}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const offer = async (cents = 8000, who = buyer) =>
+    (await post("/api/offers", { item_id: item, amount_cents: cents }, bearer(who))).body.offer.id as string;
+  const say = (id: string, body: string, who: string) =>
+    post(`/api/offer-chats/${id}/messages`, { body }, bearer(who));
+
+  it("opens with the offer, and both parties read the same chat from their own side", async () => {
+    const id = await offer();
+    expect((await say(id, "Hi! I can pick them up.", buyer)).status).toBe(201);
+
+    const forSeller = await get("/api/offer-chats", seller);
+    expect(forSeller.cache).toBe("no-store");
+    expect(forSeller.body.chats).toHaveLength(1);
+    expect(forSeller.body.chats[0]).toMatchObject({
+      id,
+      role: "seller",
+      counterpart_name: `buyer ${tag}`,
+      unread: 2, // the offer and the message
+      order_id: null,
+      can_send: true,
+      last_message: { preview: "Hi! I can pick them up.", sender_role: "buyer" },
+      latest_offer: { id, amount_cents: 8000, status: "pending", created_by: "buyer" },
+    });
+    expect((await get("/api/offer-chats", buyer)).body.chats[0]).toMatchObject({ role: "buyer", unread: 0 });
+
+    const open = await get(`/api/offer-chats/${id}`, seller);
+    expect(open.body.offers[0].expires_in_seconds).toBeGreaterThan(71 * 3600);
+    expect(open.body.messages).toMatchObject([{ body: "Hi! I can pick them up.", sender_role: "buyer" }]);
+    expect(JSON.stringify(open.body)).not.toContain("@example.test");
+  });
+
+  it("clears the unread count when read, and only then", async () => {
+    const id = await offer();
+    await get(`/api/offer-chats/${id}?mark_read=false`, seller);
+    expect((await get("/api/offer-chats", seller)).body.chats[0].unread).toBe(1);
+    await get(`/api/offer-chats/${id}`, seller);
+    expect((await get("/api/offer-chats", seller)).body.chats[0].unread).toBe(0);
+
+    // An answer to the buyer's offer is news for the buyer, not for who answered.
+    await get(`/api/offer-chats/${id}`, buyer);
+    await post(`/api/offers/${id}/respond`, { action: "reject" }, bearer(seller));
+    expect((await get("/api/offer-chats", buyer)).body.chats[0].unread).toBe(1);
+    expect((await get("/api/offer-chats", seller)).body.chats[0].unread).toBe(0);
+  });
+
+  it("keeps one chat through a counteroffer, reachable by either offer", async () => {
+    const id = await offer();
+    const { body } = await post(
+      `/api/offers/${id}/respond`,
+      { action: "counter", amount_cents: 9000 },
+      bearer(seller),
+    );
+    const chats = (await get("/api/offer-chats", buyer)).body.chats;
+    expect(chats).toHaveLength(1);
+    expect(chats[0]).toMatchObject({ id, unread: 1, latest_offer: { amount_cents: 9000, created_by: "seller" } });
+    const viaCounter = await get(`/api/offer-chats/${body.counter.id}`, buyer);
+    expect(viaCounter.body.chat.id).toBe(id);
+    expect(viaCounter.body.offers.map((o: { status: string }) => o.status)).toEqual(["countered", "pending"]);
+  });
+
+  it("answers a stranger, a missing chat and a malformed id with one 404", async () => {
+    const id = await offer();
+    const answers = [
+      await get(`/api/offer-chats/${id}`, stranger),
+      await get(`/api/offer-chats/${crypto.randomUUID()}`, stranger),
+      await get("/api/offer-chats/not-an-id", stranger),
+      await say(id, "hello", stranger),
+    ];
+    for (const { status, body } of answers) {
+      expect(status).toBe(404);
+      expect(body).toEqual({ error: "Chat not found.", code: "not_found" });
+    }
+    expect((await get("/api/offer-chats", stranger)).body.chats).toEqual([]);
+    expect((await get(`/api/offer-chats/${id}`)).status).toBe(401);
+  });
+
+  it("keeps two buyers of one item apart", async () => {
+    const mine = await offer();
+    const theirs = await offer(7000, stranger);
+    await say(theirs, "only for the seller", stranger);
+    expect((await get("/api/offer-chats", seller)).body.chats).toHaveLength(2);
+    expect((await get(`/api/offer-chats/${mine}`, buyer)).body.messages).toEqual([]);
+    expect((await get(`/api/offer-chats/${theirs}`, buyer)).status).toBe(404);
+  });
+
+  it("does not take a cookie for a write", async () => {
+    const id = await offer();
+    const cookie = { cookie: `${SESSION_COOKIE}=${signSession(buyer)}` };
+    expect((await post(`/api/offer-chats/${id}/messages`, { body: "hi" }, cookie)).status).toBe(401);
+  });
+
+  it("covers contact details for both sides, preview included, until there is an order", async () => {
+    const id = await offer();
+    const sent = await say(id, "My number is 912 345 678", buyer);
+    expect(sent.body.message.body).toBe("My number is •••");
+    for (const who of [buyer, seller]) {
+      const all = JSON.stringify([
+        (await get(`/api/offer-chats/${id}`, who)).body,
+        (await get("/api/offer-chats", who)).body,
+      ]);
+      expect(all).toContain("My number is •••");
+      expect(all).not.toContain("345");
+    }
+  });
+
+  it("hands over to the order: earlier part readable there, sending closed here", async () => {
+    const id = await offer();
+    await say(id, "My number is 912 345 678", buyer);
+    const accepted = await post(`/api/offers/${id}/respond`, { action: "accept" }, bearer(seller));
+    expect(accepted.status).toBe(200);
+    const orderId = accepted.body.order_id as string;
+
+    expect((await get("/api/offer-chats", buyer)).body.chats[0]).toMatchObject({
+      order_id: orderId,
+      can_send: false,
+    });
+    expect((await say(id, "still here?", buyer)).body).toMatchObject({ code: "forbidden" });
+
+    const before = await get(`/api/orders/${orderId}/offer-chat`, seller);
+    expect(before.body.offers).toMatchObject([{ id, status: "accepted", order_id: orderId }]);
+    expect(before.body.messages[0].body).toBe("My number is 912 345 678");
+    expect((await get(`/api/orders/${orderId}/offer-chat`, stranger)).status).toBe(404);
+
+    // The unpaid order fell through and the listing came back: a new offer reopens the chat.
+    await db.query("UPDATE orders SET status = 'cancelled' WHERE id = $1", [orderId]);
+    await db.query("UPDATE item_offers SET status = 'expired_unpaid' WHERE id = $1", [id]);
+    await db.query("UPDATE items SET status = 'active' WHERE id = $1", [item]);
+    const next = await offer(8500);
+    const reopened = await get(`/api/offer-chats/${next}`, buyer);
+    expect(reopened.body.chat).toMatchObject({ id, order_id: null, can_send: true });
+    expect(reopened.body.messages[0].body).toBe("My number is •••");
+    // The old order still shows only what came before it.
+    expect((await get(`/api/orders/${orderId}/offer-chat`, buyer)).body.offers).toHaveLength(1);
+  });
+
+  it("has nothing to show for an order made without an offer", async () => {
+    const id = await offer();
+    const { body } = await post(`/api/offers/${id}/respond`, { action: "accept" }, bearer(seller));
+    await db.query("DELETE FROM item_offers WHERE id = $1", [id]);
+    expect((await get(`/api/orders/${body.order_id}/offer-chat`, buyer)).status).toBe(404);
+  });
+
+  it("closes when the listing is gone, and stays readable", async () => {
+    const id = await offer();
+    await db.query("UPDATE items SET status = 'sold' WHERE id = $1", [item]);
+    expect((await say(id, "hi", buyer)).status).toBe(409);
+    expect((await get(`/api/offer-chats/${id}`, buyer)).body.chat.can_send).toBe(false);
+  });
+
+  it("bounds messages per person and per hour, even when sent at once", async () => {
+    const id = await offer();
+    const roomy = new RateLimiter(1000, 60_000);
+    const results = await Promise.allSettled(
+      Array.from({ length: MESSAGES_PER_OFFER_CHAT_PER_SENDER + 4 }, (_, i) =>
+        sendOfferMessage({ offerId: id, senderId: buyer, body: `m${i}` }, roomy),
+      ),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(MESSAGES_PER_OFFER_CHAT_PER_SENDER);
+    await expect(
+      sendOfferMessage({ offerId: id, senderId: seller, body: "one" }, new RateLimiter(0, 60_000)),
+    ).rejects.toMatchObject({ code: "rate_limited" });
+  });
+
+  it.each([[""], ["   "], ["x".repeat(2001)]])("refuses the body %#", async (body) => {
+    const id = await offer();
+    expect((await say(id, body, buyer)).status).toBe(400);
+  });
+});

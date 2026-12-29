@@ -10,6 +10,7 @@ import {
   parseMaxRssFlag,
   resolveMaxRssBytes,
   runTsc,
+  WATCHDOG_DEBUG_VARIABLE,
 } from "./run-tsc.mjs";
 
 const MIB = 1024 ** 2;
@@ -146,6 +147,7 @@ test(
         FAKE_TSC_ALLOC_BYTES: `${384 * MIB}`,
         FAKE_TSC_EXIT_AFTER_MS: "15000",
         [MAX_RSS_VARIABLE]: `${128 * MIB}`,
+        [WATCHDOG_DEBUG_VARIABLE]: "1",
       };
 
       const { result, output } = captureStderr(() => runTsc([], { cwd: root, env }));
@@ -171,6 +173,7 @@ test(
         ...process.env,
         FAKE_TSC_ALLOC_BYTES: `${384 * MIB}`,
         FAKE_TSC_EXIT_AFTER_MS: "15000",
+        [WATCHDOG_DEBUG_VARIABLE]: "1",
       };
       delete env[MAX_RSS_VARIABLE];
 

@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 
 export const MAX_RSS_VARIABLE = "THINGERY_TSC_MAX_RSS_BYTES";
 export const WATCHDOG_TOKEN_VARIABLE = "THINGERY_TSC_WATCHDOG_TOKEN";
+export const WATCHDOG_DEBUG_VARIABLE = "THINGERY_TSC_WATCHDOG_DEBUG";
 export const DEFAULT_MAX_RSS_BYTES = 4 * 1024 ** 3;
 
 const TRIPPED_SLOT = 0;
@@ -63,13 +64,35 @@ export function resolveMaxRssBytes(env = process.env, flagBytes) {
 
 const WATCHDOG_SOURCE = `
 "use strict";
-const { readdirSync, readFileSync } = require("node:fs");
+const { readdirSync, readFileSync, writeSync } = require("node:fs");
 const { workerData } = require("node:worker_threads");
-const { parentPid, capBytes, pollMs, token, shared } = workerData;
+const { parentPid, capBytes, pollMs, token, shared, debug } = workerData;
 const view = new Int32Array(shared);
 const capKb = Math.ceil(capBytes / 1024);
 let peakKb = 0;
+let polls = 0;
+function trace(line) {
+  if (!debug) return;
+  try {
+    // Direct fd 2 write: worker process.stderr queues through the main thread,
+    // which sits blocked in spawnSync, and queued lines are dropped on terminate.
+    writeSync(2, "run-tsc[watchdog] " + line + "\\n");
+  } catch {}
+}
+function readOr(path) {
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch {
+    return "unreadable";
+  }
+}
 try {
+  trace(
+    "start parent=" + parentPid + " capKb=" + capKb + " pollMs=" + pollMs +
+      " os=" + readOr("/proc/sys/kernel/osrelease") +
+      " yama=" + readOr("/proc/sys/kernel/yama/ptrace_scope") +
+      " uid=" + (readOr("/proc/self/status").match(/^Uid:\\s+(\\S+)/m) || ["", "?"])[1]
+  );
 
 function directChildren() {
   let entries;
@@ -113,18 +136,44 @@ function compilerChildren(children) {
 }
 
 function poll() {
+  polls += 1;
   const children = directChildren();
-  if (children === null) return;
+  if (children === null) {
+    trace("readdir /proc failed at poll " + polls);
+    return;
+  }
   const mine = compilerChildren(children);
   const rssKb = mine.reduce((sum, child) => sum + child.rssKb, 0);
   if (rssKb > peakKb) peakKb = rssKb;
+  if (debug && polls % 8 === 1) {
+    const detail = children
+      .map(function (child) {
+        let envState;
+        try {
+          const environ = readFileSync("/proc/" + child.pid + "/environ").toString("utf8");
+          envState = environ.split("\\u0000").includes("${WATCHDOG_TOKEN_VARIABLE}=" + token) ? 1 : 0;
+        } catch {
+          envState = -1;
+        }
+        return child.pid + ":" + child.rssKb + "kb:e" + envState;
+      })
+      .join(",");
+    trace(
+      "poll " + polls + " children=" + children.length + " [" + detail + "]" +
+        " mine=" + mine.length + " peakKb=" + peakKb
+    );
+  }
   if (rssKb > capKb && mine.length > 0) {
+    trace("TRIP peakKb=" + peakKb + " capKb=" + capKb);
     Atomics.store(view, ${PEAK_KB_SLOT}, peakKb);
     Atomics.store(view, ${TRIPPED_SLOT}, 1);
     for (const child of mine) {
       try {
         process.kill(child.pid, "SIGKILL");
-      } catch {}
+        trace("killed pid=" + child.pid);
+      } catch (killError) {
+        trace("kill failed pid=" + child.pid + " code=" + (killError && killError.code));
+      }
     }
     return;
   }
@@ -134,6 +183,7 @@ function poll() {
 poll();
 } catch (error) {
   Atomics.store(view, ${FAILED_SLOT}, 1);
+  trace("fatal " + ((error && error.stack) || String(error)));
 }
 `;
 
@@ -144,21 +194,27 @@ const DISABLED_WATCHDOG = {
   peakBytes: () => 0,
 };
 
-function startMemoryWatchdog({ capBytes, token }) {
+function startMemoryWatchdog({ capBytes, token, debug }) {
   if (process.platform !== "linux") return DISABLED_WATCHDOG;
   const shared = new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT);
   let worker;
   try {
     worker = new Worker(WATCHDOG_SOURCE, {
       eval: true,
-      workerData: { parentPid: process.pid, capBytes, pollMs: 250, token, shared },
+      workerData: { parentPid: process.pid, capBytes, pollMs: 250, token, shared, debug },
     });
   } catch (error) {
     process.stderr.write(`run-tsc: memory cap not enforced (watchdog failed to start: ${error.message})\n`);
     return DISABLED_WATCHDOG;
   }
   worker.on("error", (error) => {
-    process.stderr.write(`run-tsc: memory cap not enforced (watchdog stopped: ${error.message})\n`);
+    process.stderr.write(
+      `run-tsc: memory cap not enforced (watchdog stopped: ${error.message})\n` +
+        (debug ? `run-tsc[watchdog] error stack ${error.stack ?? ""}\n` : ""),
+    );
+  });
+  worker.on("exit", (exitCode) => {
+    if (debug) process.stderr.write(`run-tsc[watchdog] worker exit code ${exitCode}\n`);
   });
   return {
     stop() {
@@ -185,8 +241,9 @@ export function runTsc(args, { cwd = process.cwd(), env = process.env, maxRssByt
   const tsc = path.join(cwd, "node_modules", "typescript", "bin", "tsc");
   const capBytes = resolveMaxRssBytes(env, bytes ?? maxRssBytes);
   const token = randomUUID();
+  const debug = env[WATCHDOG_DEBUG_VARIABLE] === "1";
   const childEnv = { ...env, [WATCHDOG_TOKEN_VARIABLE]: token };
-  const watchdog = startMemoryWatchdog({ capBytes, token });
+  const watchdog = startMemoryWatchdog({ capBytes, token, debug });
   const result = spawnSync(process.execPath, [tsc, ...tscArgs], {
     cwd,
     env: childEnv,
@@ -195,6 +252,12 @@ export function runTsc(args, { cwd = process.cwd(), env = process.env, maxRssByt
   watchdog.stop();
   if (watchdog.failed()) {
     process.stderr.write("run-tsc: memory cap not enforced (watchdog stopped unexpectedly)\n");
+  }
+  if (debug) {
+    process.stderr.write(
+      `run-tsc[watchdog] final tripped=${watchdog.tripped()} failed=${watchdog.failed()} ` +
+        `peakBytes=${watchdog.peakBytes()} tscStatus=${result.status} tscSignal=${result.signal}\n`,
+    );
   }
   if (watchdog.tripped()) {
     reportMemoryCapKill({ capBytes, peakBytes: watchdog.peakBytes(), cwd, args });

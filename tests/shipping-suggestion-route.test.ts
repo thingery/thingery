@@ -16,7 +16,7 @@ import pg from "pg";
 import type Stripe from "stripe";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
-import { createOrder } from "../src/order-flow.js";
+import { cancelOrder, createOrder } from "../src/order-flow.js";
 import { mountApiRoutes } from "../src/routes.js";
 import { chargeTotalCents, setStripeForTests } from "../src/stripe.js";
 
@@ -57,6 +57,10 @@ describe.skipIf(!available)("POST /api/orders/:id/shipping-suggestion (DB)", () 
   let sessions: Map<string, FakeSession>;
   /** Called between the route's paid-check and its expiry — simulates a payment landing mid-change. */
   let beforeExpire: ((session: FakeSession) => void) | undefined;
+  let byIdempotencyKey: Map<string, FakeSession>;
+  /** Number of upcoming expire calls that fail without changing the session (a Stripe outage). */
+  let expireOutage = 0;
+  let onRetrieve: ((id: string) => Promise<void>) | undefined;
   const realFetch = globalThis.fetch;
 
   const bearer = (id: string) => `Bearer thgs_${signSession(id)}`;
@@ -77,29 +81,40 @@ describe.skipIf(!available)("POST /api/orders/:id/shipping-suggestion (DB)", () 
     )).rows;
   const eventsOfType = async (orderId: string, type: string) => (await eventsOf(orderId)).filter((e) => e.event_type === type);
 
-  /** Stateful Stripe fake: sessions can be created, expired (only while open) and read back. */
+  /** Stateful Stripe fake: sessions can be created, expired (only while open) and read back.
+   *  Like Stripe, a repeated idempotency key replays the SAME session, whatever became of it. */
   const fakeStripe = () =>
     ({
       checkout: {
         sessions: {
-          create: async (params: Stripe.Checkout.SessionCreateParams) => {
+          create: async (params: Stripe.Checkout.SessionCreateParams, opts?: { idempotencyKey?: string }) => {
+            const replayed = opts?.idempotencyKey ? byIdempotencyKey.get(opts.idempotencyKey) : undefined;
+            if (replayed) return replayed;
             const id = `cs_sugg_${n}_${sessions.size + 1}`;
             const session: FakeSession = {
               id, url: `https://pay.test/${id}`, status: "open", payment_status: "unpaid",
               amounts: params.line_items!.map((line) => line.price_data!.unit_amount!),
             };
             sessions.set(id, session);
+            if (opts?.idempotencyKey) byIdempotencyKey.set(opts.idempotencyKey, session);
             return session;
           },
           expire: async (id: string) => {
             const session = sessions.get(id)!;
             beforeExpire?.(session);
+            if (expireOutage > 0) {
+              expireOutage -= 1;
+              throw new Error("stripe unavailable");
+            }
             if (session.status !== "open") throw new Error("Only Checkout Sessions with a status in [open] can be expired.");
             session.status = "expired";
             session.url = null as never;
             return session;
           },
-          retrieve: async (id: string) => sessions.get(id)!,
+          retrieve: async (id: string) => {
+            await onRetrieve?.(id);
+            return sessions.get(id)!;
+          },
         },
       },
     }) as unknown as Stripe;
@@ -160,6 +175,9 @@ describe.skipIf(!available)("POST /api/orders/:id/shipping-suggestion (DB)", () 
       [sellerId, `Suggestion item ${n}`],
     )).rows[0].id;
     sessions = new Map();
+    byIdempotencyKey = new Map();
+    expireOutage = 0;
+    onRetrieve = undefined;
     beforeExpire = undefined;
     process.env.STRIPE_SECRET_KEY = "sk_test_k1";
     delete process.env.EASYPOST_API_KEY;
@@ -198,6 +216,14 @@ describe.skipIf(!available)("POST /api/orders/:id/shipping-suggestion (DB)", () 
 
   it("keep: clears the marker and nothing else; a second answer is refused", async () => {
     const order = await pendingOrder();
+    // Before answering: the buyer's get_order shows the question, both addresses and the pay link.
+    const tools = await import("../src/tools.js");
+    const { getOrderView } = await import("../src/order-flow.js");
+    const asked = tools.orderForViewer((await getOrderView(order.id, buyerId))!, buyerId);
+    expect(asked.shipping_verification).toEqual({ ...AWAITING, current: ADDRESS });
+    expect(asked.payment_url).toBe(`https://pay.test/${order.checkout_session_id}`);
+    expect(tools.orderForViewer((await getOrderView(order.id, sellerId))!, sellerId).shipping_verification)
+      .toEqual({ status: "suggested", checked_at: CHECKED_AT });
     const res = await asBuyer(order.id, "keep");
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toContain("no-store");
@@ -371,5 +397,94 @@ describe.skipIf(!available)("POST /api/orders/:id/shipping-suggestion (DB)", () 
     expect(after).toMatchObject({ payment_mode: "off_platform", shipping_price_cents: 500, label_quote: null, checkout_session_id: null });
     expect(sessions.size).toBe(0);
     expect((await res.json()).payment_url).toBeNull();
+  });
+
+  it("use after a failed attempt: the retry gets a session that can be paid, never a replayed dead one", async () => {
+    const order = await pendingOrder();
+    // Stripe cannot expire the old session right now: refused, nothing changes, the replacement is killed.
+    expireOutage = 1;
+    const failed = await asBuyer(order.id, "use");
+    expect(failed.status).toBe(409);
+    expect(await orderRow(order.id)).toEqual(order);
+    expect([...sessions.values()].filter((s) => s.id !== order.checkout_session_id).map((s) => s.status)).toEqual(["expired"]);
+
+    const retried = await asBuyer(order.id, "use");
+    expect(retried.status).toBe(200);
+    const after = await orderRow(order.id);
+    const live = sessions.get(after.checkout_session_id)!;
+    expect(live.status).toBe("open");
+    expect(live.amounts).toEqual([10000, 500, 570]);
+    expect((await retried.json()).payment_url).toBe(live.url);
+    expect(after.shipping_address).toEqual(SUGGESTED);
+    expect(sessions.get(order.checkout_session_id)!.status).toBe("expired");
+  });
+
+  it("a dead stored session is repaired before either answer is taken — or refused with the marker intact", async () => {
+    // An earlier attempt expired the session and then failed to save: the row still points at it.
+    const kept = await pendingOrder();
+    sessions.get(kept.checkout_session_id)!.status = "expired";
+    const keep = await asBuyer(kept.id, "keep");
+    expect(keep.status).toBe(200);
+    const afterKeep = await orderRow(kept.id);
+    const repaired = sessions.get(afterKeep.checkout_session_id)!;
+    expect(afterKeep.checkout_session_id).not.toBe(kept.checkout_session_id);
+    expect(repaired.status).toBe("open");
+    expect(repaired.amounts).toEqual([10000, 500, 570]); // the stored amounts: keep changes no money
+    expect(repaired.amounts.reduce((sum, cents) => sum + cents, 0)).toBe(chargeTotalCents(afterKeep));
+    expect((await keep.json()).payment_url).toBe(repaired.url);
+    expect(afterKeep.shipping_address).toEqual(ADDRESS);
+    expect(afterKeep.shipping_verification).not.toHaveProperty("awaiting_buyer");
+    await db.query("DELETE FROM orders WHERE id = $1", [kept.id]);
+    await db.query("UPDATE items SET status = 'active' WHERE id = $1", [itemId]);
+
+    const used = await pendingOrder();
+    sessions.get(used.checkout_session_id)!.status = "expired";
+    const use = await asBuyer(used.id, "use");
+    expect(use.status).toBe(200);
+    const afterUse = await orderRow(used.id);
+    expect(sessions.get(afterUse.checkout_session_id)!.status).toBe("open");
+    expect((await use.json()).payment_url).toBe(sessions.get(afterUse.checkout_session_id)!.url);
+    expect(afterUse.shipping_address).toEqual(SUGGESTED);
+    await db.query("DELETE FROM orders WHERE id = $1", [used.id]);
+    await db.query("UPDATE items SET status = 'active' WHERE id = $1", [itemId]);
+
+    // Too little of the window left to mint a session: neither answer may leave an unpayable order
+    // looking settled — both refuse and the question stays open.
+    const late = await pendingOrder();
+    sessions.get(late.checkout_session_id)!.status = "expired";
+    await db.query("UPDATE orders SET payment_deadline = now() + interval '10 minutes' WHERE id = $1", [late.id]);
+    const snapshot = await orderRow(late.id);
+    for (const choice of ["keep", "use"]) {
+      const refused = await asBuyer(late.id, choice);
+      expect(refused.status).toBe(409);
+      expect((await refused.json()).code).toBe("payment_window_closing");
+    }
+    expect(await orderRow(late.id)).toEqual(snapshot);
+    expect(snapshot.shipping_verification.awaiting_buyer).toBe(true);
+  });
+
+  it("keep refuses while payment is under way, with the marker intact", async () => {
+    const order = await pendingOrder();
+    Object.assign(sessions.get(order.checkout_session_id)!, { status: "complete", payment_status: "paid" });
+    const res = await asBuyer(order.id, "keep");
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("order_already_paid");
+    expect(await orderRow(order.id)).toEqual(order);
+  });
+
+  it("cancel racing an address change expires the session the order ends up with", async () => {
+    const order = await pendingOrder();
+    // While cancel is checking the session it read, a `use` commits a replacement session.
+    let replacementId = "";
+    onRetrieve = async (id) => {
+      if (id !== order.checkout_session_id || replacementId) return;
+      replacementId = `cs_sugg_${n}_raced`;
+      sessions.set(replacementId, { id: replacementId, url: "https://pay.test/raced", status: "open", payment_status: "unpaid", amounts: [10000, 500, 570] });
+      await db.query("UPDATE orders SET checkout_session_id = $2 WHERE id = $1", [order.id, replacementId]);
+    };
+    const cancelled = await cancelOrder(order.id, buyerId, "changed mind");
+    expect(cancelled.status).toBe("cancelled");
+    expect(sessions.get(order.checkout_session_id)!.status).toBe("expired");
+    expect(sessions.get(replacementId)!.status).toBe("expired"); // nothing payable is left on a cancelled order
   });
 });

@@ -133,11 +133,12 @@ export interface CheckoutSessionInput {
   expiresAt: Date; // payment deadline
   baseUrl: string;
   /** THI-6255: this session REPLACES an earlier one for the same order (the
-   *  buyer changed the address before paying, so the total may differ). The
-   *  default idempotency key is one-per-order and would replay the old
-   *  session; a replacement is keyed on the session it supersedes plus the
-   *  shipping amounts, so a retried replacement still resolves to one session. */
-  replacesSessionId?: string;
+   *  buyer changed the address before paying, or the stored session died).
+   *  The default idempotency key is one-per-order and would replay the old
+   *  session. A replacement is keyed on the session it supersedes plus a
+   *  per-attempt token: a replayed key returns the session as first created,
+   *  even after it was expired, so two attempts must never share one. */
+  replacement?: { sessionId: string; attempt: string };
 }
 
 export async function createCheckoutSession(
@@ -226,8 +227,8 @@ export async function createCheckoutSession(
       cancel_url: `${input.baseUrl}/order/${input.orderId}?canceled=1`,
     },
     {
-      idempotencyKey: input.replacesSessionId
-        ? `checkout:${input.orderId}:replaces:${input.replacesSessionId}:${input.shippingPriceCents}:${input.labelQuoteAmountCents ?? 0}`
+      idempotencyKey: input.replacement
+        ? `checkout:${input.orderId}:replaces:${input.replacement.sessionId}:${input.replacement.attempt}`
         : `checkout:${input.orderId}`,
     },
   );
@@ -258,6 +259,20 @@ export async function expireCheckoutSessionStrict(
     const session = await stripe.checkout.sessions.retrieve(sessionId).catch(() => null);
     return session?.status === "expired";
   }
+}
+
+/** Whether a pending order's Checkout session can still take the payment
+ *  (THI-6255). `open` = payable; `expired` = dead and unpaid, safe to
+ *  replace; `paid_or_unclear` = paid, processing, or unreadable — the caller
+ *  must change nothing (same fail-closed reading as the cancel paid-check). */
+export async function getCheckoutSessionState(
+  sessionId: string,
+  stripe: Stripe = getStripe() ?? undefined!,
+): Promise<"open" | "expired" | "paid_or_unclear"> {
+  const session = await stripe.checkout.sessions.retrieve(sessionId).catch(() => null);
+  if (!session || (session.payment_status as string | undefined) !== "unpaid") return "paid_or_unclear";
+  if (session.status === "open") return "open";
+  return session.status === "expired" ? "expired" : "paid_or_unclear";
 }
 
 /** Paid-check (THI-8 F2): the authority cancel paths consult before cancelling. */

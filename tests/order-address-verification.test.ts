@@ -268,14 +268,18 @@ describe.skipIf(!available)("order-time address verification (DB)", () => {
     });
     expect(await verificationOf(order.id)).toEqual({ ...FULL, awaiting_buyer: true });
 
-    // pending: the buyer's order view carries it; the seller's view and both list surfaces do not.
+    // pending: the buyer's order view carries it, with the address the order ships to now next to
+    // the suggestion (derived, not stored); the seller's view and both list surfaces carry neither.
     expect((await view("get_order", ids.buyerId, { order_id: order.id })).order.shipping_verification)
-      .toEqual({ ...FULL, awaiting_buyer: true });
+      .toEqual({ ...FULL, awaiting_buyer: true, current: ADDRESS });
+    expect(await verificationOf(order.id)).not.toHaveProperty("current");
+    expect((await view("get_order", ids.sellerId, { order_id: order.id })).order.shipping_verification).not.toHaveProperty("current");
     expect((await view("get_order", ids.sellerId, { order_id: order.id })).order.shipping_verification).toEqual(META);
     const listed = async (viewer: string, role: string) =>
       (await view("my_orders", viewer, { role, limit: 20 })).orders.find((o: { id: string }) => o.id === order.id).shipping_verification;
     expect(await listed(ids.buyerId, "buyer")).toEqual(FULL);
     expect(await listed(ids.buyerId, "buyer")).not.toHaveProperty("awaiting_buyer");
+    expect(await listed(ids.buyerId, "buyer")).not.toHaveProperty("current");
     expect(await listed(ids.sellerId, "seller")).toEqual(META);
 
     // sold + stripe: the address-release rule hands the seller the kept suggestion — never the marker;
@@ -287,6 +291,8 @@ describe.skipIf(!available)("order-time address verification (DB)", () => {
     const buyerPaid = (await view("get_order", ids.buyerId, { order_id: order.id })).order.shipping_verification;
     expect(buyerPaid).toEqual(FULL);
     expect(buyerPaid).not.toHaveProperty("awaiting_buyer");
+    expect(buyerPaid).not.toHaveProperty("current"); // gone with the marker
+    expect(sellerPaid).not.toHaveProperty("current");
   });
 
   it("keep_original without a cached suggestion is a no-op: fresh check runs", async () => {

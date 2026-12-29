@@ -245,6 +245,50 @@ describe.skipIf(!available)("order-time address verification (DB)", () => {
     expect(stored).toEqual(ADDRESS); // the buyer's typed address ships
   });
 
+  it("awaiting_buyer marks only a keep nobody asked the buyer about, and only the buyer of a pending order sees it (THI-6255)", async () => {
+    setShippoEnv();
+    stubProvider(resSuggested);
+    const FULL = { status: "suggested", kept: true, suggestion: SUGGESTED, checked_at: expect.any(String) };
+    const META = { status: "suggested", checked_at: expect.any(String) };
+
+    // The buyer's own keep (direct create_order) is a decision, not a pending question: no marker.
+    const directItem = await seedItem();
+    await createOrder({ buyerId: ids.buyerId, itemId: directItem, shippingAddress: ADDRESS }).catch(() => undefined);
+    const direct = await createOrder({
+      buyerId: ids.buyerId, itemId: directItem, shippingAddress: ADDRESS, verificationChoice: "keep_original",
+    });
+    expect(await verificationOf(direct.order.id)).toEqual(FULL);
+    expect(await verificationOf(direct.order.id)).not.toHaveProperty("awaiting_buyer");
+    await db.query("UPDATE orders SET status = 'cancelled' WHERE id = $1", [direct.order.id]); // free the pending-order cap
+
+    // A keep made FOR the buyer (the offer-acceptance path) stores the marker in the order row.
+    const itemId = await seedItem();
+    const { order } = await createOrder({
+      buyerId: ids.buyerId, itemId, shippingAddress: ADDRESS, verificationChoice: "keep_original", verificationUnprompted: true,
+    });
+    expect(await verificationOf(order.id)).toEqual({ ...FULL, awaiting_buyer: true });
+
+    // pending: the buyer's order view carries it; the seller's view and both list surfaces do not.
+    expect((await view("get_order", ids.buyerId, { order_id: order.id })).order.shipping_verification)
+      .toEqual({ ...FULL, awaiting_buyer: true });
+    expect((await view("get_order", ids.sellerId, { order_id: order.id })).order.shipping_verification).toEqual(META);
+    const listed = async (viewer: string, role: string) =>
+      (await view("my_orders", viewer, { role, limit: 20 })).orders.find((o: { id: string }) => o.id === order.id).shipping_verification;
+    expect(await listed(ids.buyerId, "buyer")).toEqual(FULL);
+    expect(await listed(ids.buyerId, "buyer")).not.toHaveProperty("awaiting_buyer");
+    expect(await listed(ids.sellerId, "seller")).toEqual(META);
+
+    // sold + stripe: the address-release rule hands the seller the kept suggestion — never the marker;
+    // the buyer no longer sees it either (the choice can only be acted on while pending).
+    await db.query("UPDATE orders SET status = 'sold', payment_mode = 'stripe', payment_intent_id = 'pi_marker', status_changed_at = now() WHERE id = $1", [order.id]);
+    const sellerPaid = (await view("get_order", ids.sellerId, { order_id: order.id })).order.shipping_verification;
+    expect(sellerPaid).toEqual(FULL);
+    expect(sellerPaid).not.toHaveProperty("awaiting_buyer");
+    const buyerPaid = (await view("get_order", ids.buyerId, { order_id: order.id })).order.shipping_verification;
+    expect(buyerPaid).toEqual(FULL);
+    expect(buyerPaid).not.toHaveProperty("awaiting_buyer");
+  });
+
   it("keep_original without a cached suggestion is a no-op: fresh check runs", async () => {
     setShippoEnv();
     const calls = stubProvider(resVerified);

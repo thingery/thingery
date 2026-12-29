@@ -20,6 +20,7 @@ import { pool } from "./db.js";
 import { planAccountNotification } from "./notify/items.js";
 import { orderFlowConfig, type OrderFlowConfig } from "./config.js";
 import { buyerProtectionBaseCents, buyerProtectionFeeCents } from "./fees.js";
+import { AddressSuggestedError } from "./address-verification.js";
 import { cardOnlyOrderability, createOrder, type ShippingAddress } from "./order-flow.js";
 import type { OrderRow } from "./orders.js";
 
@@ -511,13 +512,25 @@ export async function completeAcceptance(
   );
   const target = cas.rows[0] ?? accepted;
   let order: OrderRow;
+  const orderInput = {
+    buyerId: target.buyer_id,
+    itemId: target.item_id,
+    priceOverrideCents: target.amount_cents,
+    shippingAddress: opts.shippingAddress,
+  };
   try {
-    ({ order } = await createOrder({
-      buyerId: target.buyer_id,
-      itemId: target.item_id,
-      priceOverrideCents: target.amount_cents,
-      shippingAddress: opts.shippingAddress,
-    }));
+    try {
+      ({ order } = await createOrder(orderInput));
+    } catch (err) {
+      if (!(err instanceof AddressSuggestedError)) throw err;
+      // The carrier offered a correction, but an acceptance has no one to
+      // ask: the deciding party is often the seller (or the system), who
+      // must never see or pick the buyer's address. The address is the one
+      // the buyer already chose, so it ships as given. The retry reads the
+      // suggestion the first attempt just cached (no second provider call)
+      // and stores it on the order as suggested/kept for the buyer to see.
+      ({ order } = await createOrder({ ...orderInput, verificationChoice: "keep_original" }));
+    }
   } catch (err) {
     await compensateFailedAcceptance(target);
     throw err;

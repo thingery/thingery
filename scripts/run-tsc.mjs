@@ -113,8 +113,16 @@ function directChildren() {
     }
     const ppid = status.match(/^PPid:\\s+(\\d+)/m);
     if (!ppid || Number(ppid[1]) !== parentPid) continue;
+    // RSS alone undercounts when the kernel swaps compiler pages out (CI
+    // runners and swap-enabled hosts); swapped pages still belong to the
+    // compiler, so charge VmSwap into the same budget as VmRSS.
     const rss = status.match(/^VmRSS:\\s+(\\d+)/m);
-    children.push({ pid: Number(entry), rssKb: rss ? Number(rss[1]) : 0 });
+    const swap = status.match(/^VmSwap:\\s+(\\d+)/m);
+    children.push({
+      pid: Number(entry),
+      rssKb: (rss ? Number(rss[1]) : 0) + (swap ? Number(swap[1]) : 0),
+      swapKb: swap ? Number(swap[1]) : 0,
+    });
   }
   return children;
 }
@@ -149,13 +157,18 @@ function poll() {
     const detail = children
       .map(function (child) {
         let envState;
+        let allocInfo = "";
         try {
           const environ = readFileSync("/proc/" + child.pid + "/environ").toString("utf8");
-          envState = environ.split("\\u0000").includes("${WATCHDOG_TOKEN_VARIABLE}=" + token) ? 1 : 0;
+          const parts = environ.split("\\u0000");
+          envState = parts.includes("${WATCHDOG_TOKEN_VARIABLE}=" + token) ? 1 : 0;
+          for (const part of parts) {
+            if (part.indexOf("FAKE_TSC_ALLOC_BYTES=") === 0) allocInfo = ":alloc=" + part.slice(21);
+          }
         } catch {
           envState = -1;
         }
-        return child.pid + ":" + child.rssKb + "kb:e" + envState;
+        return child.pid + ":" + child.rssKb + "kb:s" + child.swapKb + "kb:e" + envState + allocInfo;
       })
       .join(",");
     trace(
@@ -229,7 +242,7 @@ function startMemoryWatchdog({ capBytes, token, debug }) {
 function reportMemoryCapKill({ capBytes, peakBytes, cwd, args }) {
   const gib = (bytes) => `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
   process.stderr.write(
-    `run-tsc: tsc memory cap exceeded: killed with SIGKILL after ${gib(peakBytes)} observed RSS (cap ${gib(capBytes)}; ` +
+    `run-tsc: tsc memory cap exceeded: killed with SIGKILL after ${gib(peakBytes)} observed RSS+swap (cap ${gib(capBytes)}; ` +
       `tsc ${args.join(" ")}; cwd ${cwd}).\n` +
       `Narrow the program scope (tsconfig include/exclude), or set ` +
       `${MAX_RSS_VARIABLE} higher only if this program legitimately needs more memory.\n`,

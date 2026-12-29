@@ -506,6 +506,8 @@ describe("acceptOffer when the carrier suggests an address correction", () => {
       kept: true,
       suggestion: SUGGESTED,
       checked_at: expect.any(String),
+      // Nobody asked the buyer: the keep is marked as still theirs to decide (THI-6255).
+      awaiting_buyer: true,
     });
   });
 });

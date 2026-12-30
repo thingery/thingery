@@ -39,7 +39,7 @@ export async function planPayoutWaitingReminders(
        JOIN items i ON i.id = o.item_id
       WHERE o.status = 'payout_pending' AND o.payment_mode = 'stripe'
         AND o.transfer_id IS NULL AND o.refund_id IS NULL
-        AND ${needsDetailsSql("s")}
+        AND ${needsDetailsSql("s")} AND NOT s.payouts_checking
      WINDOW seller AS (PARTITION BY o.seller_id)
       ORDER BY o.seller_id, o.status_changed_at, o.id`,
   );

@@ -100,6 +100,8 @@ export interface FirstSalesState {
   country: string | null;
   /** Stripe turned payouts off or rejected the account: no more sales for now. */
   blocked: boolean;
+  /** Stripe has the details and is checking them. */
+  checking: boolean;
   /** Sales made so far, and what is left of the limits. */
   sales: number;
   sales_left: number;
@@ -118,6 +120,7 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
     onboarded: boolean;
     country: string | null;
     blocked: boolean;
+    checking: boolean;
     sales: number;
     sold_cents: number;
     waiting_sales: number;
@@ -126,6 +129,7 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
     `SELECT ${onboardedSql("s")} AS onboarded,
             ${sellerCountrySql("s", cfg)} AS country,
             s.payouts_blocked_at IS NOT NULL AS blocked,
+            s.payouts_checking AS checking,
             t.sales, t.sold_cents, t.waiting_sales, t.waiting_cents
        FROM sellers s,
             LATERAL (
@@ -144,6 +148,7 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
   return {
     country: row.country,
     blocked: row.blocked,
+    checking: row.checking,
     sales: row.sales,
     sales_left: Math.max(0, cfg.firstSales.maxSales - row.sales),
     cents_left: Math.max(0, cfg.firstSales.maxCents - row.sold_cents),

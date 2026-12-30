@@ -345,6 +345,13 @@ async function ingestStripeWebhook(
 // ---------------------------------------------------------------------------
 // Accounts v2 event destination (THI-1681)
 
+/** What Stripe is doing with an account whose payouts are not on. `pending`
+ *  means it has the details and is checking them; anything else needs the seller. */
+function reviewOf(status: string | undefined): "rejected" | "checking" | null {
+  if (status === "rejected") return "rejected";
+  return status === "pending" ? "checking" : null;
+}
+
 /** Shared onboarding-flip writer for BOTH account generations: the v1
  *  account.updated handler and the v2 capability_status_updated handler.
  *  Active → NULL→set flip (one badge per Stripe account, idempotent under
@@ -373,7 +380,7 @@ async function flipSellerOnboarding(
   active: boolean,
   country?: string | null,
   cfg?: OrderFlowConfig,
-  rejected = false,
+  review: "rejected" | "checking" | null = null,
 ): Promise<void> {
   if (country) {
     await db.query(
@@ -390,9 +397,10 @@ async function flipSellerOnboarding(
           SET payouts_blocked_at = CASE
                 WHEN $2::boolean OR stripe_onboarded_at IS NOT NULL THEN COALESCE(payouts_blocked_at, now())
                 ELSE payouts_blocked_at END,
+              payouts_checking = $3,
               stripe_onboarded_at = NULL
         WHERE stripe_account_id = $1`,
-      [accountId, rejected],
+      [accountId, review === "rejected", review === "checking"],
     );
     return;
   }
@@ -429,7 +437,7 @@ async function flipSellerOnboarding(
     }
   }
   const flipped = await db.query<{ id: string; email: string | null }>(
-    `UPDATE sellers SET stripe_onboarded_at = $2, payouts_blocked_at = NULL
+    `UPDATE sellers SET stripe_onboarded_at = $2, payouts_blocked_at = NULL, payouts_checking = false
       WHERE stripe_account_id = $1 AND $2::timestamptz IS NOT NULL AND stripe_onboarded_at IS NULL
       RETURNING id, email`,
     [accountId, active ? new Date() : null],
@@ -622,7 +630,7 @@ export async function processStripeV2Notification(
     | null;
   if (!account?.id) throw new WebhookRejectError("capability event without a related account");
   const status = account.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status;
-  await flipSellerOnboarding(db, account.id, status === "active", account.country, cfg, status === "rejected");
+  await flipSellerOnboarding(db, account.id, status === "active", account.country, cfg, reviewOf(status));
 }
 
 // ---------------------------------------------------------------------------
@@ -926,7 +934,9 @@ export async function processStripeEvent(event: Stripe.Event, db: PoolClient, cf
         account.capabilities?.transfers === "active",
         account.country,
         cfg,
-        account.requirements?.disabled_reason?.startsWith("rejected.") === true,
+        account.requirements?.disabled_reason?.startsWith("rejected.")
+          ? "rejected"
+          : reviewOf(account.capabilities?.transfers),
       );
       // THI-2294 SB-2: requirements chase + bank-change notice/hold +
       // connected-email change — flag-gated inside (O5), riding this event's

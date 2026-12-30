@@ -846,6 +846,9 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_takeover_block BOOLEAN NOT N
 -- Additive, nullable, no backfill.
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS selling_country CHAR(2);
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payouts_blocked_at TIMESTAMPTZ;
+-- payouts_checking: Stripe has the seller's details and is checking them, so
+-- there is nothing for the seller to do. Same writer, for the seller's own view.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payouts_checking BOOLEAN NOT NULL DEFAULT false;
 
 -- Login challenges (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
 -- one row per email-code sign-in attempt. secret_hash = sha256 of the random

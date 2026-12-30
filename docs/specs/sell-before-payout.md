@@ -47,8 +47,8 @@ disabled payout account, no pending account takeover review, and a listing in eu
 
 ## API
 
-- `GET /api/me` → `seller.payouts.first_sales`, only while it applies: `country`, `blocked`, `sales`,
-  `sales_left`, `cents_left`, `waiting_sales`, `waiting_cents`.
+- `GET /api/me` → `seller.payouts.first_sales`, only while it applies: `country`, `blocked`, `checking`,
+  `sales`, `sales_left`, `cents_left`, `waiting_sales`, `waiting_cents`.
 - `PUT /api/me/selling-country` `{ country }` → `{ country }`. Session and same origin only. 400 for
   an unknown or unsupported country, 409 once a payout account exists, 404 while the feature is off.
 

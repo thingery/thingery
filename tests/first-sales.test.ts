@@ -409,6 +409,20 @@ describe.skipIf(!available)("first sales (DB)", () => {
       expect(await firstSalesState(seller)).toBeNull();
     });
 
+    it("says when the details are being checked, and sends no reminder meanwhile", async () => {
+      const order = await buy(await list());
+      await setStatus(order.id, "payout_pending");
+      await v2("pending");
+      expect(await firstSalesState(seller)).toMatchObject({ checking: true, blocked: false });
+      await runSweeps(orderFlowConfig());
+      const waiting = () => pool.query("SELECT 1 FROM notifications WHERE event_type = 'seller.payout_waiting'");
+      expect((await waiting()).rowCount).toBe(0);
+      await v2("restricted");
+      expect(await firstSalesState(seller)).toMatchObject({ checking: false });
+      await runSweeps(orderFlowConfig());
+      expect((await waiting()).rowCount).toBe(1);
+    });
+
     it("stops when payouts go off after being on", async () => {
       await v2("active");
       await v2("restricted");

@@ -62,9 +62,9 @@ describe.skipIf(!available)("searchExternalForChat (DB)", () => {
     await db.end();
   });
 
-  it("returns only the visible set, newest observation first, capped", async () => {
+  it("returns only the visible set, titles that start with the word first", async () => {
     const rows = await searchExternalForChat({ q: "fuzz" });
-    expect(rows.map((r) => r.id)).toEqual([ACTIVE_FUZZ, ACTIVE_FUZZ_2, STALE_FUZZ]);
+    expect(rows.map((r) => r.id)).toEqual([ACTIVE_FUZZ, STALE_FUZZ, ACTIVE_FUZZ_2]);
   });
 
   it("carries the fixed minimal projection — never source_url/external_id/description/images", async () => {
@@ -114,7 +114,8 @@ describe.skipIf(!available)("searchExternalForChat (DB)", () => {
 
   it("escapes LIKE metacharacters in q", async () => {
     expect(await searchExternalForChat({ q: "%" })).toEqual([]);
-    expect(await searchExternalForChat({ q: "Fuzz Pedal" })).toHaveLength(1);
+    const rows = await searchExternalForChat({ q: "Fuzz_Pedal%" });
+    expect(rows[0].id).toBe(ACTIVE_FUZZ);
   });
 });
 

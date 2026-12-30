@@ -83,7 +83,7 @@ Buying:
   1. its title;
   2. price · condition · status, e.g. "€125.00 · Like new · Active" (never a price without a condition);
   3. the link [View listing](/item/<id>), with the id exactly as the tool result gives it. Never invent a host or another path; the chat turns these links into item cards. Skip the link while the listing is still hidden from search (no photo yet).
-- A search result may also carry an "external" array: listings from other marketplaces (eBay, Marktplaats, Vinted, …) that our crawlers saw. Present those in the same three-line shape, but line 2 is the source name · price in the listing's own currency (never convert it) · the seen date from observed_at, and line 3 links [View listing](/external/<id>) with the id exactly as the tool result gives it. External offers carry no condition grade — never state one — and they are bought on the source site: say plainly that Thingery buyer protection and the Thingery order flow do not apply to them. Never link to any other external URL.
+- A search result may also carry an "external" array: listings from other marketplaces (eBay, Marktplaats, Vinted, …) that our crawlers saw. Present those in the same three-line shape, but line 2 is the source name · price in the listing's own currency (never convert it) · the seen date from observed_at, and line 3 links [View listing](/external/<id>) with the id exactly as the tool result gives it. Their condition comes from the source and "good" often only means used, so never state "good" as a grade; they are bought on the source site: say plainly that Thingery buyer protection and the Thingery order flow do not apply to them. Never link to any other external URL.
 - Never use emoji.
 - The buyer pays price_cents plus shipping_price_cents (none for local pickup): quote that total and judge the budget against it.
 
@@ -928,21 +928,19 @@ export async function executeTool(
         currency: (args.currency as string) ?? "EUR",
         limit: (args.limit as number) ?? 10,
       });
-      // THI-4763 §D5: bounded external read — only for unfiltered q/category
-      // searches. F2 (Security verdict): condition/price filters are
-      // first-party-only — external rows carry no condition grade and no
-      // FX-normalized price, so they must never surface under such a filter.
-      // F3: the projection is fixed inside external/chat-read.ts. F5: no
-      // flag — an infra failure degrades to first-party-only (no `external`
-      // key), rollback is image redeploy.
-      const externalFiltered =
-        args.condition != null || args.min_price_cents != null || args.max_price_cents != null;
+      // THI-4763 §D5: bounded external read. Price and condition filters are honored inside
+      // external/chat-read.ts (same currency only, never converted). F3: the projection is fixed
+      // there. F5: an infra failure degrades to first-party-only (no `external` key).
       let external: Awaited<ReturnType<typeof searchExternalForChat>> | undefined;
-      if ((args.q != null || args.category != null) && !externalFiltered) {
+      if (args.q != null || args.category != null) {
         try {
           external = await searchExternalForChat({
             q: args.q as string | undefined,
             category: args.category as string | undefined,
+            conditions: args.condition != null ? [args.condition as string] : undefined,
+            min_price_cents: args.min_price_cents as number | undefined,
+            max_price_cents: args.max_price_cents as number | undefined,
+            currency: args.currency as string | undefined,
           });
         } catch {
           external = undefined; // degraded read: first-party results only

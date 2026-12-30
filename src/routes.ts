@@ -213,6 +213,7 @@ import crypto from "node:crypto";
 import { pool } from "./db.js";
 import { orderFlowConfig, envValue, webPushConfig } from "./config.js";
 import { resolveCategory, categoryFilterNames } from "./categories.js";
+import { EXTERNAL_VISIBLE, matchText } from "./external/search.js";
 import { runShopManually } from "./sync/scheduler.js";
 import { stepAvailability, type AvailState } from "./sync/state-machine.js";
 import { applyTransition, IllegalTransitionError, settleNothingDueRefund, type OrderRow } from "./orders.js";
@@ -6038,7 +6039,7 @@ const INTERNAL_LISTING_COLUMNS = `id, source_id, external_id, source_url, title,
   ends_at, location, stock_state, images, attributes, first_seen_at, observed_at, status`;
 // Web-visible set: active + stale (§8 robots include active/stale, exclude
 // removed/blocked; the redirector's live set is the same active|stale).
-const INTERNAL_LISTINGS_VISIBLE = "status IN ('active', 'stale')";
+const INTERNAL_LISTINGS_VISIBLE = EXTERNAL_VISIBLE;
 const internalListQuerySchema = z.object({
   q: z.string().trim().max(120).optional(),
   category: z.string().trim().max(100).optional(),
@@ -6085,13 +6086,12 @@ api.get("/internal/external-listings", asyncHandler(async (req: Request, res: Re
   const { q, category, source, sort, page } = parsed.data;
   const where: string[] = [INTERNAL_LISTINGS_VISIBLE];
   const params: unknown[] = [];
+  // A search with no order of its own, or the web's default one, shows the best matches first.
+  let orderBy = () => INTERNAL_LISTINGS_SORTS[sort];
   if (q) {
-    const pattern = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-    params.push(pattern);
-    where.push(
-      `(title ILIKE $${params.length} ESCAPE '\\' OR brand ILIKE $${params.length} ESCAPE '\\'
-       OR model ILIKE $${params.length} ESCAPE '\\' OR description ILIKE $${params.length} ESCAPE '\\')`,
-    );
+    const match = await matchText(q, params);
+    where.push(...match.where);
+    if (sort === "recent") orderBy = match.orderBy;
   }
   if (category) {
     const resolved = await resolveCategory(category);
@@ -6118,10 +6118,11 @@ api.get("/internal/external-listings", asyncHandler(async (req: Request, res: Re
     `SELECT count(*)::int AS total FROM external_listings ${whereSql}`,
     params,
   );
+  const order = orderBy();
   params.push(INTERNAL_LISTINGS_PAGE_SIZE, (page - 1) * INTERNAL_LISTINGS_PAGE_SIZE);
   const { rows } = await pool.query(
     `SELECT ${INTERNAL_LISTING_COLUMNS} FROM external_listings ${whereSql}
-     ORDER BY ${INTERNAL_LISTINGS_SORTS[sort]}
+     ORDER BY ${order}
      LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params,
   );

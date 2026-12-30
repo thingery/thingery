@@ -12,6 +12,15 @@ may change without a major version bump.
 
 ### Added
 
+- **Better search of listings from other marketplaces.** `search_items` matches
+  every word instead of the exact phrase, puts the item before parts and
+  accessories for it, honors condition and price filters (same currency, never
+  converted) and pages with `external_has_more`. If you relied on filtered
+  searches never carrying `external`, ignore that key.
+
+- **`get_external_listing`** (public) shows one of those listings: photos, the
+  start of its description, condition, price and when it was last seen.
+
 - **Tools for the chat before an order.** `my_chats`, `get_chat` and
   `send_chat_message` let a buyer ask a seller about an item and either party
   read and reply. `offer_to_buyer` lets a seller offer a price again after an

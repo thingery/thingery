@@ -52,23 +52,17 @@ afterEach(() => {
 });
 
 describe("search_items external half (executeTool)", () => {
-  it("adds external only for unfiltered q/category searches (F2)", async () => {
+  it("reads external for q/category searches and passes the filters on", async () => {
     vi.mocked(searchItems).mockResolvedValue([] as never);
     vi.mocked(searchExternalForChat).mockResolvedValue([EXTERNAL]);
 
     await executeTool("search_items", { q: "fuzz" }, null);
     expect(searchExternalForChat).toHaveBeenCalledTimes(1);
 
-    vi.mocked(searchExternalForChat).mockClear();
-    for (const filtered of [
-      { q: "fuzz", condition: "good" },
-      { q: "fuzz", min_price_cents: 1000 },
-      { q: "fuzz", max_price_cents: 9000 },
-      { category: "music", condition: "good" },
-    ]) {
-      await executeTool("search_items", filtered, null);
-    }
-    expect(searchExternalForChat).not.toHaveBeenCalled();
+    await executeTool("search_items", { q: "fuzz", condition: "good", max_price_cents: 9000 }, null);
+    expect(searchExternalForChat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: "fuzz", conditions: ["good"], max_price_cents: 9000 }),
+    );
   });
 
   it("skips the external read when there is neither q nor category", async () => {

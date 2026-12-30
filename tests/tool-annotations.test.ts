@@ -19,6 +19,7 @@ const EXPECTED: Record<
 > = {
   describe_category: { title: "Describe category", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   search_items: { title: "Search second-hand listings", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_external_listing: { title: "Get external listing details", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   get_item: { title: "Get item details", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   my_listings: { title: "My listings", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   get_order: { title: "Get order", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

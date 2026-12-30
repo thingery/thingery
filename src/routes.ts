@@ -67,6 +67,7 @@ import {
 } from "./passkeys.js";
 import { screenDisplayName, DISPLAY_NAME_CONTACT_MESSAGE } from "./contact-scrub.js";
 import { validateProfileUrl } from "./external/reputation-url.js";
+import { GUARDED_CLAIM_INSERT, suppressionState } from "./reputation-suppression.js";
 import { renderEmailVerification, renderPasswordReset } from "./notify/templates.js";
 import { parseNotificationPrefs, sanitizePrefsUpdate } from "./notify/prefs.js";
 import { verifyDigestUnsubscribeToken } from "./notify/digest.js";
@@ -6070,6 +6071,9 @@ api.get("/internal/external-listings/:id", asyncHandler(async (req: Request, res
 //   2. POST /me/external-identities/:id/refresh — snapshot append (C4)
 //   3. POST /me/external-identities/:id/unlink  — verified → unlinked (C5)
 //   4. GET  /me/external-identities           — own rows, all statuses
+//   7. GET  /me/external-identities/claim-status — C1/C2/C3 suppression
+//      pre-check for the platform verifier (T1 containment amendment,
+//      Part III §3.3: uniform `identity_unavailable`, fail-closed)
 //   5. POST /ebay-compliance/purge            — relay; bearer token, no session
 //   6. POST /ebay-compliance/seller-exists    — relay probe (RC6)
 //
@@ -6326,27 +6330,33 @@ api.post("/me/external-identities", asyncHandler(async (req: Request, res: Respo
     let verdict: "created" | "transferred" | "refreshed";
     let identityId: string;
     if (!existing) {
-      // C2 — ∅ → verified: single INSERT + first snapshot + pairing event.
-      const inserted = await client.query<{ id: string; verified_at: string }>(
-        `INSERT INTO seller_external_identities
-           (seller_id, platform, external_user_id, handle, profile_url,
-            verified_via, status, badge_opt_in, verified_at,
-            last_refreshed_at, evidence_hash, external_ids)
-         VALUES ($1,$2,$3,$4,$5,$6,'verified',$7,$8,now(),$9,$10)
-         RETURNING id, verified_at`,
-        [
-          seller.id,
-          v.platform,
-          v.external_user_id,
-          v.handle,
-          v.profile_url,
-          v.verified_via,
-          v.badge_opt_in,
-          v.verified_at,
-          v.evidence_hash,
-          JSON.stringify(v.external_ids),
-        ],
-      );
+      // C2 — ∅ → verified: guarded INSERT (Part III §3.3) + first snapshot +
+      // pairing event. The guard (`WHERE NOT EXISTS (<active suppression>)`)
+      // closes the check-then-act race: a suppression landing between the
+      // platform's C2 pre-check and this verdict yields 0 rows ⇒ whole-txn
+      // rollback ⇒ uniform refusal below (no fetch has scored anything).
+      const inserted = await client.query<{ id: string }>(GUARDED_CLAIM_INSERT, [
+        seller.id,
+        v.platform,
+        v.external_user_id,
+        v.handle,
+        v.profile_url,
+        v.verified_via,
+        v.badge_opt_in,
+        v.verified_at,
+        v.evidence_hash,
+        JSON.stringify(v.external_ids),
+      ]);
+      if (!inserted.rows[0]) {
+        await client.query("ROLLBACK");
+        logSecurityEvent(
+          { type: "external_identity_suppressed_refusal", platform: v.platform, gate: "confirm" },
+          { sellerId: seller.id },
+        );
+        res.set("Cache-Control", "no-store");
+        res.status(403).json({ error: "identity_unavailable" });
+        return;
+      }
       identityId = inserted.rows[0].id;
       verdict = "created";
       logSecurityEvent({ type: "external_identity_verified", platform: v.platform }, { sellerId: seller.id });
@@ -6374,7 +6384,10 @@ api.post("/me/external-identities", asyncHandler(async (req: Request, res: Respo
       verdict = "refreshed";
     } else {
       // C3 — different seller proves the same external identity: revoke A
-      // FIRST (R4 ordering), then insert B, one transaction (§4.3).
+      // FIRST (R4 ordering), then insert B, one transaction (§4.3). B's claim
+      // INSERT carries the Part III §3.3 guard: a suppressed claimant can
+      // never take over, and a suppression landing mid-transfer rolls back
+      // the UPDATE-then-INSERT pair (A untouched) ⇒ uniform refusal below.
       const fromSellerId = existing.seller_id;
       await client.query(
         `UPDATE seller_external_identities
@@ -6382,26 +6395,28 @@ api.post("/me/external-identities", asyncHandler(async (req: Request, res: Respo
           WHERE id = $1`,
         [existing.id],
       );
-      const inserted = await client.query<{ id: string; verified_at: string }>(
-        `INSERT INTO seller_external_identities
-           (seller_id, platform, external_user_id, handle, profile_url,
-            verified_via, status, badge_opt_in, verified_at,
-            last_refreshed_at, evidence_hash, external_ids)
-         VALUES ($1,$2,$3,$4,$5,$6,'verified',$7,$8,now(),$9,$10)
-         RETURNING id, verified_at`,
-        [
-          seller.id,
-          v.platform,
-          v.external_user_id,
-          v.handle,
-          v.profile_url,
-          v.verified_via,
-          v.badge_opt_in,
-          v.verified_at,
-          v.evidence_hash,
-          JSON.stringify(v.external_ids),
-        ],
-      );
+      const inserted = await client.query<{ id: string }>(GUARDED_CLAIM_INSERT, [
+        seller.id,
+        v.platform,
+        v.external_user_id,
+        v.handle,
+        v.profile_url,
+        v.verified_via,
+        v.badge_opt_in,
+        v.verified_at,
+        v.evidence_hash,
+        JSON.stringify(v.external_ids),
+      ]);
+      if (!inserted.rows[0]) {
+        await client.query("ROLLBACK");
+        logSecurityEvent(
+          { type: "external_identity_suppressed_refusal", platform: v.platform, gate: "transfer" },
+          { sellerId: seller.id },
+        );
+        res.set("Cache-Control", "no-store");
+        res.status(403).json({ error: "identity_unavailable" });
+        return;
+      }
       identityId = inserted.rows[0].id;
       verdict = "transferred";
       // §4.8 R6: ctx.sellerId = the acting seller (= to_seller_id); both
@@ -6635,6 +6650,72 @@ api.get("/me/external-identities", asyncHandler(async (req: Request, res: Respon
         : null,
     })),
   });
+}));
+
+// Route 7 (T1 containment amendment, Part III §3.3): claim-status pre-check
+// consumed by the platform verifier — C1 (before code issuance / allowance
+// charge) and C2/C3 (before the server read) call this instead of touching PG
+// (repo split: gate mechanics public, verification UX platform-side).
+//
+// Uniform refusal (§3.3): a suppression hit, a lookup failure, and
+// C1-unavailable answer identically — { claim: "unavailable" } with no cause
+// — so the endpoint is never a suppression oracle. The refusal security event
+// fires only for a real active hit (§3.3: the infra failure surfaces through
+// standard error telemetry, no per-failure event — no flood). §4.8 never-log
+// rule: external_user_id is checked, never persisted or logged.
+const claimStatusSchema = z.object({
+  platform: z.enum(["vinted", "ebay"]),
+  external_user_id: z.string().min(1).max(256),
+  // Which claim gate the caller is checking — labels the refusal event's
+  // `gate` slug only; the refusal behavior is identical for every value
+  // (§3.3). Defaults to "confirm" (the C2/C3 pre-check).
+  gate: z.enum(["mint", "confirm", "transfer"]).default("confirm"),
+});
+
+api.get("/me/external-identities/claim-status", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await sellerFromSession(req);
+  if (!seller) {
+    res.set("Cache-Control", "no-store");
+    res.status(401).json({ error: "Sign in required." });
+    return;
+  }
+  const parsed = claimStatusSchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.set("Cache-Control", "no-store");
+    res.status(400).json({ error: "Invalid claim-status query." });
+    return;
+  }
+  if (!identityReadLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/external-identities" }, { sellerId: seller.id });
+    res.set("Cache-Control", "no-store");
+    res.status(429).json({ error: "Too many attempts — try again later." });
+    return;
+  }
+  const v = parsed.data;
+  const state = await suppressionState(pool, v.platform, v.external_user_id);
+  if (state !== "clear") {
+    if (state === "active") {
+      logSecurityEvent(
+        { type: "external_identity_suppressed_refusal", platform: v.platform, gate: v.gate },
+        { sellerId: seller.id },
+      );
+    }
+    res.set("Cache-Control", "no-store");
+    res.status(200).json({ claim: "unavailable" });
+    return;
+  }
+  // C1 heads-up data (§4.3): a live claim by ANOTHER seller means completing
+  // verification would transfer it — the platform shows the read-only notice;
+  // the seller's own live claim just refreshes (C4), so "available".
+  const live = await pool.query<{ seller_id: string }>(
+    `SELECT seller_id FROM seller_external_identities
+      WHERE platform = $1 AND external_user_id = $2 AND status = 'verified'
+      LIMIT 1`,
+    [v.platform, v.external_user_id],
+  );
+  const claimedByOther = live.rows[0] !== undefined && live.rows[0].seller_id !== seller.id;
+  res.set("Cache-Control", "no-store");
+  res.status(200).json({ claim: claimedByOther ? "claimed_by_other" : "available" });
 }));
 
 // Routes 5+6 (§4.6.5/§4.6.6): the eBay compliance relay. Called by the

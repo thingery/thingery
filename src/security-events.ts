@@ -298,6 +298,18 @@ export type SecurityEvent =
   | { type: "external_identity_verified"; platform: ExternalPlatform }
   | { type: "external_identity_transfer"; platform: ExternalPlatform; from_seller_id: string; to_seller_id: string }
   | { type: "external_identity_anomaly"; signal: ExternalIdentitySignal; platform: ExternalPlatform }
+  /** T1 containment amendment (THI-858; spec rev 4 Part III §4 — shapes ruled
+   *  final at PR review per the S1 §4.8 R6 contract). Same R6 constraints:
+   *  compile-time literal unions, exactly one per-type field spread per type,
+   *  ids/slugs only — never handle, external_user_id, profile_url or the
+   *  code. `external_identity_ops_revoked`: ctx.sellerId = the affected
+   *  (revoked) seller; `external_identity_suppressed_refusal`:
+   *  ctx.sellerId = the refused claimant; `…_suppression_set/_cleared`: no
+   *  seller or external ids at all — the ops case ref carries linkage. */
+  | { type: "external_identity_ops_revoked"; platform: ExternalPlatform; reason_ref: string }
+  | { type: "external_identity_suppression_set"; platform: ExternalPlatform; reason_ref: string; indefinite: boolean }
+  | { type: "external_identity_suppression_cleared"; platform: ExternalPlatform; reason_ref: string }
+  | { type: "external_identity_suppressed_refusal"; platform: ExternalPlatform; gate: "mint" | "confirm" | "transfer" }
   /** §4.6.5/§4.6.6 compliance relay invocations (RC4/RC6): counters only —
    *  resolution identifiers and seller ids never reach the event log.
    *  "rejected" covers fail-closed auth/validation; "purge_failed" +
@@ -421,6 +433,19 @@ export function logSecurityEvent(event: SecurityEvent, ctx: SecurityEventContext
       ? { platform: event.platform, from_seller_id: event.from_seller_id, to_seller_id: event.to_seller_id }
       : {}),
     ...(event.type === "external_identity_anomaly" ? { platform: event.platform, signal: event.signal } : {}),
+    // THI-858 Part III §4: exactly one per-type spread per new type (R6).
+    ...(event.type === "external_identity_ops_revoked"
+      ? { platform: event.platform, reason_ref: event.reason_ref }
+      : {}),
+    ...(event.type === "external_identity_suppression_set"
+      ? { platform: event.platform, reason_ref: event.reason_ref, indefinite: event.indefinite }
+      : {}),
+    ...(event.type === "external_identity_suppression_cleared"
+      ? { platform: event.platform, reason_ref: event.reason_ref }
+      : {}),
+    ...(event.type === "external_identity_suppressed_refusal"
+      ? { platform: event.platform, gate: event.gate }
+      : {}),
     ...(event.type === "ebay_compliance_purge"
       ? { identities_deleted: event.identities_deleted, snapshots_deleted: event.snapshots_deleted, ambiguous: event.ambiguous }
       : {}),

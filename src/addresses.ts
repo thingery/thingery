@@ -165,7 +165,7 @@ export interface AddressVerificationDeps {
 }
 
 /** Wholesale field replacement (update_listing semantics) plus the
- *  default toggle, which only the web surface sets in v1. is_default is
+ *  default toggle. is_default is
  *  required — the caller sends the merged target state (current row +
  *  patch), so an edit cannot silently unset an existing default. */
 export interface AddressUpdate {

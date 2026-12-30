@@ -179,6 +179,7 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   // account address book joins the funnel events.
   "list_addresses",
   "save_address",
+  "update_address",
   "delete_address",
   // First-party session-only account settings (SESSION_ONLY_TOOLS).
   "list_connected_apps",

@@ -16,7 +16,9 @@ import { buyerShippingCents, categoryChildren, getCategory, getItem, getPublicIt
 import { AttributeValidationError, attributeShapeErrors, attributeIssues, type AttributeIssue } from "./attributes.js";
 import { shopOriginOf } from "./go-redirect.js";
 import { saveIntent, listIntents, updateIntentMute, deleteIntent, listMatches, IntentLimitError, IntentValidationError, type IntentRow } from "./intents.js";
-import { listNotificationsForAccount } from "./notify/queries.js";
+import {
+  listNotificationsForAccount, markNotificationsRead, notificationsLimiter, unreadNotificationCount,
+} from "./notify/queries.js";
 import { addItemImageBase64, MAX_IMAGES_PER_ITEM } from "./images.js";
 import { MIN_COMPARABLES, suggestPrice } from "./price-suggestion.js";
 import { imageMutationLimiter, PHOTO_NEEDED_WARNING, removeItemPhoto, reorderItemPhotos } from "./item-photos.js";
@@ -208,6 +210,7 @@ export const PROTECTED_TOOLS: ReadonlySet<string> = new Set([
   // THI-780 (THI-760 plan §5): notification inbox read — per-account data,
   // same 401-challenge treatment.
   "list_notifications",
+  "mark_notifications_read",
   // Buyer-alert intent tools (THI-360 PR 2, spec rev 2): per-account
   // data — the 401-challenge set covers them so anonymous hosts get the
   // method-aware onboarding challenge instead of a tool-level refusal.
@@ -4184,8 +4187,8 @@ export function registerTools(
   // notifications — recipient is always the authenticated account, so
   // cross-account reads are impossible by construction (no id-based fetch:
   // a wrong guess can't reveal another account's row). Payloads are the
-  // PII-free JSONB the fan-out stores. Mark-read stays on the HTTP API
-  // (session cookie) in this phase — agents don't need it to stay informed.
+  // PII-free JSONB the fan-out stores. mark_notifications_read below
+  // is recipient-scoped the same way.
 
   server.registerTool(
     "list_notifications",
@@ -4227,6 +4230,46 @@ export function registerTools(
         });
       } catch (e) {
         return err(`list_notifications failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "mark_notifications_read",
+    {
+      title: "Mark notifications as read",
+      annotations: {
+        title: "Mark notifications as read",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      description:
+        "Mark the account's notifications as read: the ones in notification_ids (from list_notifications), or " +
+        "every unread one with all: true. Mark only what the user has already been told about, and use all only " +
+        "when they ask: a phone alert still waiting for a notification is not sent once it is read. There is no " +
+        "undo. Returns how many changed and the unread_count left. Requires authentication; only the " +
+        "caller's own notifications can change.",
+      inputSchema: {
+        notification_ids: z.array(z.string().uuid()).min(1).max(100).optional(),
+        all: z.literal(true).optional().describe("Mark every unread notification, seen or not"),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      if ((args.notification_ids === undefined) === (args.all === undefined)) {
+        return err("Send either notification_ids or all: true.", "invalid_request");
+      }
+      if (!notificationsLimiter.allow(`seller:${seller.id}`)) {
+        return err("Too many requests. Try again later.", "rate_limited");
+      }
+      try {
+        const marked = await markNotificationsRead(seller.id, args.notification_ids);
+        return ok({ marked, unread_count: await unreadNotificationCount(seller.id) });
+      } catch (e) {
+        return err(`mark_notifications_read failed: ${describeError(e)}`);
       }
     },
   );

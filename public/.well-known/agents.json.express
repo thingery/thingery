@@ -70,6 +70,7 @@
           "send_order_message",
           "list_order_messages",
           "list_notifications",
+          "mark_notifications_read",
           "save_intent",
           "my_intents",
           "update_intent",
@@ -145,6 +146,7 @@
         "send_order_message",
         "list_order_messages",
         "list_notifications",
+        "mark_notifications_read",
         "save_intent",
         "my_intents",
         "update_intent",
@@ -190,7 +192,8 @@
         "list_order_messages": "the message thread of one of your orders (buyer or seller side), newest first, in any status; limit 1-50 (default 20), cursor from next_cursor; reading the first page marks the thread read for your account unless mark_read=false, last_read is your own position; each message carries sender_display_name"
       },
       "notification_tools": {
-        "list_notifications": "the authenticated account's notification inbox (order events, payout and account notices), newest first, with unread_count; unread_only=true to see what changed; payloads are PII-free event facts; mark-read stays on the web app"
+        "list_notifications": "the authenticated account's notification inbox (order events, payout and account notices), newest first, with unread_count; unread_only=true to see what changed; payloads are PII-free event facts; mark-read stays on the web app",
+        "mark_notifications_read": "mark notifications as read, by notification_ids (up to 100) or all: true. Only ones the user has already been told about: a phone alert still waiting for a notification is not sent once it is read"
       },
       "address_tools": {
         "list_addresses": "saved shipping addresses as summaries (id, label, city, country, is_default, verification status); the full address is never returned; order with create_order's address_id",

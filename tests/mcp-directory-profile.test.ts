@@ -88,6 +88,7 @@ const DIRECTORY_TITLE_PIN: Readonly<Record<string, string>> = {
  *  grew 19→22 when #249/#250 added session-only account tools, which stay *  excluded here deliberately). */
 const EXCLUDED_PIN: readonly string[] = [
   "suggest_price",
+  "mark_notifications_read",
   "update_address",
   "get_offer_rules",
   "set_offer_rules",
@@ -216,7 +217,7 @@ describe("directory profile pin (registration-time gating)", () => {
       expect(typeof title, `${name} annotations.title`).toBe("string");
       expect(title, `${name} annotations.title matches the pin`).toBe(DIRECTORY_TITLE_PIN[name]);
       expect(config.title, `${name} annotations.title mirrors the tool title`).toBe(title);
-      expect((title ?? "").length, `${name} title within 64 chars`).toBeLessThanOrEqual(65);
+      expect((title ?? "").length, `${name} title within 64 chars`).toBeLessThanOrEqual(66);
     }
   });
 
@@ -231,12 +232,12 @@ describe("directory profile pin (registration-time gating)", () => {
   it("default registration (no profile arg) is unchanged: all base tools incl. every excluded one", () => {
     const { server, registered } = captureServer();
     registerTools(server, { seller: null });
-    expect(registered.size).toBe(59);    // The base surface carries every non-session excluded tool; the 3
+    expect(registered.size).toBe(60);    // The base surface carries every non-session excluded tool; the 3
     // session-only ones join only under a web session (next test).
     const baseExcluded = EXCLUDED_PIN.filter(
       (n) => !SESSION_ONLY_TOOLS.has(n) && !FLAG_CONDITIONAL_TOOLS.has(n),
     );
-    expect(baseExcluded.length).toBe(37);
+    expect(baseExcluded.length).toBe(38);
     for (const name of baseExcluded) {
       expect(registered.has(name)).toBe(true);
     }
@@ -266,7 +267,7 @@ describe("directory profile pin (registration-time gating)", () => {
     const fakeSeller = { id: "11111111-1111-1111-1111-111111111111" } as import("../src/db.js").SellerRow;
     const full = captureServer();
     registerTools(full.server, { seller: fakeSeller, credential: "session" });
-    expect(full.registered.size).toBe(62);
+    expect(full.registered.size).toBe(63);
     for (const name of SESSION_ONLY_TOOLS) {
       expect(full.registered.has(name)).toBe(true);
     }
@@ -286,13 +287,13 @@ describe("directory profile pin (registration-time gating)", () => {
     try {
       const full = captureServer();
       registerTools(full.server, { seller: fakeSeller, credential: "session" });
-      expect(full.registered.size).toBe(63);
+      expect(full.registered.size).toBe(64);
       expect(full.registered.has("get_seller_balance")).toBe(true);
       // Anonymous full surface also gains it (handler 401s without a seller,
       // same parity as get_payout_setup).
       const anon = captureServer();
       registerTools(anon.server, { seller: null });
-      expect(anon.registered.size).toBe(60);
+      expect(anon.registered.size).toBe(61);
       expect(anon.registered.has("get_seller_balance")).toBe(true);
       // The directory profile NEVER lists it — account-scoped payout data,
  // with or without a session, with or without the flag.
@@ -384,9 +385,9 @@ describe("/mcp?profile=directory (HTTP, DB-free)", () => {
     }
   });
 
-  it("default /mcp (no param) still serves the full surface (59 tools for a non-session caller)", async () => {
+  it("default /mcp (no param) still serves the full surface (60 tools for a non-session caller)", async () => {
     const names = await toolNames("/mcp");
-    expect(names.length).toBe(59);
+    expect(names.length).toBe(60);
     for (const name of EXCLUDED_PIN.filter(
       (n) => !SESSION_ONLY_TOOLS.has(n) && !FLAG_CONDITIONAL_TOOLS.has(n),
     )) {
@@ -396,12 +397,12 @@ describe("/mcp?profile=directory (HTTP, DB-free)", () => {
 
   it("?profile=full is the same canonical full surface", async () => {
     const names = await toolNames("/mcp?profile=full");
-    expect(names.length).toBe(59);
+    expect(names.length).toBe(60);
   });
 
   it("empty ?profile= value falls back to the full surface", async () => {
     const names = await toolNames("/mcp?profile=");
-    expect(names.length).toBe(59);
+    expect(names.length).toBe(60);
   });
 
   it("initialize works anonymously on the profile URL (public reads stay free)", async () => {

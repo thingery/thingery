@@ -12,6 +12,9 @@ may change without a major version bump.
 
 ### Added
 
+- **`mark_notifications_read`** marks the account's notifications as read, by id or
+  all at once.
+
 - **`update_address`** edits a saved address or makes it the default. Fields left
   out stay as they are, and only the summary comes back, as with `save_address`.
 

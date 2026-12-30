@@ -6,6 +6,10 @@
 // counterparties), so they are safe to return to the owning agent.
 
 import { pool } from "../db.js";
+import { RateLimiter } from "../rate-limit.js";
+
+/** One hourly budget per account, shared by the web routes and the MCP tool. */
+export const notificationsLimiter = new RateLimiter(240, 60 * 60_000);
 
 export interface NotificationRow {
   id: string;
@@ -36,9 +40,24 @@ export async function listNotificationsForAccount(p: {
       LIMIT $2 OFFSET $3`,
     [p.accountId, p.limit, p.offset],
   );
-  const unread = await pool.query<{ c: string }>(
-    "SELECT count(*)::text AS c FROM notifications WHERE recipient_id = $1 AND read_at IS NULL",
-    [p.accountId],
+  return { notifications: rows.rows, unreadCount: await unreadNotificationCount(p.accountId) };
+}
+
+/** Marks the account's own unread notifications as read: the given ones, or all of them without ids.
+ *  Returns how many changed; ids of other accounts change nothing and look like unknown ones. */
+export async function markNotificationsRead(accountId: string, ids?: readonly string[]): Promise<number> {
+  const { rowCount } = await pool.query(
+    `UPDATE notifications SET read_at = now()
+      WHERE recipient_id = $1 AND read_at IS NULL AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))`,
+    [accountId, ids ?? null],
   );
-  return { notifications: rows.rows, unreadCount: Number(unread.rows[0]?.c ?? 0) };
+  return rowCount ?? 0;
+}
+
+export async function unreadNotificationCount(accountId: string): Promise<number> {
+  const { rows } = await pool.query<{ c: string }>(
+    "SELECT count(*)::text AS c FROM notifications WHERE recipient_id = $1 AND read_at IS NULL",
+    [accountId],
+  );
+  return Number(rows[0]?.c ?? 0);
 }

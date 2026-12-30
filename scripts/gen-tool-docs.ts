@@ -145,6 +145,7 @@ export const TOOL_PAGES: ToolPage[] = [
       "thingery.dev; only the caller's own notifications are ever returned.",
     tools: [
       "list_notifications",
+      "mark_notifications_read",
     ],
   },
   {

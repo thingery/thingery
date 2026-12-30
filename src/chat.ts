@@ -8,6 +8,8 @@ import { resolveCategory, aliasResolutionNote, describeCategoryNote } from "./ca
 import { getCategory, getItem, getPublicItem, createItem, listCategories, categoryChildren, MAX_SHIPPING_PRICE_CENTS, myItems, searchItems, undeclaredKeyUsage, updateItem, visibleInFeeds } from "./items.js";
 import { validateAttributes, type Attributes } from "./attributes.js";
 import { searchExternalForChat } from "./external/chat-read.js";
+import { imageMutationLimiter, reorderItemPhotos } from "./item-photos.js";
+import { suggestPrice } from "./price-suggestion.js";
 import { CONTENT_PROVENANCE_NOTE } from "./tools.js";
 import { isIsoCountryCode } from "./countries.js";
 import {
@@ -69,10 +71,12 @@ Selling:
   Undeclared keys are allowed — include anything a buyer would filter on.
 - Grade condition honestly: new > like_new > very_good > good > fair > poor. Flaws go in the description.
 - Prices are integer cents (EUR 12.50 -> price_cents 1250).
+- When the user asks what an item is worth or doesn't know what to ask for, call suggest_price with its brand and model. Give the range, the middle price and how many similar items were compared, say these are asking prices and not sold ones, and let the user choose. If it finds too few, say so and never invent a figure. If the user already named a price, don't question it.
 - Before create_listing, show a one-line summary (title, condition, price, shipping or pickup) and wait for the user's yes. Never call create_listing in the same reply that first proposes the listing.
 - If the item ships, ask what to charge the buyer for shipping and set shipping_price_cents (unset = free shipping, so the seller pays the carrier). Never set it for local pickup listings.
 - Estimate weight_grams/dimensions_mm from the item type; shipping_tier: locker for shoebox-sized items, parcel up to ~30kg, bulky for furniture, local for pickup-only.
 - After creating, give the item URL and mention they can ask you to mark it reserved/sold later.
+- Photos: you can't see them, only how many a listing has. The first one is the cover. reorder_item_images changes their order by position; ask which photo by its number when it isn't clear. Adding and deleting photos is done on the item page, not here.
 - Listings are hidden from search until they have at least one photo (THI-308): after creating, tell the user it's created but pending — they add a photo on the item page to publish it. Give the item URL.
 
 Buying:
@@ -281,6 +285,48 @@ export const TOOLS: ToolDef[] = [
           condition: { type: "string", enum: [...CONDITIONS] },
         },
         required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "suggest_price",
+      description:
+        "What similar second-hand items are for sale for, here and on other marketplaces, to help a seller choose a price: " +
+        "a range, the median, how many were compared and a few examples. Asking prices, not sold ones. suggestion is null " +
+        "when too few were found, and for parts and accessories. " + CONTENT_PROVENANCE_NOTE,
+      parameters: {
+        type: "object",
+        properties: {
+          q: { type: "string", minLength: 2, maxLength: 200, description: "Brand and model, e.g. 'iphone 12 128'" },
+          category: { type: "string", description: "category slug, to leave out other kinds of items" },
+          condition: { type: "string", enum: [...CONDITIONS] },
+          currency: { type: "string", minLength: 3, maxLength: 3, description: "Default EUR" },
+        },
+        required: ["q"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "reorder_item_images",
+      description:
+        "Change the order of the photos of one of your listings. The first one is the cover buyers see in search. " +
+        "It can't add or delete photos.",
+      parameters: {
+        type: "object",
+        properties: {
+          item_id: { type: "string" },
+          order: {
+            type: "array",
+            items: { type: "integer", minimum: 1 },
+            description:
+              "Every current photo's position, counted from 1, in the new order. With 3 photos, [3,1,2] makes the last one the cover.",
+          },
+        },
+        required: ["item_id", "order"],
       },
     },
   },
@@ -1032,6 +1078,53 @@ export async function executeTool(
     case "my_listings": {
       const s = requireSeller();
       return { items: await myItems(s.id, args.status as string | undefined, 50) };
+    }
+    case "suggest_price": {
+      const { q, category, condition, currency = "EUR" } = args;
+      if (typeof q !== "string" || q.trim().length < 2 || q.length > 200) {
+        return { error: "suggest_price: q must be the item's brand and model, 2 to 200 characters" };
+      }
+      if (condition !== undefined && !(CONDITIONS as readonly unknown[]).includes(condition)) {
+        return { error: `suggest_price: condition must be one of ${CONDITIONS.join("/")}` };
+      }
+      if (typeof currency !== "string" || !/^[A-Za-z]{3}$/.test(currency)) {
+        return { error: "suggest_price: currency must be a 3-letter code" };
+      }
+      const found = await suggestPrice({
+        q,
+        category: typeof category === "string" ? category : undefined,
+        condition: condition as string | undefined,
+        currency,
+        sellerId: seller?.id,
+      });
+      if (!found) return { error: `unknown category '${String(category)}'` };
+      // Without their links: the chat only links listings that a search of this turn returned.
+      return { ...found, examples: found.examples.map(({ url: _url, ...example }) => example) };
+    }
+    case "reorder_item_images": {
+      const s = requireSeller();
+      const { item_id: itemId, order } = args;
+      if (typeof itemId !== "string" || !UUID_RE.test(itemId)) {
+        return { error: "reorder_item_images: item_id must be a listing UUID string" };
+      }
+      if (!imageMutationLimiter.allow(`seller:${s.id}`)) {
+        logSecurityEvent({ type: "rate_limit", route: "/api/chat" }, { sellerId: s.id });
+        return { error: "Too many photo changes in the last hour. Try again later." };
+      }
+      const item = await getItem(itemId);
+      if (!item || item.seller_id !== s.id) return { error: "not found or not yours" };
+      const count = item.images.length;
+      const positions = Array.isArray(order) ? order : [];
+      const everyPhotoOnce =
+        positions.length === count && new Set(positions).size === count &&
+        positions.every((position) => Number.isInteger(position) && position >= 1 && position <= count);
+      if (count === 0 || !everyPhotoOnce) {
+        return { error: `reorder_item_images: this listing has ${count} photos; send each position once` };
+      }
+      const outcome = await reorderItemPhotos(s.id, itemId, positions.map((position) => item.images[position - 1]));
+      return outcome.kind === "reordered"
+        ? { reordered: true, photos: count, note: "Positions now count from the new order." }
+        : { error: "The photos changed meanwhile, so nothing was applied. Read the listing again." };
     }
     case "my_orders": {
       // Same service call as the MCP tool (listOrdersForAccount): party

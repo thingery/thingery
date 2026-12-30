@@ -13,6 +13,7 @@ import type { Server } from "node:http";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { registerTools, type ToolRegistrar } from "../src/tools.js";
 import { mountApiRoutes } from "../src/routes.js";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 import { applyTransition, type OrderStatus } from "../src/orders.js";
@@ -422,5 +423,56 @@ describe.skipIf(!available)("order reviews — writes (spec docs/specs/order-rev
     const quietTenth = await mkDelivered(quietBuyer, quietSeller);
     await applyTransition({ orderId: quietTenth, trigger: "release_funds", actor: { type: "buyer", id: quietBuyer } });
     expect(linesFor(quietBuyer).length).toBe(0);
+  });
+
+  describe("from an assistant (review_order, get_order)", () => {
+    async function callTool(name: string, accountId: string | null, args: Record<string, unknown>): Promise<any> {
+      let run!: (args: any) => Promise<any>;
+      const registrar: ToolRegistrar = {
+        registerTool: (tool, _config, handler) => void (tool === name && (run = handler as typeof run)),
+      };
+      registerTools(registrar, { seller: accountId ? ({ id: accountId } as never) : null });
+      return JSON.parse((await run(args)).content[0].text);
+    }
+
+    it("leaves the review the web and the seller's profile show, and changes it only when asked", async () => {
+      const buyer = await mkSeller("Luca Rossi");
+      const seller = await mkSeller("Marta Seller");
+      const order_id = await mkOrderFor(buyer, "completed", { seller });
+      expect((await callTool("get_order", buyer, { order_id })).your_review).toBeNull();
+
+      const posted = await callTool("review_order", buyer, { order_id, rating: 4, text: "Well packed." });
+      expect(posted.review).toMatchObject({ rating: 4, text: "Well packed.", status: "published", editable: true });
+      expect((await call("GET", order_id, undefined, await buyerCookieFor(order_id))).json.review.rating).toBe(4);
+      expect((await callTool("get_seller_reviews", seller, { seller_id: seller, limit: 10 })).reviews).toHaveLength(1);
+
+      expect((await callTool("review_order", buyer, { order_id, rating: 1 })).code).toBe("duplicate");
+      expect((await callTool("get_order", buyer, { order_id })).your_review).toMatchObject({ rating: 4 });
+
+      const changed = await callTool("review_order", buyer, { order_id, rating: 5, replace_existing: true });
+      expect(changed.review).toMatchObject({ rating: 5, text: null });
+    });
+
+    it("applies the rules of the web", async () => {
+      const buyer = await mkSeller("Luca Rossi");
+      const order_id = await mkOrderFor(buyer, "completed");
+      const open = await mkOrderFor(buyer, "delivered");
+      const review = (account: string | null, args: Record<string, unknown>) =>
+        callTool("review_order", account, { order_id, rating: 5, ...args }).then((r) => r.code);
+
+      expect(await review(null, {})).toBe("unauthorized");
+      expect(await review(sellerId, {})).toBe("not_found"); // the seller can't review their own sale
+      expect(await review(buyer, { order_id: open })).toBe("not_eligible");
+      expect(await review(buyer, { replace_existing: true })).toBe("none_yet");
+      expect(await review(buyer, { text: "Write me at luca@example.com" })).toBe("contact_info");
+    });
+
+    it("tells only the buyer of a finished order about their review", async () => {
+      const buyer = await mkSeller("Luca Rossi");
+      const finished = await mkOrderFor(buyer, "completed");
+      const open = await mkOrderFor(buyer, "delivered");
+      expect(await callTool("get_order", sellerId, { order_id: finished })).not.toHaveProperty("your_review");
+      expect(await callTool("get_order", buyer, { order_id: open })).not.toHaveProperty("your_review");
+    });
   });
 });

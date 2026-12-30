@@ -12,6 +12,10 @@ may change without a major version bump.
 
 ### Added
 
+- **`review_order`** lets a buyer review a finished order, or change that review
+  for 30 days, under the same rules as the web. `get_order` gives the buyer of a
+  finished order `your_review` (null while there is none).
+
 - **`suggest_price`** (public) says what similar items are for sale for, here
   and on other marketplaces: a range, the median and examples. Asking prices,
   and no suggestion when there are fewer than 5.

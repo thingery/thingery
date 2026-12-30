@@ -136,4 +136,22 @@ describe.skipIf(!available)("list_notifications MCP tool (DB)", () => {
     expect(p.item_title).toBe("Vintage denim jacket");
     expect(JSON.stringify(p)).not.toContain("@");
   });
+
+  it("mark_notifications_read marks the given ones, then all, and only the caller's", async () => {
+    const mark = async (account: string | null, args: Record<string, unknown>) =>
+      parse(await toolsFor(account).get("mark_notifications_read")!(args)).body;
+    const unread = async (account: string) =>
+      parse(await toolsFor(account).get("list_notifications")!({ unread_only: true })).body.notifications as { id: string }[];
+    const [first] = await unread(aId);
+    const [foreign] = await unread(bId);
+
+    expect((await mark(null, { all: true })).code).toBe("unauthorized");
+    expect((await mark(aId, {})).code).toBe("invalid_request");
+    expect((await mark(aId, { notification_ids: [first.id], all: true })).code).toBe("invalid_request");
+
+    expect(await mark(aId, { notification_ids: [first.id, foreign.id] })).toEqual({ marked: 1, unread_count: 1 });
+    expect(await mark(aId, { notification_ids: [first.id] })).toEqual({ marked: 0, unread_count: 1 });
+    expect(await mark(aId, { all: true })).toEqual({ marked: 1, unread_count: 0 });
+    expect(await unread(bId)).toHaveLength(1);
+  });
 });

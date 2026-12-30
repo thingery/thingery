@@ -146,6 +146,7 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   "list_order_messages",
   // THI-780: notification inbox read joins the funnel events.
   "list_notifications",
+  "mark_notifications_read",
   // Buyer-alert intent tools (THI-360 spec rev 2, PR 2) — counted in the
   // funnel events instead of falling into the _unknown bucket.
   "save_intent",

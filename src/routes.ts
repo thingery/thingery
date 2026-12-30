@@ -1,6 +1,7 @@
 // HTTP API for the browser pages: account signup/login and the chat endpoint.
 // Mounted after the raw-body /mcp route; express.json() applies from here on.
 
+import { markNotificationsRead, notificationsLimiter } from "./notify/queries.js";
 import {
   DISPUTE_QUEUE_CAP,
   REPORT_QUEUE_CAP,
@@ -271,7 +272,6 @@ export const adminAttemptLimiter = new RateLimiter(10, 60 * 60_000); // 10 admin
 // THI-760 Phase 1 / THI-763: notification reads/marks are cheap, but every
 // route on the session API gets a cap — 240/h per account is far above any
 // human poller while keeping scripted abuse bounded.
-const notificationsLimiter = new RateLimiter(240, 60 * 60_000);
 // A device confirms itself about once per visit, and is turned on or off by hand.
 const pushDevicesLimiter = new RateLimiter(60, 60 * 60_000);
 const pushDeviceSchema = z.object({
@@ -1781,11 +1781,7 @@ api.post("/notifications/read-all", asyncHandler(async (req: Request, res: Respo
     res.status(429).json({ error: "Too many requests. Try again later." });
     return;
   }
-  const updated = await pool.query(
-    "UPDATE notifications SET read_at = now() WHERE recipient_id = $1 AND read_at IS NULL RETURNING id",
-    [seller.id],
-  );
-  res.json({ ok: true, updated: updated.rows.length });
+  res.json({ ok: true, updated: await markNotificationsRead(seller.id) });
 }));
 
 // Push notifications (docs/specs/push-notifications.md): the key a browser subscribes with (null

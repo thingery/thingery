@@ -24,3 +24,18 @@ List the authenticated account's notifications (order events, payout and account
 <ParamField body="offset" type="integer">
   Default `0`.
 </ParamField>
+
+## `mark_notifications_read`
+
+**Mark notifications as read** · Needs an account · Writes
+
+Mark the account's notifications as read: the ones in notification_ids (from list_notifications), or every unread one with all: true. Mark only what the user has already been told about, and use all only when they ask: a phone alert still waiting for a notification is not sent once it is read. There is no undo. Returns how many changed and the unread_count left. Requires authentication; only the caller's own notifications can change.
+
+**Parameters**
+
+<ParamField body="notification_ids" type="string[]">
+  Up to 100 items.
+</ParamField>
+<ParamField body="all" type="boolean">
+  Mark every unread notification, seen or not.
+</ParamField>

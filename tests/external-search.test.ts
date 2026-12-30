@@ -7,6 +7,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   CHAT_EXTERNAL_LIMIT, EXTERNAL_DESCRIPTION_MAX, readExternalListing, searchExternalForChat, searchExternalPage,
+  sourceConditionWords,
 } from "../src/external/chat-read.js";
 import { searchWords } from "../src/external/search.js";
 import { registerTools } from "../src/tools.js";
@@ -23,6 +24,24 @@ describe("searchWords", () => {
 
   it("is bounded", () => {
     expect(searchWords(Array.from({ length: 50 }, (_, i) => `w${i}`).join(" "))).toHaveLength(8);
+  });
+});
+
+describe("sourceConditionWords", () => {
+  it.each([
+    ["ebay", "3000", "Used"],
+    ["ebay", "7000", "For parts or not working"],
+    ["ebay", "9999", undefined],
+    ["reverb", "3000", undefined],
+    ["reverb", "very-good", "very-good"],
+    ["ebay", null, undefined],
+  ])("%s %s", (source, raw, words) => expect(sourceConditionWords(source, raw)).toBe(words));
+
+  it("knows every eBay code we import", () => {
+    const registry = readFileSync(new URL("../src/external/registry.json", import.meta.url), "utf8");
+    const codes = [...registry.matchAll(/"(\d{4})": "(?:new|like_new|very_good|good|fair|poor)"/g)].map((m) => m[1]);
+    expect(codes.length).toBeGreaterThan(0);
+    for (const code of codes) expect(sourceConditionWords("ebay", code), code).toBeDefined();
   });
 });
 
@@ -156,12 +175,12 @@ describe.skipIf(!available)("external listings (DB)", () => {
       const id = await insert("Typewriter", {
         description: "é".repeat(EXTERNAL_DESCRIPTION_MAX + 5),
         images: ["https://img.example/1.jpg", "http://img.example/2.jpg", "javascript:alert(1)"],
-        source_condition: "Pre-owned",
+        source_condition: "3000",
       });
       const { isError, text, body } = await show(id);
       expect(isError).toBeFalsy();
       expect(body.listing).toMatchObject({
-        id, title: "Typewriter", price_cents: 10_000, currency: "EUR", condition: "good", source_condition: "Pre-owned",
+        id, title: "Typewriter", price_cents: 10_000, currency: "EUR", condition: "good", source_condition: "Used",
         images: ["https://img.example/1.jpg"], description_truncated: true, content_provenance: "external_marketplace",
       });
       expect([...body.listing.description]).toHaveLength(EXTERNAL_DESCRIPTION_MAX);

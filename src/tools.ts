@@ -49,7 +49,7 @@ import { cancelOrder, cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder
 // Price offers (spec docs/specs/price-offers.md, THI-4936 core / THI-4938 tools):
 // the MCP surface wraps the PR-1 core — no offer state machine lives here.
 import {
-  createOffer, loadOfferFeePreview, offerFeePreview, MAX_MONEY_CENTS, OFFER_FEE_PREVIEW_COLUMNS, OfferError,
+  createOffer, loadOfferFeePreview, offerFeePreview, MAX_MONEY_CENTS, offerFeePreviewColumns, OfferError,
   type OfferFeePreviewInput, type OfferRow,
 } from "./offers.js";
 import { acceptOffer, cancelOffer, counterOffer, rejectOffer } from "./offers-lifecycle.js";
@@ -501,7 +501,7 @@ async function cardOnlyPublishNotice(
 ): Promise<string | null> {
   const cfg = orderFlowConfig();
   if (!cfg.cardOnlyMode || item.status !== "active") return null;
-  const p = payout ?? (await sellerPayoutGate(sellerId));
+  const p = payout ?? (await sellerPayoutGate(sellerId, undefined, { priceCents: item.price_cents, currency: item.currency }));
   // THI-4087 (spec §3.3): suppression is a consequence of the shared gate —
   // an arm-orderable listing has gate.orderable = true ⇒ no warning ("finish
   // payout onboarding" would be false: buyers CAN order, via PayPal-direct).
@@ -1200,7 +1200,9 @@ export function registerTools(
         // card-only warning saying buyers cannot order. Under the flag,
         // thread the seller's own gate so the echo matches the warning and
         // every other card-only surface. Flag off ⇒ byte-for-byte today.
-        const payout = orderFlowConfig().cardOnlyMode ? await sellerPayoutGate(seller.id) : null;
+        const payout = orderFlowConfig().cardOnlyMode
+          ? await sellerPayoutGate(seller.id, undefined, { priceCents: createdRow.price_cents, currency: createdRow.currency })
+          : null;
         const item = itemToPublic(
           payout ? { ...createdRow, seller_payout_ready: payout.ready, seller_stripe_country: payout.country } : createdRow,
         );
@@ -2000,7 +2002,9 @@ export function registerTools(
         // THI-1798 F3: same echo fix as create_listing — the stored→active
         // flip is where this warning matters most, and a status-only
         // orderable=true beside it would contradict the warning.
-        const payout = orderFlowConfig().cardOnlyMode ? await sellerPayoutGate(seller.id) : null;
+        const payout = orderFlowConfig().cardOnlyMode
+          ? await sellerPayoutGate(seller.id, undefined, { priceCents: item.price_cents, currency: item.currency })
+          : null;
         const cardOnlyNotice = await cardOnlyPublishNotice(item, seller.id, payout ?? undefined);
         return ok({
           updated: true,
@@ -3168,7 +3172,7 @@ export function registerTools(
           OfferRow & Omit<OfferFeePreviewInput, "amount_cents"> & { item_title: string; order_payment_deadline: Date | null }
         >(
           `SELECT o.*, i.title AS item_title, ord.payment_deadline AS order_payment_deadline,
-                  ${OFFER_FEE_PREVIEW_COLUMNS}
+                  ${offerFeePreviewColumns()}
            FROM item_offers o
            JOIN items i ON i.id = o.item_id
            JOIN sellers s ON s.id = o.seller_id

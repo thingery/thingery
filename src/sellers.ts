@@ -14,6 +14,7 @@ import { pool, type ItemRow } from "./db.js";
 import { availabilityVisibleSql } from "./items.js";
 import { sellerPayoutReady } from "./order-flow.js";
 import { orderFlowConfig } from "./config.js";
+import { cardReadySql, ITEM_SALE, sellerCountrySql } from "./first-sales.js";
 import { SOLD_COUNT_STATUSES } from "./orders.js";
 import { sellerReviewSummary, type SellerReviewSummary } from "./reviews.js";
 import { emailLocalPart, maskPublicName, MASKED_DISPLAY_NAME } from "./display-names.js";
@@ -199,8 +200,8 @@ export async function getSellerSummary(
   //    THI-1798 F1: the country MUST ride the select or the predicate
   //    fail-closes every in-allowlist seller on this surface).
   const page = await pool.query<ItemRow>(
-    `SELECT i.*, (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL)
-              AS seller_payout_ready, s.stripe_account_country AS seller_stripe_country
+    `SELECT i.*, ${cardReadySql("s", ITEM_SALE)}
+              AS seller_payout_ready, ${sellerCountrySql("s")} AS seller_stripe_country
        FROM items i LEFT JOIN sellers s ON s.id = i.seller_id
       WHERE i.seller_id = $1 AND i.status = 'active'
         AND (NOT i.photo_required OR cardinality(i.images) > 0)

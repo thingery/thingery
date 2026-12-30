@@ -100,6 +100,15 @@ export interface OrderFlowConfig {
   // self-hosters keep exactly today's behavior (off-platform mode stays a
   // core capability; the public repo stays green with the flag off).
   cardOnlyMode: boolean;
+  /** Selling before payout setup (docs/specs/sell-before-payout.md): OFF by
+   *  default and only meaningful with cardOnlyMode. The limits hold until the
+   *  seller can be paid. */
+  firstSales: {
+    enabled: boolean;     // SELL_BEFORE_PAYOUT
+    maxSales: number;     // SELL_BEFORE_PAYOUT_MAX_SALES (default 3)
+    maxCents: number;     // SELL_BEFORE_PAYOUT_MAX_CENTS (default 15000)
+    alertDays: number;    // SELL_BEFORE_PAYOUT_ALERT_DAYS (default 45)
+  };
   // THI-2294 SB-1 (seller-balance spec §S1/§S10): `dashboard: none` account
   // creation + manual payouts behind a deployment flag — same posture as
   // cardOnlyMode: OFF in code and the default NEVER flips (O5); activation
@@ -558,6 +567,12 @@ export function orderFlowConfig(): OrderFlowConfig {
     stripeEventDestinationSecretPrevious:
       stripeEventDestinationSecret !== undefined ? stripeEventDestinationSecretPrevious : undefined,
     cardOnlyMode,
+    firstSales: {
+      enabled: ["1", "true"].includes((envValue("SELL_BEFORE_PAYOUT") ?? "").toLowerCase()),
+      maxSales: envInt("SELL_BEFORE_PAYOUT_MAX_SALES", 3),
+      maxCents: envInt("SELL_BEFORE_PAYOUT_MAX_CENTS", 15000),
+      alertDays: envInt("SELL_BEFORE_PAYOUT_ALERT_DAYS", 45),
+    },
     sellerManualPayouts,
     payout,
     sellerCountryAllowlist,

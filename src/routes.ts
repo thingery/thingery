@@ -176,7 +176,7 @@ import {
   saveOfferSettings,
   OfferError,
   MAX_MONEY_CENTS,
-  OFFER_FEE_PREVIEW_COLUMNS,
+  offerFeePreviewColumns,
   type OfferFeePreviewInput,
   type OfferRow,
 } from "./offers.js";
@@ -187,6 +187,7 @@ import { CountryCodeError, isIsoCountryCode } from "./countries.js";
 // predicate both come from the ONE shared definition (src/paypal-direct.ts) —
 // never a locally re-declared regex. Same module the later pay-step render and
 // order gate consume, so preview and execute can never disagree.
+import { firstSalesEnabled, firstSalesState, waitsForSellerDetails } from "./first-sales.js";
 import { PAYPAL_ME_USERNAME_RE, paypalDirectOrderability } from "./paypal-direct.js";
 import {
   createItemReport,
@@ -1098,6 +1099,9 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
   // that refuses them. Absent when off (shape unchanged).
   const { stripePaymentsEnabled: payoutsConfigured, cardOnlyMode } = orderFlowConfig();
   const payoutSetup = await getPayoutSetup(seller.id).catch(() => null);
+  // Additive: only on deployments that let people sell before payout setup,
+  // and only until this seller can be paid.
+  const firstSales = await firstSalesState(seller.id).catch(() => null);
   res.json({
     seller: {
       name: seller.display_name,
@@ -1110,9 +1114,56 @@ api.get("/me", asyncHandler(async (req: Request, res: Response) => {
         onboarded: payoutSetup?.onboardedAt != null,
         entity_type: payoutSetup?.entityType ?? null,
         ...(cardOnlyMode ? { card_only_mode: true as const } : {}),
+        ...(firstSales ? { first_sales: firstSales } : {}),
       },
     },
   });
+}));
+
+const sellingCountryLimiter = new RateLimiter(10, 60 * 60_000);
+const sellingCountrySchema = z.object({ country: z.string().max(8) });
+
+// The one thing asked before a first listing (docs/specs/sell-before-payout.md).
+// Once a payout account exists its country is Stripe's to change, not ours.
+api.put("/me/selling-country", asyncHandler(async (req: Request, res: Response) => {
+  if (!firstSalesEnabled()) {
+    res.status(404).json({ error: "Not found." });
+    return;
+  }
+  if (!payoutOriginOk(req)) {
+    res.status(403).json({ error: "Cross-site request refused." });
+    return;
+  }
+  const seller = await sellerFromCookieOrBearer(req);
+  if (!seller) {
+    res.status(401).json({ error: "Log in first." });
+    return;
+  }
+  if (!sellingCountryLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/me/selling-country" }, { sellerId: seller.id });
+    res.status(429).json({ error: "Too many requests. Try again later." });
+    return;
+  }
+  const parsed = sellingCountrySchema.safeParse(req.body);
+  const country = parsed.success ? parsed.data.country.trim().toUpperCase() : "";
+  if (!isIsoCountryCode(country)) {
+    res.status(400).json({ error: "invalid_country" });
+    return;
+  }
+  const { sellerCountryAllowlist } = orderFlowConfig();
+  if (!payoutCountries().includes(country) || (sellerCountryAllowlist && !sellerCountryAllowlist.has(country))) {
+    res.status(400).json({ error: "country_not_supported" });
+    return;
+  }
+  const saved = await pool.query(
+    "UPDATE sellers SET selling_country = $2 WHERE id = $1 AND stripe_account_id IS NULL",
+    [seller.id, country],
+  );
+  if (saved.rowCount === 0) {
+    res.status(409).json({ error: "payout_account_exists" });
+    return;
+  }
+  res.json({ country });
 }));
 
 // -------------------------------------------------------------------------
@@ -2027,7 +2078,7 @@ api.get("/offers", asyncHandler(async (req: Request, res: Response) => {
             i.title AS item_title, i.price_cents AS item_price_cents,
             i.images[1] AS item_image,
             ord.payment_deadline AS order_payment_deadline,
-            ${OFFER_FEE_PREVIEW_COLUMNS},
+            ${offerFeePreviewColumns()},
             b.display_name AS buyer_name, b.email AS buyer_email,
             s.display_name AS seller_name, s.email AS seller_email
        FROM item_offers o
@@ -4926,6 +4977,8 @@ async function releaseWithReconcile(order: OrderRow): Promise<void> {
     [order.seller_id],
   );
   const destination = dest.rows[0]?.stripe_account_id;
+  // The sweep pays it once the seller has finished payout setup.
+  if (await waitsForSellerDetails(order.seller_id)) return;
   if (!destination) throw new Error("inconsistent_state: seller payout account missing");
   const transfer = await createTransferForOrder(order, destination, stripe);
   // THI-1660 (security review THI-1650): the payout_pending status is part of

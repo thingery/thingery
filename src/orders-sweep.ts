@@ -31,6 +31,7 @@ import { processStripeEvent, processStripeV2Notification } from "./webhooks-stri
 import { planAccountNotification } from "./notify/items.js";
 import { planOperatorAlert } from "./notify/operator.js";
 import { notifyConfig } from "./config.js";
+import { firstSalesEnabled, waitsForSellerDetails } from "./first-sales.js";
 import { refundLabelLineForOrder } from "./fulfillment.js";
 import { reverseTransferForOrder } from "./reversal.js";
 import { getShippingProvider } from "./shipping/registry.js";
@@ -571,6 +572,8 @@ async function rule4(report: SweepReport, _cfg: OrderFlowConfig, now: Date) {
 }
 
 async function payoutOrLog(order: OrderRow) {
+  // Not a failure: the seller has not said where to send the money yet.
+  if (await waitsForSellerDetails(order.seller_id)) return;
   try {
     await attemptPayout(order);
   } catch (err) {
@@ -816,9 +819,21 @@ async function reprocessStripeV2Events(report: SweepReport, cfg: OrderFlowConfig
 // THI-780 PR 4: mirrors to OPERATOR_ALERT_EMAIL when set (once per order,
 // opalert dedupe); console.error is always the floor.
 async function rule7(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
+  // Money waiting for the seller's details is expected for a while, so it
+  // alerts later, but it does alert: the payment provider limits how long the
+  // platform may hold it.
   const { rows } = await pool.query<{ id: string; status: string }>(
-    "SELECT id, status FROM orders WHERE status IN ('payout_pending','refunding') AND status_changed_at < $1",
-    [new Date(now.getTime() - days(cfg.stuckMoneyAlertDays))],
+    `SELECT o.id, o.status FROM orders o JOIN sellers s ON s.id = o.seller_id
+      WHERE o.status IN ('payout_pending','refunding') AND o.status_changed_at < $1
+        AND NOT ($2::boolean AND o.status = 'payout_pending' AND o.transfer_id IS NULL
+                 AND (s.stripe_account_id IS NULL OR s.stripe_onboarded_at IS NULL)
+                 AND s.payouts_blocked_at IS NULL
+                 AND o.status_changed_at >= $3)`,
+    [
+      new Date(now.getTime() - days(cfg.stuckMoneyAlertDays)),
+      firstSalesEnabled(cfg),
+      new Date(now.getTime() - days(cfg.firstSales.alertDays)),
+    ],
   );
   if (rows.length > 0) {
     console.error(

@@ -1,5 +1,6 @@
 import { pool, CREATE_ITEM_STATUSES, type ItemRow } from "./db.js";
 import { envValue } from "./config.js";
+import { cardReadySql, ITEM_SALE, sellerCountrySql } from "./first-sales.js";
 import { categoryFilterNames, resolveCategory } from "./categories.js";
 import { embedText, itemEmbeddingText } from "./embed.js";
 import { evaluateListingForIntents } from "./intents.js";
@@ -623,8 +624,8 @@ export async function searchItems(filters: SearchFilters): Promise<Array<ItemRow
       const { rows } = await pool.query<ItemRow & { score: number }>(
         `SELECT * FROM (
            SELECT i.*, 1 - (i.embedding <=> ${vecParam}::vector) AS score,
-                  (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
-                    s.stripe_account_country AS seller_stripe_country,
+                  ${cardReadySql("s", ITEM_SALE)} AS seller_payout_ready,
+                    ${sellerCountrySql("s")} AS seller_stripe_country,
                     ${PROVENANCE_SELECT}
            FROM items i LEFT JOIN sellers s ON s.id = i.seller_id
            ${PROVENANCE_JOIN}
@@ -645,8 +646,8 @@ export async function searchItems(filters: SearchFilters): Promise<Array<ItemRow
     const keywordParam = add(`%${q.replace(/[%_]/g, (m) => `\\${m}`)}%`);
     const { rows } = await pool.query<ItemRow & { score: number }>(
       `SELECT i.*, 0 AS score,
-              (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
-                s.stripe_account_country AS seller_stripe_country,
+              ${cardReadySql("s", ITEM_SALE)} AS seller_payout_ready,
+                ${sellerCountrySql("s")} AS seller_stripe_country,
                 ${PROVENANCE_SELECT}
        FROM items i LEFT JOIN sellers s ON s.id = i.seller_id
        ${PROVENANCE_JOIN}
@@ -661,8 +662,8 @@ export async function searchItems(filters: SearchFilters): Promise<Array<ItemRow
 
   const { rows } = await pool.query<ItemRow & { score: number }>(
     `SELECT i.*, 0 AS score,
-            (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
-              s.stripe_account_country AS seller_stripe_country,
+            ${cardReadySql("s", ITEM_SALE)} AS seller_payout_ready,
+              ${sellerCountrySql("s")} AS seller_stripe_country,
               ${PROVENANCE_SELECT}
      FROM items i LEFT JOIN sellers s ON s.id = i.seller_id
      ${PROVENANCE_JOIN}
@@ -676,8 +677,8 @@ export async function searchItems(filters: SearchFilters): Promise<Array<ItemRow
 
 export async function getItem(id: string): Promise<ItemRow | null> {
   const { rows } = await pool.query<ItemRow>(
-    `SELECT i.*, (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
-      s.stripe_account_country AS seller_stripe_country,
+    `SELECT i.*, ${cardReadySql("s", ITEM_SALE)} AS seller_payout_ready,
+      ${sellerCountrySql("s")} AS seller_stripe_country,
       ${PROVENANCE_SELECT}
      FROM items i LEFT JOIN sellers s ON s.id = i.seller_id
      ${PROVENANCE_JOIN}
@@ -703,8 +704,8 @@ export async function getItem(id: string): Promise<ItemRow | null> {
  *  not depend on the join. */
 export async function getPublicItem(id: string): Promise<ItemRow | null> {
   const { rows } = await pool.query<ItemRow>(
-    `SELECT i.*, (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
-      s.stripe_account_country AS seller_stripe_country,
+    `SELECT i.*, ${cardReadySql("s", ITEM_SALE)} AS seller_payout_ready,
+      ${sellerCountrySql("s")} AS seller_stripe_country,
       -- THI-3706 P3-d: seller PayPal settings ride for the paypal_direct_available
       -- flag; itemToPublic reads them for the predicate and destructures them OUT
       -- — they never reach a payload (spec §5.1 exposure invariant).

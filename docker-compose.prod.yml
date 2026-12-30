@@ -146,6 +146,11 @@ services:
       PAYOUT_MANUAL_MIN_EUR: ${PAYOUT_MANUAL_MIN_EUR:-}
       PAYOUT_SETTLE_BUFFER_DAYS: ${PAYOUT_SETTLE_BUFFER_DAYS:-}
       PAYOUT_ESCALATION_DAYS: ${PAYOUT_ESCALATION_DAYS:-}
+      # Selling before payout setup (docs/specs/sell-before-payout.md). Empty = off.
+      SELL_BEFORE_PAYOUT: ${SELL_BEFORE_PAYOUT:-}
+      SELL_BEFORE_PAYOUT_MAX_SALES: ${SELL_BEFORE_PAYOUT_MAX_SALES:-}
+      SELL_BEFORE_PAYOUT_MAX_CENTS: ${SELL_BEFORE_PAYOUT_MAX_CENTS:-}
+      SELL_BEFORE_PAYOUT_ALERT_DAYS: ${SELL_BEFORE_PAYOUT_ALERT_DAYS:-}
       # PayPal direct payments (THI-3706 P2 spec §5.4; prod wiring THI-4087 P5
       # flip). Passthrough only — values live in the VPS .env; compose
       # interpolation reaches the container ONLY for variables listed here,

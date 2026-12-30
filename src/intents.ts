@@ -7,6 +7,7 @@
 import { pool, type ItemRow } from "./db.js";
 import { categoryClosureForItem } from "./categories.js";
 import { embedText } from "./embed.js";
+import { cardReadySql, ITEM_SALE, sellerCountrySql } from "./first-sales.js";
 import { logSecurityEvent } from "./security-events.js";
 import type { Attributes } from "./attributes.js";
 
@@ -248,8 +249,8 @@ export async function listMatches(
             i.brand, i.price_cents, i.currency, i.location, i.weight_grams, i.dimensions_mm,
             i.shipping_tier, i.shipping_price_cents, i.images, i.attributes, i.status,
             i.photo_required, i.created_at,
-            (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL)
-              AS seller_payout_ready, s.stripe_account_country AS seller_stripe_country
+            ${cardReadySql("s", ITEM_SALE)}
+              AS seller_payout_ready, ${sellerCountrySql("s")} AS seller_stripe_country
      FROM intent_matches m
      JOIN buyer_intents bi ON bi.id = m.intent_id
      JOIN items i ON i.id = m.item_id

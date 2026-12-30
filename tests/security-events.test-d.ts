@@ -60,6 +60,7 @@ describe("SecurityEvent route/reason literal unions (THI-133)", () => {
       // THI-3706 P2 spec §5.1 (P3-b): PayPal settings limiter slug (one
       // bucket shared by GET/PUT/DELETE /api/me/paypal).
       | "/api/me/paypal"
+      | "/api/me/selling-country"
       // Order reviews (spec docs/specs/order-reviews.md, PR 1): review-write
       // limiter slug (POST/PATCH pair, one bucket).
       | "/api/orders/:id/review"

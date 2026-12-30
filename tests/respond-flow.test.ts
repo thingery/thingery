@@ -26,6 +26,7 @@ import {
   WantedResponseError,
 } from "../src/wanted-responses.js";
 import { createWanted } from "../src/wanted.js";
+import { notifyWantedAnswered } from "../src/notify/wanted-answers.js";
 
 delete process.env.EMBED_API_KEY; // keyword leg only in CI
 
@@ -207,6 +208,64 @@ describe.skipIf(!available)("wanted response loop (DB)", () => {
     expect((await listWantedResponses(buyer, wantedId)).responses).toHaveLength(1);
     // Re-stamp is a no-op.
     expect(await wanted.markWantedResponsesPublished(item.id)).toBe(0);
+  });
+
+  const notices = async (buyer: string) =>
+    (
+      await client.query(
+        `SELECT n.event_type, n.payload, o.template, o.to_email
+           FROM notifications n JOIN email_outbox o ON o.notification_id = n.id
+          WHERE n.recipient_id = $1`,
+        [buyer],
+      )
+    ).rows;
+
+  it("tells the buyer once, when the answer can be seen", async () => {
+    const buyer = await seedPerson("rb-n");
+    const seller = await seedPerson("rs-n");
+    const wantedId = await seedWanted(buyer, "Walkman notice probe wanted");
+    const { item } = await respondToWanted(seller, wantedId, listing("Walkman notice probe listing"));
+    expect(await notices(buyer)).toEqual([]); // no photo yet: nothing to open
+
+    await addItemImage(seller, item.id, await png(), "image/png");
+    await addItemImage(seller, item.id, await png(), "image/png");
+    await notifyWantedAnswered(item.id);
+    const told = await notices(buyer);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatchObject({
+      event_type: "buyer.wanted_answered",
+      template: "buyer.wanted_answered.v1",
+      payload: { item_id: item.id, wanted_id: wantedId, amount_cents: 10000, currency: "EUR", condition: "good" },
+    });
+    expect(await notices(seller)).toEqual([]);
+
+    await respondToWanted(seller, wantedId, listing("Second walkman probe listing", ["https://cdn.t.dev/w.jpg"]));
+    expect(await notices(buyer)).toHaveLength(2);
+  });
+
+  it("does not tell a buyer who closed the post before the answer was published", async () => {
+    const buyer = await seedPerson("rb-x");
+    const seller = await seedPerson("rs-x");
+    const wantedId = await seedWanted(buyer, "Closed notice probe wanted");
+    const { item } = await respondToWanted(seller, wantedId, listing("Closed notice probe listing"));
+    await wanted.updateWanted(wantedId, buyer, { expire: true });
+    await addItemImage(seller, item.id, await png(), "image/png");
+    expect(await notices(buyer)).toEqual([]);
+  });
+
+  it("a notice that fails leaves the answer published", async () => {
+    const buyer = await seedPerson("rb-f");
+    const seller = await seedPerson("rs-f");
+    const wantedId = await seedWanted(buyer, "Failing notice probe wanted");
+    const { item } = await respondToWanted(seller, wantedId, listing("Failing notice probe listing"));
+    const logged = spyError();
+    const query = pool.query.bind(pool) as (...args: unknown[]) => unknown;
+    const failing = vi.spyOn(pool, "query").mockImplementation(((sql: unknown, ...rest: unknown[]) =>
+      String(sql).includes("AS response_id") ? Promise.reject(new Error("no connection")) : query(sql, ...rest)) as never);
+    expect(await wanted.markWantedResponsesPublished(item.id)).toBe(1);
+    failing.mockRestore();
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining("wanted answer notice failed"), "no connection");
+    expect((await listWantedResponses(buyer, wantedId)).responses).toHaveLength(1);
   });
 
   it("typed rejections all happen before any items write", async () => {

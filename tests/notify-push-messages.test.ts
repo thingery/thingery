@@ -41,6 +41,17 @@ describe("what a push notification says", () => {
     });
   });
 
+  it("leads to the listing that answers a wanted post", () => {
+    const message = event("buyer.wanted_answered", { item_id: "i1", wanted_id: "w1" });
+    expect(pushMessage(message, "en")).toEqual({
+      title: "Someone has what you want",
+      body: "Puma top, size M",
+      path: "/item/i1",
+      tag: "item-i1",
+    });
+    expect(pushMessage(message, "it")?.title).toBe("Qualcuno ha quello che cerchi");
+  });
+
   it("keeps an odd name or title short, and never reads a name as a pattern", () => {
     const long = { ...event("seller.message_received", { item_title: "x".repeat(300) }), counterpartName: "$&".repeat(60) };
     const message = pushMessage(long, "en")!;

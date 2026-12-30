@@ -236,6 +236,7 @@ const OFFER_SUBJECTS: Record<string, (t: string) => string> = {
   "seller.offer_auto_accepted": (t) => `Offer auto-accepted on ${t} — Thingery`,
   "seller.offer_cancelled": (t) => `Offer withdrawn on ${t} — Thingery`,
   "seller.offer_payment_timeout": (t) => `Unpaid offer order on ${t} — Thingery`,
+  "buyer.offer_received": (t) => `The seller offers you a price on ${t} — Thingery`,
   "buyer.offer_countered": (t) => `Counteroffer received on ${t} — Thingery`,
   "buyer.offer_accepted": (t) => `Offer accepted: ${t} — pay within 24h — Thingery`,
   "buyer.offer_auto_accepted": (t) => `Offer auto-accepted: ${t} — pay within 24h — Thingery`,

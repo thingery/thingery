@@ -52,6 +52,7 @@ const COPY: Record<string, Localized> = {
 
   "seller.offer_received": offered,
   "seller.offer_countered": offered,
+  "buyer.offer_received": offered,
   "buyer.offer_countered": offered,
   "seller.offer_accepted": agreed,
   "seller.offer_auto_accepted": agreed,

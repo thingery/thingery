@@ -159,6 +159,95 @@ describe.skipIf(!available)("offer chats", () => {
     expect(viaCounter.body.offers.map((o: { status: string }) => o.status)).toEqual(["countered", "pending"]);
   });
 
+  describe("the seller's own offer", () => {
+    const price = (id: string, cents: unknown, who = seller) =>
+      post(`/api/offer-chats/${id}/offers`, { amount_cents: cents }, bearer(who));
+    const respond = (id: string, action: string, who: string) =>
+      post(`/api/offers/${id}/respond`, { action }, bearer(who));
+
+    it("follows a declined offer, and the buyer can answer it", async () => {
+      const id = await offer(8000);
+      await respond(id, "reject", seller);
+      const made = await price(id, 9000);
+      expect(made.status).toBe(201);
+      expect(made.body.offer).toMatchObject({
+        amount_cents: 9000, created_by: "seller", status: "pending", parent_offer_id: null,
+      });
+
+      const chat = (await get(`/api/offer-chats/${id}`, buyer)).body;
+      expect(chat.chat.id).toBe(id);
+      expect(chat.offers.map((o: { status: string }) => o.status)).toEqual(["rejected", "pending"]);
+
+      const notice = await db.query(
+        `SELECT n.event_type, n.payload, e.subject FROM notifications n
+           JOIN email_outbox e ON e.notification_id = n.id
+          WHERE n.recipient_id = $1 AND n.event_type = 'buyer.offer_received'`,
+        [buyer],
+      );
+      expect(notice.rows).toHaveLength(1);
+      expect(notice.rows[0].payload).toMatchObject({ offer_id: made.body.offer.id, amount_cents: 9000 });
+
+      const counter = await post(
+        `/api/offers/${made.body.offer.id}/respond`, { action: "counter", amount_cents: 8500 }, bearer(buyer),
+      );
+      expect(counter.status).toBe(200);
+      expect(counter.body.counter).toMatchObject({ created_by: "buyer", parent_offer_id: made.body.offer.id });
+    });
+
+    it("answers a question, and follows a withdrawn or expired offer", async () => {
+      const asked = (await post("/api/offer-chats", { item_id: item, body: "Any marks?" }, bearer(buyer))).body.chat_id;
+      const first = await price(asked, 9500);
+      expect(first.status).toBe(201);
+      expect((await respond(first.body.offer.id, "withdraw", seller)).status).toBe(200);
+      const second = await price(asked, 9000);
+      expect(second.status).toBe(201);
+      await db.query("UPDATE item_offers SET status = 'expired', decided_at = now() WHERE id = $1", [second.body.offer.id]);
+      expect((await price(asked, 8500)).status).toBe(201);
+    });
+
+    it("waits while another offer is on the table, even when sent twice at once", async () => {
+      const id = await offer(8000);
+      expect(await price(id, 9000)).toMatchObject({ status: 422, body: { code: "offer_limit_open" } });
+      await respond(id, "reject", seller);
+      const both = await Promise.all([price(id, 9000), price(id, 9000)]);
+      expect(both.map(({ status }) => status).sort()).toEqual([201, 422]);
+      // The refused one used up nothing of the day's allowance.
+      const used = await db.query("SELECT offers FROM offer_buyer_quota WHERE buyer_id = $1", [seller]);
+      expect(used.rows).toEqual([{ offers: 1 }]);
+    });
+
+    it("is the seller's alone, inside a chat they have", async () => {
+      const id = await offer(8000);
+      await respond(id, "reject", seller);
+      expect(await price(id, 9000, buyer)).toMatchObject({ status: 403, body: { code: "not_recipient" } });
+      expect(await price(id, 9000, stranger)).toMatchObject({ status: 404, body: { code: "not_found" } });
+      expect((await price(crypto.randomUUID(), 9000)).status).toBe(404);
+      expect((await price("nope", 9000)).status).toBe(404);
+      const cookie = { cookie: `${SESSION_COOKIE}=${signSession(seller)}` };
+      expect((await post(`/api/offer-chats/${id}/offers`, { amount_cents: 9000 }, cookie)).status).toBe(401);
+    });
+
+    it("stays within the listed price and needs the listing on sale", async () => {
+      const id = await offer(8000);
+      await respond(id, "reject", seller);
+      for (const bad of [0, -1, 1.5, "9000", undefined]) expect((await price(id, bad)).status).toBe(400);
+      expect(await price(id, 10001)).toMatchObject({ status: 422, body: { code: "bad_amount" } });
+      await db.query("UPDATE items SET status = 'sold' WHERE id = $1", [item]);
+      expect(await price(id, 9000)).toMatchObject({ status: 409, body: { code: "item_unavailable" } });
+    });
+
+    it("counts toward the item's limit for that buyer", async () => {
+      const id = await offer(8000);
+      await respond(id, "reject", seller);
+      for (let made = 1; made < 5; made += 1) {
+        const next = await price(id, 9000);
+        expect(next.status).toBe(201);
+        await respond(next.body.offer.id, "reject", buyer);
+      }
+      expect(await price(id, 9000)).toMatchObject({ status: 422, body: { code: "offer_limit_listing" } });
+    });
+  });
+
   it("answers a stranger, a missing chat and a malformed id with one 404", async () => {
     const id = await offer();
     const answers = [

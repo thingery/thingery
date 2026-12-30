@@ -36,7 +36,8 @@ describe.skipIf(!available)("offer chats", () => {
   let db: pg.Client;
   let server: Server;
   let base = "";
-  const tag = crypto.randomBytes(4).toString("hex");
+  // Letters around every digit: eight digits in a name look like a phone number, and those are masked.
+  const tag = [...crypto.randomBytes(4).toString("hex")].join("x");
   let n = 0;
   // Fresh people and a fresh item per test: caps and markers are per pair.
   let seller = "";

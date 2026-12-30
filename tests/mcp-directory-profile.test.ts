@@ -86,6 +86,8 @@ const DIRECTORY_TITLE_PIN: Readonly<Record<string, string>> = {
  *  the directory listing (THI-614 exclude list — everything except the 18;
  *  grew 19→22 when #249/#250 added session-only account tools, which stay *  excluded here deliberately). */
 const EXCLUDED_PIN: readonly string[] = [
+  "remove_item_image",
+  "reorder_item_images",
   "get_external_listing",
   "buy_shipping_label",
   "void_label", // THI-4122: order-write surface, never in the directory listing
@@ -223,12 +225,12 @@ describe("directory profile pin (registration-time gating)", () => {
   it("default registration (no profile arg) is unchanged: all base tools incl. every excluded one", () => {
     const { server, registered } = captureServer();
     registerTools(server, { seller: null });
-    expect(registered.size).toBe(52);    // The base surface carries every non-session excluded tool; the 3
+    expect(registered.size).toBe(54);    // The base surface carries every non-session excluded tool; the 3
     // session-only ones join only under a web session (next test).
     const baseExcluded = EXCLUDED_PIN.filter(
       (n) => !SESSION_ONLY_TOOLS.has(n) && !FLAG_CONDITIONAL_TOOLS.has(n),
     );
-    expect(baseExcluded.length).toBe(30);
+    expect(baseExcluded.length).toBe(32);
     for (const name of baseExcluded) {
       expect(registered.has(name)).toBe(true);
     }
@@ -258,7 +260,7 @@ describe("directory profile pin (registration-time gating)", () => {
     const fakeSeller = { id: "11111111-1111-1111-1111-111111111111" } as import("../src/db.js").SellerRow;
     const full = captureServer();
     registerTools(full.server, { seller: fakeSeller, credential: "session" });
-    expect(full.registered.size).toBe(55);
+    expect(full.registered.size).toBe(57);
     for (const name of SESSION_ONLY_TOOLS) {
       expect(full.registered.has(name)).toBe(true);
     }
@@ -278,13 +280,13 @@ describe("directory profile pin (registration-time gating)", () => {
     try {
       const full = captureServer();
       registerTools(full.server, { seller: fakeSeller, credential: "session" });
-      expect(full.registered.size).toBe(56);
+      expect(full.registered.size).toBe(58);
       expect(full.registered.has("get_seller_balance")).toBe(true);
       // Anonymous full surface also gains it (handler 401s without a seller,
       // same parity as get_payout_setup).
       const anon = captureServer();
       registerTools(anon.server, { seller: null });
-      expect(anon.registered.size).toBe(53);
+      expect(anon.registered.size).toBe(55);
       expect(anon.registered.has("get_seller_balance")).toBe(true);
       // The directory profile NEVER lists it — account-scoped payout data,
  // with or without a session, with or without the flag.
@@ -376,9 +378,9 @@ describe("/mcp?profile=directory (HTTP, DB-free)", () => {
     }
   });
 
-  it("default /mcp (no param) still serves the full surface (52 tools for a non-session caller)", async () => {
+  it("default /mcp (no param) still serves the full surface (54 tools for a non-session caller)", async () => {
     const names = await toolNames("/mcp");
-    expect(names.length).toBe(52);
+    expect(names.length).toBe(54);
     for (const name of EXCLUDED_PIN.filter(
       (n) => !SESSION_ONLY_TOOLS.has(n) && !FLAG_CONDITIONAL_TOOLS.has(n),
     )) {
@@ -388,12 +390,12 @@ describe("/mcp?profile=directory (HTTP, DB-free)", () => {
 
   it("?profile=full is the same canonical full surface", async () => {
     const names = await toolNames("/mcp?profile=full");
-    expect(names.length).toBe(52);
+    expect(names.length).toBe(54);
   });
 
   it("empty ?profile= value falls back to the full surface", async () => {
     const names = await toolNames("/mcp?profile=");
-    expect(names.length).toBe(52);
+    expect(names.length).toBe(54);
   });
 
   it("initialize works anonymously on the profile URL (public reads stay free)", async () => {

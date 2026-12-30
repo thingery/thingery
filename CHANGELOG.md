@@ -12,6 +12,10 @@ may change without a major version bump.
 
 ### Added
 
+- **`remove_item_image` and `reorder_item_images`** let a seller delete a photo
+  of a listing or change their order. Both need authentication and share the
+  web's limit of 60 photo changes per hour.
+
 - **Better search of listings from other marketplaces.** `search_items` matches
   every word instead of the exact phrase, puts the item before parts and
   accessories for it, honors condition and price filters (same currency, never

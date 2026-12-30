@@ -69,7 +69,7 @@ export type SecurityEventRoute =
   | "/api/me/addresses/:id"
   // THI-3706 P2 spec §5.1 (P3-b): PayPal settings limiter 429s — GET/PUT/
   // DELETE /api/me/paypal share one owner-scoped bucket and one slug.
-  | "/api/me/paypal"
+  | "/api/me/paypal" | "/api/me/selling-country"
   // Order reviews (spec docs/specs/order-reviews.md, PR 1): review-write
   // limiter 429s — one slug for the POST/PATCH pair (one bucket).
   | "/api/orders/:id/review"

@@ -373,6 +373,7 @@ async function flipSellerOnboarding(
   active: boolean,
   country?: string | null,
   cfg?: OrderFlowConfig,
+  rejected = false,
 ): Promise<void> {
   if (country) {
     await db.query(
@@ -381,9 +382,17 @@ async function flipSellerOnboarding(
     );
   }
   if (!active) {
+    // Payouts that were on and went off, or an account Stripe rejected: this
+    // seller must not go back to the sales allowed before payout setup
+    // (src/first-sales.ts). An account still being filled in stays unmarked.
     await db.query(
-      "UPDATE sellers SET stripe_onboarded_at = NULL WHERE stripe_account_id = $1",
-      [accountId],
+      `UPDATE sellers
+          SET payouts_blocked_at = CASE
+                WHEN $2::boolean OR stripe_onboarded_at IS NOT NULL THEN COALESCE(payouts_blocked_at, now())
+                ELSE payouts_blocked_at END,
+              stripe_onboarded_at = NULL
+        WHERE stripe_account_id = $1`,
+      [accountId, rejected],
     );
     return;
   }
@@ -420,7 +429,7 @@ async function flipSellerOnboarding(
     }
   }
   const flipped = await db.query<{ id: string; email: string | null }>(
-    `UPDATE sellers SET stripe_onboarded_at = $2
+    `UPDATE sellers SET stripe_onboarded_at = $2, payouts_blocked_at = NULL
       WHERE stripe_account_id = $1 AND $2::timestamptz IS NOT NULL AND stripe_onboarded_at IS NULL
       RETURNING id, email`,
     [accountId, active ? new Date() : null],
@@ -612,9 +621,8 @@ export async function processStripeV2Notification(
       }
     | null;
   if (!account?.id) throw new WebhookRejectError("capability event without a related account");
-  const active =
-    account.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status === "active";
-  await flipSellerOnboarding(db, account.id, active, account.country, cfg);
+  const status = account.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status;
+  await flipSellerOnboarding(db, account.id, status === "active", account.country, cfg, status === "rejected");
 }
 
 // ---------------------------------------------------------------------------
@@ -912,7 +920,14 @@ export async function processStripeEvent(event: Stripe.Event, db: PoolClient, cf
       // NULL→set flip (plan §5): re-off cycles never re-badge, and the
       // notification is idempotent under webhook redelivery. The F3 flip
       // gate (manual payouts flag) lives inside the shared writer.
-      await flipSellerOnboarding(db, account.id, account.capabilities?.transfers === "active", account.country, cfg);
+      await flipSellerOnboarding(
+        db,
+        account.id,
+        account.capabilities?.transfers === "active",
+        account.country,
+        cfg,
+        account.requirements?.disabled_reason?.startsWith("rejected.") === true,
+      );
       // THI-2294 SB-2: requirements chase + bank-change notice/hold +
       // connected-email change — flag-gated inside (O5), riding this event's
       // transaction (commit or roll back with the event).

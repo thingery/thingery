@@ -21,7 +21,8 @@ import { planAccountNotification } from "./notify/items.js";
 import { orderFlowConfig, type OrderFlowConfig } from "./config.js";
 import { buyerProtectionBaseCents, buyerProtectionFeeCents } from "./fees.js";
 import { AddressSuggestedError } from "./address-verification.js";
-import { cardOnlyOrderability, createOrder, type ShippingAddress } from "./order-flow.js";
+import { cardReadySql, sellerCountrySql } from "./first-sales.js";
+import { cardOnlyOrderability, createOrder, sellerPayoutGate, type ShippingAddress } from "./order-flow.js";
 import type { OrderRow } from "./orders.js";
 
 // Decided product parameters (CEO, 2026-12-21, THI-4936) — constants, not
@@ -104,28 +105,42 @@ export function offerFeePreview(
 }
 
 /** SQL twins of OfferFeePreviewInput for list queries that already join the
- *  offer's seller (alias `s`) and its order (alias `ord`, LEFT JOIN). */
-export const OFFER_FEE_PREVIEW_COLUMNS =
-  `(s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
-   s.stripe_account_country AS seller_stripe_country,
+ *  offer (alias `o`), its item (`i`), seller (`s`) and order (`ord`, LEFT JOIN). */
+export const offerFeePreviewColumns = (): string =>
+  `${cardReadySql("s", { priceCents: "o.amount_cents", currency: "i.currency" })} AS seller_payout_ready,
+   ${sellerCountrySql("s")} AS seller_stripe_country,
    ord.payment_mode AS order_payment_mode,
    ord.buyer_protection_fee_cents AS order_buyer_protection_fee_cents`;
 
 /** Single-offer read of the preview inputs (mutation responses). `orderId`
  *  overrides the row's order_id when the caller holds a fresher link. */
 export async function loadOfferFeePreview(
-  offer: Pick<OfferRow, "amount_cents" | "seller_id" | "order_id">,
+  offer: Pick<OfferRow, "amount_cents" | "seller_id" | "order_id" | "item_id">,
   orderId: string | null = offer.order_id,
 ): Promise<{ buyer_protection_fee_cents?: number }> {
-  const { rows } = await pool.query<Omit<OfferFeePreviewInput, "amount_cents">>(
-    `SELECT ${OFFER_FEE_PREVIEW_COLUMNS}
-       FROM sellers s
+  const { rows } = await pool.query<
+    Pick<OfferFeePreviewInput, "order_payment_mode" | "order_buyer_protection_fee_cents"> & { currency: string }
+  >(
+    `SELECT i.currency, ord.payment_mode AS order_payment_mode,
+            ord.buyer_protection_fee_cents AS order_buyer_protection_fee_cents
+       FROM items i
        LEFT JOIN orders ord ON ord.id = $2
-      WHERE s.id = $1`,
-    [offer.seller_id, orderId],
+      WHERE i.id = $1`,
+    [offer.item_id, orderId],
   );
-  if (!rows[0]) return {};
-  return offerFeePreview(orderFlowConfig(), { ...rows[0], amount_cents: offer.amount_cents });
+  const row = rows[0];
+  if (!row) return {};
+  const payout = await sellerPayoutGate(offer.seller_id, pool, {
+    priceCents: offer.amount_cents,
+    currency: row.currency,
+  });
+  return offerFeePreview(orderFlowConfig(), {
+    amount_cents: offer.amount_cents,
+    seller_payout_ready: payout.ready,
+    seller_stripe_country: payout.country,
+    order_payment_mode: row.order_payment_mode,
+    order_buyer_protection_fee_cents: row.order_buyer_protection_fee_cents,
+  });
 }
 
 /** Fee quote for an offer amount that has not been sent yet (THI-6217): what
@@ -138,23 +153,17 @@ export async function quoteOfferFee(
   itemId: string,
   amountCents: number,
 ): Promise<{ amount_cents: number; currency: string; buyer_protection_fee_cents?: number; total_cents?: number } | null> {
-  const { rows } = await pool.query<
-    Pick<OfferFeePreviewInput, "seller_payout_ready" | "seller_stripe_country"> & { currency: string }
-  >(
-    `SELECT i.currency,
-            (s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL) AS seller_payout_ready,
-            s.stripe_account_country AS seller_stripe_country
-       FROM items i
-       JOIN sellers s ON s.id = i.seller_id
-      WHERE i.id = $1 AND i.status = 'active'`,
+  const { rows } = await pool.query<{ seller_id: string; currency: string }>(
+    "SELECT seller_id, currency FROM items WHERE id = $1 AND status = 'active'",
     [itemId],
   );
   const row = rows[0];
   if (!row) return null;
+  const payout = await sellerPayoutGate(row.seller_id, pool, { priceCents: amountCents, currency: row.currency });
   const { buyer_protection_fee_cents: fee } = offerFeePreview(orderFlowConfig(), {
     amount_cents: amountCents,
-    seller_payout_ready: row.seller_payout_ready,
-    seller_stripe_country: row.seller_stripe_country,
+    seller_payout_ready: payout.ready,
+    seller_stripe_country: payout.country,
   });
   return {
     amount_cents: amountCents,

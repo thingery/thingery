@@ -23,6 +23,7 @@
 // callers translate that into `payments_not_configured`.
 
 import Stripe from "stripe";
+import { statedCountrySql } from "./first-sales.js";
 import { pool } from "./db.js";
 import type { ItemRow } from "./db.js";
 import { orderFlowConfig } from "./config.js";
@@ -921,12 +922,12 @@ export async function resolvePayoutCountry(sellerId: string, chosen: string | un
  *  Prefill only — Stripe's hosted onboarding collects
  *  the authoritative identity; identity.country remains editable via
  *  accounts.update until onboarding completes (sandbox-verified).
- *  Caller supplies the seller's id; NULL when the seller has no address. */
+ *  A country the seller told us before their first listing comes first
+ *  (docs/specs/sell-before-payout.md).
+ *  Caller supplies the seller's id; NULL when we know neither. */
 async function payoutCountryFor(sellerId: string): Promise<string | null> {
   const r = await pool.query<{ country: string | null }>(
-    `SELECT (SELECT a.country FROM account_addresses a WHERE a.account_id = $1
-             ORDER BY a.is_default DESC, a.last_used_at DESC NULLS LAST, a.created_at DESC
-             LIMIT 1) AS country`,
+    `SELECT ${statedCountrySql("s")} AS country FROM sellers s WHERE s.id = $1`,
     [sellerId],
   );
   return r.rows[0]?.country ?? null;

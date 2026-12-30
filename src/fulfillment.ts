@@ -15,6 +15,7 @@ import { pool } from "./db.js";
 import type { OrderRow } from "./orders.js";
 import { applyTransition, transitionsFrom, IllegalTransitionError } from "./orders.js";
 import { orderFlowConfig } from "./config.js";
+import { waitsForSellerDetails } from "./first-sales.js";
 import {
   ProviderError,
   pickRate,
@@ -1052,7 +1053,8 @@ export async function releaseFunds(orderId: string, buyerId: string): Promise<Re
     [order.seller_id],
   );
   const destination = dest.rows[0]?.stripe_account_id;
-  if (!destination) {
+  const waits = await waitsForSellerDetails(order.seller_id);
+  if (!destination && !waits) {
     throw new OrderFlowError("inconsistent_state", "Seller payout account missing; refusing to release.");
   }
 
@@ -1062,6 +1064,8 @@ export async function releaseFunds(orderId: string, buyerId: string): Promise<Re
     actor: { type: "buyer", id: buyerId },
     reason: "buyer released — payout initiated",
   });
+  // The sale is over for the buyer; the sweep pays once the seller can be paid.
+  if (!destination || waits) return { order: next, note: "Deal completed — thank you." };
 
   try {
     const transfer = await createTransferForOrder(order, destination, stripe);

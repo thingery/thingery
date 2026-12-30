@@ -1995,7 +1995,10 @@ export async function orderWriteGate(
     let cardOnlyNote: string | null = null;
     let paysByCard: boolean;
     if (cardCfg.cardOnlyMode) {
-      const payout = await sellerPayoutGate(item.seller_id).catch(() => ({ ready: false, country: null }));
+      const payout = await sellerPayoutGate(item.seller_id, undefined, {
+        priceCents: item.price_cents,
+        currency: item.currency,
+      }).catch(() => ({ ready: false, country: null }));
       // THI-4087 (spec §3.1, I3): the preview feeds the SAME gate the execute
       // refuses on, including the PayPal-direct arm input — the ONE predicate
       // over the seller's live settings, so a preview can never disagree with

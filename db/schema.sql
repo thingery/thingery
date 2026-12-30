@@ -837,6 +837,16 @@ ALTER TABLE sellers ADD COLUMN IF NOT EXISTS prev_email TEXT;
 -- (POST /api/payouts/reconfirm). Additive, expand-only, idempotent.
 ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payout_takeover_block BOOLEAN NOT NULL DEFAULT false;
 
+-- Selling before payout setup (spec docs/specs/sell-before-payout.md).
+-- selling_country: the country the seller says they live in, asked once before
+-- the first listing. Stripe's own stripe_account_country wins once it exists.
+-- payouts_blocked_at: Stripe turned this seller's payouts off after they were on,
+-- or rejected the account. Set and cleared by flipSellerOnboarding; while set, the
+-- seller cannot fall back to the sales allowed before payout setup.
+-- Additive, nullable, no backfill.
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS selling_country CHAR(2);
+ALTER TABLE sellers ADD COLUMN IF NOT EXISTS payouts_blocked_at TIMESTAMPTZ;
+
 -- Login challenges (THI-5295, spec docs/specs/passwordless-and-passkeys.md):
 -- one row per email-code sign-in attempt. secret_hash = sha256 of the random
 -- challenge-cookie value (the cookie proves the same browser asked); code_hash

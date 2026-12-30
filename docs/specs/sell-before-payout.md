@@ -1,0 +1,55 @@
+# Selling before payout setup
+
+Status: approved design, off by default (`SELL_BEFORE_PAYOUT`).
+
+## Problem
+
+On a card-only deployment nobody can buy from a seller until that seller has given their identity
+and bank details. Most new listings cannot be bought, and the seller is asked for the most
+sensitive data before there is any money to receive.
+
+## Behavior
+
+- To sell, a person only says which country they live in. A saved address answers it.
+- The buyer pays by card as always: same price, same fee, same Buyer Protection. The platform holds
+  the money.
+- The seller can ship before giving their details.
+- When the claim window ends and the seller cannot be paid yet, the money waits. It is sent once
+  payout setup is complete, with no step from anyone.
+- Until then a seller can make up to 3 sales and €150 in total. Cancelled and refunded sales do not
+  count. A listing that would pass the limit can be seen, but not bought.
+- The money of a finished sale stays the seller's. It does not go back to the buyer, who has the item.
+- A seller whose payout account was rejected, or whose payouts were turned off after being on,
+  cannot sell. An operator handles it.
+
+## Who can sell this way
+
+All of these: a known country that the deployment allows, a verified email address, no rejected or
+disabled payout account, no pending account takeover review, and a listing in euros.
+
+## How it works
+
+- `src/first-sales.ts` holds the rule. Every query that says whether an item can be bought and the
+  creation of an order use the same SQL, so a page cannot promise what an order would refuse.
+- Creating an order takes one lock per seller, so two buyers cannot both take the last allowed sale.
+- `sellers.selling_country`: what the seller answered. The payout account is created with it.
+- `sellers.payouts_blocked_at`: set when Stripe rejects the account or turns payouts off after they
+  were on, cleared when they are on again.
+- A finished sale stays in `payout_pending` without a transfer, and the existing sweep pays it. While
+  it waits it is not a failed payout. It is reported to the operator after 45 days
+  (`SELL_BEFORE_PAYOUT_ALERT_DAYS`), or at the usual time if the seller is blocked.
+- Turning the flag off stops new sales of this kind. Money already waiting is still paid once the
+  seller finishes payout setup.
+
+## API
+
+- `GET /api/me` → `seller.payouts.first_sales`, only while it applies: `country`, `blocked`, `sales`,
+  `sales_left`, `cents_left`, `waiting_sales`, `waiting_cents`.
+- `PUT /api/me/selling-country` `{ country }` → `{ country }`. Session and same origin only. 400 for
+  an unknown or unsupported country, 409 once a payout account exists, 404 while the feature is off.
+
+## Before turning it on
+
+- The payment provider confirms how long the platform may hold money for a seller without a
+  verified account. The alert must come well before that limit.
+- The terms say when the money is sent and what happens if the details never arrive.

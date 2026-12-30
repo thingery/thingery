@@ -17,6 +17,7 @@ import type { OrderRow, OrderStatus } from "./orders.js";
 import { randomUUID } from "node:crypto";
 import { applyTransition, IllegalTransitionError, settleNothingDueRefund } from "./orders.js";
 import { orderFlowConfig, type OrderFlowConfig } from "./config.js";
+import { cardReadySql, firstSalesEnabled, lockFirstSales, sellerCountrySql } from "./first-sales.js";
 import { fireLabelRefundHook } from "./label-void.js";
 import { buyerProtectionBaseCents as buyerProtectionBase, buyerProtectionFeeCents as buyerProtectionFee } from "./fees.js";
 import { RateLimiter } from "./rate-limit.js";
@@ -119,10 +120,23 @@ interface SellerPayoutGate {
   country: string | null;
 }
 
+/** `sale` asks about one sale: a seller still within their first sales
+ *  (src/first-sales.ts) is then ready for it. Without it the answer is about
+ *  the payout account alone. */
 export async function sellerPayoutGate(
   sellerId: string,
   db: Pick<typeof pool, "query"> = pool,
+  sale?: { priceCents: number; currency: string },
 ): Promise<SellerPayoutGate> {
+  if (sale && firstSalesEnabled()) {
+    const { rows } = await db.query<{ ready: boolean; country: string | null }>(
+      `SELECT ${cardReadySql("s", { priceCents: "$2::int", currency: "$3::text" })} AS ready,
+              ${sellerCountrySql("s")} AS country
+         FROM sellers s WHERE s.id = $1`,
+      [sellerId, sale.priceCents, sale.currency],
+    );
+    return { ready: rows[0]?.ready === true, country: rows[0]?.country ?? null };
+  }
   const { rows } = await db.query<{ ready: boolean; country: string | null }>(
     "SELECT (stripe_account_id IS NOT NULL AND stripe_onboarded_at IS NOT NULL) AS ready, stripe_account_country AS country FROM sellers WHERE id = $1",
     [sellerId],
@@ -388,7 +402,11 @@ export async function createOrder(
     // are refused outright (D5: a card cannot apply). Existing off_platform
     // orders are untouched — the gate is at creation only. Flag off ⇒
     // byte-for-byte today's behavior (self-hosters keep off-platform mode).
-    const payout = await sellerPayoutGate(row.seller_id, db);
+    await lockFirstSales(row.seller_id, db);
+    const payout = await sellerPayoutGate(row.seller_id, db, {
+      priceCents: salePriceCents,
+      currency: row.currency,
+    });
     // THI-4087 (spec §3.1): the PayPal-direct arm's eligibility is precomputed
     // from the seller's LIVE settings via the ONE pure predicate — fetched
     // only when both flags are on. Flag off ⇒ paypalEligible=false ⇒ the gate

@@ -12,6 +12,7 @@ import { asyncHandler } from "../src/oauth.js";
 import { orderReturnPage, websiteErrorMiddleware } from "../src/web-pages.js";
 import { installProcessSafetyNet, logUnhandledRejection } from "../src/process-safety.js";
 import { pool } from "../src/db.js";
+import { listenLocal } from "./listen-local.js";
 
 // The THI-54 failure mode: a bug that throws AFTER an await. Express 4 does
 // not route this to any error handler on its own — without asyncHandler it
@@ -23,17 +24,17 @@ const buggyPage = async (_req: express.Request, res: express.Response): Promise<
 
 // Mount-order-equivalent to src/index.ts: page routes wrapped in
 // asyncHandler, terminal error middleware mounted after them.
-function buildApp(): Server {
+function buildApp(): Promise<Server> {
   const app = express();
   app.use(express.json({ limit: "256kb" }));
   app.get("/item/:id", asyncHandler(buggyPage));
   app.get("/order/:id", asyncHandler(orderReturnPage));
   app.use(websiteErrorMiddleware);
-  return app.listen(0);
+  return listenLocal(app);
 }
 
 async function withServer(fn: (base: () => string) => Promise<void>): Promise<void> {
-  const server = buildApp();
+  const server = await buildApp();
   try {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;

@@ -25,6 +25,7 @@ import type pg from "pg";
 import { asyncHandler } from "../src/oauth.js";
 import { goRedirect, goRateLimit, resetGoLimiter } from "../src/go-redirect.js";
 import { NON_AVAILABILITY_404_REASONS } from "../src/tracking-events.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString = process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
 
@@ -79,9 +80,7 @@ describe.skipIf(!available)("/go external branch (THI-4574 §5, T2/F3)", () => {
     await db.query(readFileSync(new URL("../db/schema.sql", import.meta.url).pathname, "utf8"));
     const app = express();
     app.get("/go/:itemId", goRateLimit, asyncHandler(goRedirect));
-    await new Promise<void>((resolve) => {
-      server = app.listen(0, () => resolve());
-    });
+    server = await listenLocal(app);
     const addr = server.address() as { port: number };
     base = `http://127.0.0.1:${addr.port}`;
   });

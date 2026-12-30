@@ -40,6 +40,7 @@ import {
 } from "../src/display-names.js";
 import { sellerToPublic } from "../src/sellers.js";
 import { buyerFirstNameSnapshot, MAX_BUYER_FIRST_NAME_CHARS } from "../src/reviews.js";
+import { listenLocal } from "./listen-local.js";
 
 describe("screenDisplayName: every rule family fires on a display name", () => {
   it("email", () => {
@@ -219,16 +220,16 @@ describe("L1: POST /api/signup rejects a contact-bearing name (fails on old code
     querySpy.mockReset();
   });
 
-  function buildApp(): Server {
+  function buildApp(): Promise<Server> {
     const app = express();
     app.set("trust proxy", 1);
     app.use(express.json({ limit: "256kb" }));
     mountApiRoutes(app);
-    return app.listen(0);
+    return listenLocal(app);
   }
 
   async function withServer(fn: (base: () => string) => Promise<void>): Promise<void> {
-    const server = buildApp();
+    const server = await buildApp();
     try {
       const address = server.address();
       const port = typeof address === "object" && address ? address.port : 0;

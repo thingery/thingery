@@ -11,6 +11,7 @@ import { mcpRoutes, type McpLimiters } from "../src/mcp-gate.js";
 import { mountOauthRoutes } from "../src/oauth.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { mountApiRoutes } from "../src/routes.js";
+import { listenLocal } from "./listen-local.js";
 
 const SELLER_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_SELLER_ID = "22222222-2222-4222-8222-222222222222";
@@ -93,7 +94,7 @@ describe("authenticateRequest: thgs_ session bearer", () => {
 async function withApp(mount: (app: Express) => void, run: (baseUrl: string) => Promise<void>): Promise<void> {
   const app = express();
   mount(app);
-  const server = app.listen(0);
+  const server = await listenLocal(app);
   try {
     const address = server.address();
     await run(`http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`);

@@ -29,6 +29,7 @@ import { pool } from "../src/db.js";
 import { SESSION_COOKIE } from "../src/auth.js";
 import { runWebauthnChallengeSweeps, assertPasskeysBootConfig } from "../src/passkeys.js";
 import { screeningSafeRunTag } from "./screening-safe-tag.js";
+import { listenLocal } from "./listen-local.js";
 
 vi.mock("../src/mailer.js", () => ({
   sendMail: (message: unknown) => sendSpy(message),
@@ -296,7 +297,7 @@ describe.skipIf(!available)("passkey sign-in + management (THI-5295 PR 3)", () =
     app.use(express.json({ limit: "256kb" }));
     const { mountApiRoutes } = await import("../src/routes.js"); // after vi.mock hoisting
     mountApiRoutes(app);
-    server = app.listen(0);
+    server = await listenLocal(app);
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
 

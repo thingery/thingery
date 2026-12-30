@@ -24,18 +24,19 @@ import { fileURLToPath } from "node:url";
 import type { Server } from "node:http";
 import { describe, expect, it } from "vitest";
 import express from "express";
+import { listenLocal } from "./listen-local.js";
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 
 // Same mount as src/index.ts (kept textually in sync by the wiring pin below).
-function buildApp(): Server {
+function buildApp(): Promise<Server> {
   const app = express();
   app.use(express.static(publicDir, { extensions: ["html"], dotfiles: "allow" }));
-  return app.listen(0);
+  return listenLocal(app);
 }
 
 async function withServer(fn: (base: string) => Promise<void>): Promise<void> {
-  const server = buildApp();
+  const server = await buildApp();
   try {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;

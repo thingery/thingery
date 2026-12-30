@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import pg from "pg";
 import { mountOauthRoutes } from "../src/oauth.js";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -74,7 +75,7 @@ describe.skipIf(!available)("oauth authorize endpoint (HTTP)", () => {
     app.set("trust proxy", 1);
     app.use(express.json({ limit: "256kb" }));
     mountOauthRoutes(app);
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
     db = new pg.Client({ connectionString });

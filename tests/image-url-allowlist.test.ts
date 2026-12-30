@@ -25,6 +25,7 @@ import { registerTools } from "../src/tools.js";
 import { buildServer } from "../src/server.js";
 import { mcpRoutes, MCP_MAX_BODY_BYTES } from "../src/mcp-gate.js";
 import { RateLimiter } from "../src/rate-limit.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -244,7 +245,7 @@ describe.skipIf(!available)("/mcp body limits for add_item_image (HTTP)", () => 
     app.use(
       mcpRoutes({ authedLimiter: new RateLimiter(10, 60_000), anonLimiter: new RateLimiter(10, 60_000) }),
     );
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
     db = new pg.Client({ connectionString });

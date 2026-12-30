@@ -19,6 +19,7 @@ import {
   variantSemaphore,
   VARIANT_WIDTHS,
 } from "../src/image-variants.js";
+import { listenLocal } from "./listen-local.js";
 
 let uploads: string;
 let stored: string; // {uploads}/items/{base}.jpg fixture
@@ -32,15 +33,15 @@ async function writeFixture(width: number, height: number): Promise<void> {
   await writeFile(stored, buf);
 }
 
-function buildApp(): Server {
+function buildApp(): Promise<Server> {
   const app = express();
   app.get("/img/items/:name", imageVariantHandler);
   app.use("/img", express.static(uploads, { maxAge: "30d", immutable: true }));
-  return app.listen(0);
+  return listenLocal(app);
 }
 
 async function get(name: string): Promise<{ status: number; headers: Record<string, string | undefined>; body: Buffer }> {
-  const server = buildApp();
+  const server = await buildApp();
   try {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;

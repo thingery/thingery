@@ -39,6 +39,7 @@ import {
   ANONYMOUS_PAGE_WINDOW_MS,
 } from "../src/anon-page-limit.js";
 import { RateLimiter } from "../src/rate-limit.js";
+import { listenLocal } from "./listen-local.js";
 
 const wanted: WantedPublicVM = {
   id: "22222222-2222-4222-8222-222222222201",
@@ -72,12 +73,12 @@ const demandRow = { category: "electronics", count: 3, example_title: "Mixer" };
 /** Shared fetch-loop harness: mounts one route with its limiter in front of
  *  the handler (route order mirrors src/index.ts) and returns a helper that
  *  GETs a path and reports status + drained body + selected headers. */
-function harness(
+async function harness(
   mount: (app: express.Express) => void,
-): { get: (path: string) => Promise<{ status: number; body: string; contentType: string | null; cacheControl: string | null; referrerPolicy: string | null; retryAfter: string | null }>; close: () => void } {
+): Promise<{ get: (path: string) => Promise<{ status: number; body: string; contentType: string | null; cacheControl: string | null; referrerPolicy: string | null; retryAfter: string | null }>; close: () => void }> {
   const app = express();
   mount(app);
-  const server = app.listen(0);
+  const server = await listenLocal(app);
   const address = server.address();
   if (typeof address !== "object" || !address) throw new Error("no address");
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -132,13 +133,13 @@ describe("anonymous page-bucket posture (THI-3888) — shared constants", () => 
 });
 
 describe("wanted-page rate limit (THI-3888) — GET /wanted/:id", () => {
-  let h: ReturnType<typeof harness>;
+  let h: Awaited<ReturnType<typeof harness>>;
   let getWantedSpy: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     wantedPageLimiter.reset();
     getWantedSpy = vi.spyOn(feed, "getWanted").mockResolvedValue(wanted);
-    h = harness((app) => {
+    h = await harness((app) => {
       app.get("/wanted/:id", wantedPageRateLimit, wantedDetailPage);
     });
   });
@@ -200,13 +201,13 @@ describe("wanted-page rate limit (THI-3888) — GET /wanted/:id", () => {
 });
 
 describe("home-search rate limit (THI-3888) — GET /search.json", () => {
-  let h: ReturnType<typeof harness>;
+  let h: Awaited<ReturnType<typeof harness>>;
   let searchSpy: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     homeSearchLimiter.reset();
     searchSpy = vi.spyOn(items, "searchItems").mockResolvedValue([searchRow] as never);
-    h = harness((app) => {
+    h = await harness((app) => {
       app.get("/search.json", homeSearchRateLimit, homeSearchHandler);
     });
   });
@@ -263,17 +264,17 @@ describe("home-search rate limit (THI-3888) — GET /search.json", () => {
 });
 
 describe("wanted-demand rate limit (THI-3888) — GET /wanted/demand.json", () => {
-  let h: ReturnType<typeof harness>;
+  let h: Awaited<ReturnType<typeof harness>>;
   let querySpy: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     wantedDemandLimiter.reset();
     // wantedDemandHandler → wantedDemandByCategory is an intra-module call
     // (no namespace seam to spy), so the test watches the DB seam itself:
     // one aggregate pool.query per allowed request (home-search.test.ts
     // pattern).
     querySpy = vi.spyOn(pool, "query").mockResolvedValue({ rows: [demandRow] } as never);
-    h = harness((app) => {
+    h = await harness((app) => {
       app.get("/wanted/demand.json", wantedDemandRateLimit, feed.wantedDemandHandler);
     });
   });

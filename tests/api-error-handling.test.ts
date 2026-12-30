@@ -14,23 +14,24 @@ import { mountApiRoutes } from "../src/routes.js";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 import { MAX_IMAGE_BYTES } from "../src/images.js";
 import { pool } from "../src/db.js";
+import { listenLocal } from "./listen-local.js";
 
 // Mount-order-equivalent to src/index.ts (F3 topology): the JSON parser is
 // app-level BEFORE the routers, so pre-router parse errors exercise the same
 // dispatch path as production. trust proxy 1 (production setting) also lets
 // each test own a rate-limiter bucket via a distinct X-Forwarded-For — the
 // limiters in src/routes.ts are module-level singletons shared across tests.
-function buildApp(): Server {
+function buildApp(): Promise<Server> {
   const app = express();
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "256kb" }));
   mountOauthRoutes(app);
   mountApiRoutes(app);
-  return app.listen(0);
+  return listenLocal(app);
 }
 
 async function withServer(fn: (base: () => string) => Promise<void>): Promise<void> {
-  const server = buildApp();
+  const server = await buildApp();
   try {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;

@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import pg from "pg";
 import { mountOauthRoutes } from "../src/oauth.js";
 import { pool } from "../src/db.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -62,7 +63,7 @@ describe.skipIf(!available)("oauth token/revoke per-IP backstop (THI-43)", () =>
     const app = express();
     app.set("trust proxy", 1);
     mountOauthRoutes(app);
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) {
       baseUrl = `http://127.0.0.1:${address.port}`;

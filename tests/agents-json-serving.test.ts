@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import express from "express";
 
 import { agentsJsonHandler, agentsJsonMode } from "../src/agents-json.js";
+import { listenLocal } from "./listen-local.js";
 
 const expressVariant = () =>
   readFileSync(new URL("../public/.well-known/agents.json.express", import.meta.url), "utf8");
@@ -30,7 +31,7 @@ const FLAG = "SELLER_MANUAL_PAYOUTS";
 async function withServer(fn: (base: string) => Promise<void>): Promise<void> {
   const app = express();
   app.get("/.well-known/agents.json", agentsJsonHandler);
-  const server: Server = app.listen(0);
+  const server: Server = await listenLocal(app);
   try {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;

@@ -16,6 +16,7 @@ import { orderPageLimiter, orderPageRateLimit, orderReturnPage, payoutSetupRetur
 import { getPayableCheckoutUrl } from "../src/order-flow.js";
 import { setStripeForTests } from "../src/stripe.js";
 import { pool } from "../src/db.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -71,7 +72,7 @@ describe.skipIf(!available)("/order payment-return pages (F15)", () => {
     const app = express();
     app.get("/order/payout-setup", payoutSetupReturnPage);
     app.get("/order/:id", orderPageRateLimit, orderReturnPage);
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
 

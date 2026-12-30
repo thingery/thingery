@@ -16,6 +16,7 @@ import { mcpRoutes, MCP_MAX_BODY_BYTES, MCP_ANON_MAX_BYTES } from "../src/mcp-ga
 import { pool } from "../src/db.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { apiKeyHash, SESSION_COOKIE, signSession } from "../src/auth.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -61,7 +62,7 @@ describe.skipIf(!available)("/mcp method-aware 401 gate (HTTP)", () => {
     );
     app.use(express.json({ limit: "256kb" }));
     mountOauthRoutes(app);
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
 

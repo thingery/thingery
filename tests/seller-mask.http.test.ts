@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mcpRoutes } from "../src/mcp-gate.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { MASKED_DISPLAY_NAME } from "../src/sellers.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -82,7 +83,7 @@ describe.skipIf(!available)("seller display_name mask over HTTP /mcp (THI-3481 R
       mcpRoutes({ authedLimiter: new RateLimiter(1000, 60_000), anonLimiter: new RateLimiter(1000, 60_000) }),
     );
     app.use(express.json({ limit: "256kb" }));
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
     db = new pg.Client({ connectionString });

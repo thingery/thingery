@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import express from "express";
 
 import { llmsTxtHandler, llmsTxtMode } from "../src/llms-txt.js";
+import { listenLocal } from "./listen-local.js";
 
 const expressVariant = () => readFileSync(new URL("../public/llms.txt.express", import.meta.url), "utf8");
 const balanceVariant = () => readFileSync(new URL("../public/llms.txt.balance", import.meta.url), "utf8");
@@ -26,7 +27,7 @@ const FLAG = "SELLER_MANUAL_PAYOUTS";
 async function withServer(fn: (base: string) => Promise<void>): Promise<void> {
   const app = express();
   app.get("/llms.txt", llmsTxtHandler);
-  const server: Server = app.listen(0);
+  const server: Server = await listenLocal(app);
   try {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;

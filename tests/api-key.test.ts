@@ -19,6 +19,7 @@ import pg from "pg";
 import { mountApiRoutes } from "../src/routes.js";
 import { pool } from "../src/db.js";
 import { apiKeyHash, sellerFromApiKey, SESSION_COOKIE, signSession } from "../src/auth.js";
+import { listenLocal } from "./listen-local.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaPath = path.resolve(__dirname, "..", "db", "schema.sql");
@@ -120,7 +121,7 @@ describe.skipIf(!available)("API key hash at rest (THI-114 + THI-158)", () => {
       app.set("trust proxy", 1);
       app.use(express.json({ limit: "256kb" }));
       mountApiRoutes(app);
-      server = app.listen(0);
+      server = await listenLocal(app);
       const address = server.address();
       if (typeof address === "object" && address) base = `http://127.0.0.1:${address.port}`;
 

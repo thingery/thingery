@@ -16,6 +16,7 @@ import type { SellerRow } from "../src/db.js";
 import { mcpRoutes } from "../src/mcp-gate.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { registerTools, SESSION_ONLY_TOOLS, type CredentialKind } from "../src/tools.js";
+import { listenLocal } from "./listen-local.js";
 
 const SELLER: SellerRow = { id: "11111111-1111-4111-8111-111111111111", display_name: "Web User" };
 
@@ -103,7 +104,7 @@ describe.skipIf(!available)("connected apps over /mcp (DB)", () => {
   beforeAll(async () => {
     const app = express();
     app.use(mcpRoutes({ authedLimiter: new RateLimiter(1000, 60_000), anonLimiter: new RateLimiter(1000, 60_000) }));
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
 

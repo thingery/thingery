@@ -29,6 +29,7 @@ import {
   openapiBridgeRoutes,
 } from "../src/openapi-bridge.js";
 import { RateLimiter } from "../src/rate-limit.js";
+import { listenLocal } from "./listen-local.js";
 
 const FROZEN_BRIDGE_TOOLS = [
   "describe_category",
@@ -214,7 +215,7 @@ describe("THI-4233 dispatch state machine (DB-free transitions)", () => {
 
   beforeAll(async () => {
     const app = appWith();
-    server = app.listen(0);
+    server = await listenLocal(app);
     close.push(() => server.close());
     baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
@@ -293,7 +294,7 @@ describe("THI-4233 dispatch state machine (DB-free transitions)", () => {
       authedLimiter: new RateLimiter(1, 60_000),
       anonLimiter: new RateLimiter(1, 60_000),
     });
-    const s = app.listen(0);
+    const s = await listenLocal(app);
     close.push(() => s.close());
     const url = `http://127.0.0.1:${(s.address() as { port: number }).port}`;
     const first = await fetch(`${url}/openapi/mcp/search_items`, { method: "POST", body: "{}" });

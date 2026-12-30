@@ -22,6 +22,7 @@ import { SESSION_COOKIE, hasFreshCredentialAuth, signSession } from "../src/auth
 import { renderLoginCodeEmail } from "../src/notify/templates.js";
 import { runLoginChallengeSweeps } from "../src/login-codes.js";
 import { screeningSafeRunTag } from "./screening-safe-tag.js";
+import { listenLocal } from "./listen-local.js";
 
 // The canonical footer sentence every email must carry verbatim (module copy
 // — templates.ts keeps its own const private).
@@ -156,7 +157,7 @@ describe.skipIf(!available)("email-code sign-in (THI-5295)", () => {
     app.use(express.json({ limit: "256kb" }));
     const { mountApiRoutes } = await import("../src/routes.js"); // import AFTER vi.mock hoisting
     mountApiRoutes(app);
-    server = app.listen(0);
+    server = await listenLocal(app);
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
   afterEach(async () => {

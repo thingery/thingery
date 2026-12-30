@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openapiBridgeRoutes } from "../src/openapi-bridge.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { OPENAPI_BRIDGE_TOOLS } from "../src/openapi-bridge.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -64,7 +65,7 @@ describe.skipIf(!available)("OpenAPI bridge over HTTP (THI-4233)", () => {
 
     const app = express();
     app.use("/openapi", openapiBridgeRoutes({ authedLimiter: new RateLimiter(1000, 60_000), anonLimiter: new RateLimiter(1000, 60_000) }));
-    server = app.listen(0);
+    server = await listenLocal(app);
     baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
 

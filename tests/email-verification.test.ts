@@ -23,6 +23,7 @@ import { buildMailer, DryRunMailer, type MailMessage } from "../src/mailer.js";
 import { screenDisplayName } from "../src/contact-scrub.js";
 import { EMAIL_TEMPLATE_KEYS, renderEmailVerification } from "../src/notify/templates.js";
 import { screeningSafeRunTag } from "./screening-safe-tag.js";
+import { listenLocal } from "./listen-local.js";
 
 // THI-3678: run tags feed signup emails, and /api/signup derives the screened
 // display_name from the email local-part when no `name` is sent. A hex tag
@@ -102,7 +103,7 @@ describe.skipIf(!available)("email verification groundwork (THI-762 PR 1)", () =
     app.set("trust proxy", 1);
     app.use(express.json({ limit: "256kb" }));
     mountApiRoutes(app);
-    const server = app.listen(0);
+    const server = await listenLocal(app);
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
     try {

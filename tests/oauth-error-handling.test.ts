@@ -14,17 +14,18 @@ import type { Server } from "node:http";
 import { mountOauthRoutes } from "../src/oauth.js";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 import { pool } from "../src/db.js";
+import { listenLocal } from "./listen-local.js";
 
-function buildApp(): Server {
+function buildApp(): Promise<Server> {
   const app = express();
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "256kb" }));
   mountOauthRoutes(app);
-  return app.listen(0);
+  return listenLocal(app);
 }
 
 async function withServer(fn: (baseUrl: string) => Promise<void>): Promise<void> {
-  const server = buildApp();
+  const server = await buildApp();
   try {
     const address = server.address();
     const baseUrl = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;

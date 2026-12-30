@@ -25,6 +25,7 @@ import { api } from "../src/routes.js";
 import { resolvePayoutCountry, setStripeForTests } from "../src/stripe.js";
 import { itemToPublic } from "../src/tools.js";
 import { processStripeEvent, processStripeV2Notification } from "../src/webhooks-stripe.js";
+import { listenLocal } from "./listen-local.js";
 
 const schemaPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "db", "schema.sql");
 const connectionString = process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -458,7 +459,7 @@ describe.skipIf(!available)("first sales (DB)", () => {
   describe("PUT /api/me/selling-country", () => {
     async function put(country: unknown, options: { as?: string; origin?: string } = {}) {
       const app = express().use(express.json()).use("/api", api);
-      const server = app.listen(0);
+      const server = await listenLocal(app);
       try {
         const { port } = server.address() as AddressInfo;
         const as = options.as ?? seller;

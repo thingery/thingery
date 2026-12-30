@@ -38,6 +38,7 @@ import {
 } from "../src/body-parsers.js";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 import { extractionBudget, extractionSellerLimiter } from "../src/extraction.js";
+import { listenLocal } from "./listen-local.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaPath = path.resolve(__dirname, "..", "db", "schema.sql");
@@ -58,12 +59,12 @@ async function dbAvailable(): Promise<boolean> {
 const dbUp = await dbAvailable();
 
 /** Production mount order, verbatim — this is the point of the suite. */
-function buildApp(): Server {
+function buildApp(): Promise<Server> {
   const app = express();
   app.set("trust proxy", 1);
   mountBodyParsers(app);
   mountApiRoutes(app);
-  return app.listen(0);
+  return listenLocal(app);
 }
 
 // The client-side fetch must bypass any global stub elsewhere: keep the real
@@ -94,7 +95,7 @@ describe("POST /api/draft-listing body-cap envelope (THI-1197)", () => {
   });
 
   it("unauthenticated >256kb JSON → 401, never 413 (auth precedes the parser's rejection)", async () => {
-    const server = buildApp();
+    const server = await buildApp();
     try {
       draftPort = (server.address() as { port: number }).port;
       const big = JSON.stringify({ text: "a".repeat(GLOBAL_JSON_BODY_LIMIT + 64 * 1024) });
@@ -112,7 +113,7 @@ describe("POST /api/draft-listing body-cap envelope (THI-1197)", () => {
   // buffer + JSON.parse cost was never paid for an anonymous caller. Fails
   // against the pre-gate code (400).
   it("anonymous in-envelope non-JSON body → 401 before parse (THI-1360: no anonymous parse cost)", async () => {
-    const server = buildApp();
+    const server = await buildApp();
     try {
       draftPort = (server.address() as { port: number }).port;
       const big = "x".repeat(GLOBAL_JSON_BODY_LIMIT + 64 * 1024);
@@ -129,7 +130,7 @@ describe("POST /api/draft-listing body-cap envelope (THI-1197)", () => {
   // must still 401 pre-parse. (No database needed: splitSessionToken rejects
   // before any SELECT.) Fails against the pre-gate code (400).
   it("garbage session cookie + in-envelope non-JSON body → 401 before parse (gate trusts no cookie shape)", async () => {
-    const server = buildApp();
+    const server = await buildApp();
     try {
       draftPort = (server.address() as { port: number }).port;
       const big = "x".repeat(GLOBAL_JSON_BODY_LIMIT + 64 * 1024);
@@ -142,7 +143,7 @@ describe("POST /api/draft-listing body-cap envelope (THI-1197)", () => {
   });
 
   it("keeps the global 256kb cap on every other /api route (login still 413s)", async () => {
-    const server = buildApp();
+    const server = await buildApp();
     try {
       draftPort = (server.address() as { port: number }).port;
       const big = JSON.stringify({ email: "a".repeat(GLOBAL_JSON_BODY_LIMIT) });
@@ -155,7 +156,7 @@ describe("POST /api/draft-listing body-cap envelope (THI-1197)", () => {
   });
 
   it("still 413s above the scoped cap (8 MiB DoS bound unchanged)", async () => {
-    const server = buildApp();
+    const server = await buildApp();
     try {
       draftPort = (server.address() as { port: number }).port;
       const huge = JSON.stringify({ text: "a".repeat(DRAFT_LISTING_BODY_LIMIT + 512 * 1024) });
@@ -184,7 +185,7 @@ describe("POST /api/draft-listing body-cap envelope (THI-1197)", () => {
           [`thg_${tag}`, tag],
         );
         const sellerCookie = `${SESSION_COOKIE}=${signSession(seller.rows[0].id as string)}`;
-        server = buildApp();
+        server = await buildApp();
         draftPort = (server.address() as { port: number }).port;
         // 5 MB of bytes ≈ 6.7 MB base64 — the exact envelope the zod schema
         // documents, far above the global 256kb parser.

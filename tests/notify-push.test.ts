@@ -187,7 +187,8 @@ describe.skipIf(!available)("push notifications", () => {
     expect(await runPushDelivery(answering("sent"))).toMatchObject({ sent: 2 });
     expect(sent.map(({ message }) => message.title).sort()).toEqual(["Ana ti ha scritto", "Ana wrote to you"]);
     expect(sent[0].message.body).toBe("Adidas NMD");
-    expect(JSON.stringify(sent)).not.toContain("600");
+    // The whole number: random ids can hold "600".
+    expect(JSON.stringify(sent)).not.toMatch(/call me|600 000/);
     expect(await queued()).toBe(0);
     await runPushDelivery(answering("sent"));
     expect(sent).toHaveLength(2);

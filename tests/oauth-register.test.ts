@@ -6,6 +6,7 @@ import express from "express";
 import type { Server } from "node:http";
 import pg from "pg";
 import { mountOauthRoutes } from "../src/oauth.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -36,7 +37,7 @@ describe.skipIf(!available)("oauth http surface (discovery + DCR)", () => {
     app.use(express.json({ limit: "256kb" }));
     mountOauthRoutes(app);
     app.get("/__test/ip", (req, res) => res.json({ ip: req.ip }));
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
     client = new pg.Client({ connectionString });

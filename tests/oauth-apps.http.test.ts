@@ -12,6 +12,7 @@ import { mountOauthRoutes } from "../src/oauth.js";
 import { mcpRoutes } from "../src/mcp-gate.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { apiKeyHash, SESSION_COOKIE, signSession } from "../src/auth.js";
+import { listenLocal } from "./listen-local.js";
 
 const connectionString =
   process.env.DATABASE_URL ?? "postgres://thingery:thingery@localhost:5432/thingery";
@@ -34,13 +35,13 @@ const REDIRECT_URI = "http://localhost:51721/callback";
 const verifier = "v".repeat(64);
 const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
 
-function buildApp(): Server {
+function buildApp(): Promise<Server> {
   const app = express();
   app.set("trust proxy", 1);
   app.use(mcpRoutes({ authedLimiter: new RateLimiter(1000, 60_000), anonLimiter: new RateLimiter(1000, 60_000) }));
   app.use(express.json({ limit: "256kb" }));
   mountOauthRoutes(app);
-  return app.listen(0);
+  return listenLocal(app);
 }
 
 describe.skipIf(!available)("/apps connected-applications page + kill switch (HTTP)", () => {
@@ -55,7 +56,7 @@ describe.skipIf(!available)("/apps connected-applications page + kill switch (HT
   const clientId = "thgc_apps1";
 
   beforeAll(async () => {
-    server = buildApp();
+    server = await buildApp();
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
 
@@ -277,7 +278,7 @@ describe.skipIf(!available)("/apps connected-applications page + kill switch (HT
   it("OAUTH_DISABLED: OAuth routes 404, thgo_ becomes unrecognized (401), keys still work", async () => {
     process.env.OAUTH_DISABLED = "1";
     try {
-      const killed = buildApp();
+      const killed = await buildApp();
       const killedAddress = killed.address();
       const killedUrl = `http://127.0.0.1:${typeof killedAddress === "object" && killedAddress ? killedAddress.port : 0}`;
       try {

@@ -30,6 +30,7 @@ import { RateLimiter } from "../src/rate-limit.js";
 import { registerTools, parseToolProfile, DIRECTORY_PROFILE_TOOLS, FLAG_CONDITIONAL_TOOLS, PROTECTED_TOOLS, SESSION_ONLY_TOOLS } from "../src/tools.js";
 import { buildInstructions } from "../src/server.js";
 import { apiKeyHash } from "../src/auth.js";
+import { listenLocal } from "./listen-local.js";
 
 /** THE PIN (THI-614 include list). Sorted alphabetically. Any change here is
  *  a product decision, not a drive-by — it edits the Claude directory
@@ -323,7 +324,7 @@ describe("/mcp?profile=directory (HTTP, DB-free)", () => {
     app.use(
       mcpRoutes({ authedLimiter: new RateLimiter(1000, 60_000), anonLimiter: new RateLimiter(1000, 60_000) }),
     );
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
   });
@@ -469,7 +470,7 @@ describe.skipIf(!dbUp)("/mcp?profile=directory with a valid seller key (HTTP + D
     app.use(
       mcpRoutes({ authedLimiter: new RateLimiter(1000, 60_000), anonLimiter: new RateLimiter(1000, 60_000) }),
     );
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
 

@@ -269,7 +269,8 @@ describe("counterOffer", () => {
     const notif = await notifFor("buyer.offer_rejected", ids.buyerId);
     expect(notif).toBeDefined();
     expect(notif!.payload.reason).toBe("floor");
-    expect(JSON.stringify(notif!.payload)).not.toContain("8000"); // floor never disclosed
+    // The floor is never disclosed. As a number of its own: the random ids can hold "8000".
+    expect(JSON.stringify(notif!.payload)).not.toMatch(/(?<![0-9a-f-])8000(?![0-9a-f-])/);
   });
 
   it("counter amounts get the same money bounds as creation (THI-5014)", async () => {

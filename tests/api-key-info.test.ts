@@ -22,6 +22,7 @@ import {
 } from "../src/auth.js";
 import { mcpRoutes } from "../src/mcp-gate.js";
 import { RateLimiter } from "../src/rate-limit.js";
+import { listenLocal } from "./listen-local.js";
 
 describe("API key prefix (pure)", () => {
   it("keeps thg_ plus 4 of the 32 random base64url characters", () => {
@@ -93,7 +94,7 @@ describe.skipIf(!available)("API key info (DB)", () => {
   beforeAll(async () => {
     const app = express();
     app.use(mcpRoutes({ authedLimiter: new RateLimiter(1000, 60_000), anonLimiter: new RateLimiter(1000, 60_000) }));
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
 

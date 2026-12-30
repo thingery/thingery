@@ -19,6 +19,7 @@ import * as items from "../src/items.js";
 import * as auth from "../src/auth.js";
 import type { ItemRow } from "../src/db.js";
 import { itemPage, itemPageLimiter, itemPageRateLimit } from "../src/web-pages.js";
+import { listenLocal } from "./listen-local.js";
 
 const item: ItemRow = {
   id: "itm-thi3882",
@@ -48,7 +49,7 @@ describe("item-page rate limit (THI-3882)", () => {
   let getItemSpy: ReturnType<typeof vi.spyOn>;
   let sessionSpy: ReturnType<typeof vi.spyOn>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     itemPageLimiter.reset();
     getItemSpy = vi.spyOn(items, "getItem").mockResolvedValue(item);
     sessionSpy = vi.spyOn(auth, "sellerFromSession").mockResolvedValue(null);
@@ -57,7 +58,7 @@ describe("item-page rate limit (THI-3882)", () => {
     app.get("/item/:id", itemPageRateLimit, itemPage);
     // Terminal error middleware like the real mount (never hit here — the
     // handler is fully mocked — but keeps the shape honest).
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
   });

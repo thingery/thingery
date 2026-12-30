@@ -28,6 +28,7 @@ import { mcpRoutes } from "../src/mcp-gate.js";
 import { RateLimiter } from "../src/rate-limit.js";
 import { itemPage } from "../src/web-pages.js";
 import { asyncHandler } from "../src/oauth.js";
+import { listenLocal } from "./listen-local.js";
 
 const COLUMNS = ["paypal_me_username", "paypal_me_country", "paypal_commercial_attested_at"] as const;
 // THI-3709 verdict Q3 (verified at review, pinned here): no `SELECT *` from
@@ -163,7 +164,7 @@ describe.skipIf(!available)("PayPal settings exposure invariant — HTTP payload
     app.set("trust proxy", 1);
     app.use(mcpRoutes({ authedLimiter: new RateLimiter(1000, 60_000), anonLimiter: new RateLimiter(1000, 60_000) }));
     app.get("/item/:id", asyncHandler(itemPage));
-    server = app.listen(0);
+    server = await listenLocal(app);
     const address = server.address();
     if (typeof address === "object" && address) baseUrl = `http://127.0.0.1:${address.port}`;
   });

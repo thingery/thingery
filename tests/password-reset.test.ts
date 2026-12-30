@@ -18,6 +18,7 @@ import { pool } from "../src/db.js";
 import { hasFreshCredentialAuth, PASSWORD_RESET_TOKEN_RE } from "../src/auth.js";
 import { renderPasswordReset } from "../src/notify/templates.js";
 import { screeningSafeRunTag } from "./screening-safe-tag.js";
+import { listenLocal } from "./listen-local.js";
 
 vi.mock("../src/mailer.js", () => ({
   sendMail: (message: unknown) => sendSpy(message),
@@ -105,7 +106,7 @@ describe.skipIf(!available)("password reset flow (THI-5278)", () => {
     app.use(express.json({ limit: "256kb" }));
     const { mountApiRoutes } = await import("../src/routes.js"); // import AFTER vi.mock hoisting
     mountApiRoutes(app);
-    server = app.listen(0);
+    server = await listenLocal(app);
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
   afterEach(() => {

@@ -35,6 +35,7 @@ import type { SellerRow } from "../src/db.js";
 import { AttributeValidationError } from "../src/attributes.js";
 import { pool } from "../src/db.js";
 import { hashPassword, SESSION_COOKIE, signSession } from "../src/auth.js";
+import { listenLocal } from "./listen-local.js";
 
 // Deterministic embedText (null when unconfigured) — createItem must not
 // depend on an embedding endpoint existing in the test environment.
@@ -513,17 +514,17 @@ describe("create-time validation rejects emit listing_write/create/rejected (THI
 
 // --- HTTP families -----------------------------------------------------------
 
-function buildApiApp(): Server {
+function buildApiApp(): Promise<Server> {
   const app = express();
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "256kb" }));
   mountOauthRoutes(app);
   mountApiRoutes(app);
-  return app.listen(0);
+  return listenLocal(app);
 }
 
 async function withApiServer(fn: (base: () => string) => Promise<void>): Promise<void> {
-  const server = buildApiApp();
+  const server = await buildApiApp();
   try {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
@@ -679,7 +680,7 @@ describe("HTTP call sites emit their events (THI-112)", () => {
     const app = express();
     app.set("trust proxy", 1);
     app.use(mcpRoutes({ authedLimiter: new RateLimiter(1, 60_000), anonLimiter: new RateLimiter(1, 60_000) }));
-    const server = app.listen(0);
+    const server = await listenLocal(app);
     const spy = spyLog();
     try {
       const address = server.address();

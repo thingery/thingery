@@ -36,6 +36,7 @@ import {
   defaultAddress,
   deleteAddress,
   getOwnedAddress,
+  orderAddressFrom,
   listAddresses,
   markAddressUsed,
   saveAddress,
@@ -2813,14 +2814,7 @@ export function registerTools(
         // Copied into the order as if typed: the order keeps its own
         // snapshot; everything downstream (sharing, labels, seller view)
         // is unchanged.
-        shippingAddress = {
-          name: saved.name,
-          line1: saved.line1,
-          ...(saved.line2 ? { line2: saved.line2 } : {}),
-          city: saved.city,
-          postal_code: saved.postal_code,
-          country: saved.country,
-        };
+        shippingAddress = orderAddressFrom(saved);
       } else if (typed) {
         // The typed country is now checked against ISO 3166-1 alpha-2
         // (spec "Storage") — codes like 'XX' that used to pass are

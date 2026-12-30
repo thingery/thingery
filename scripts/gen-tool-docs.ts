@@ -85,6 +85,8 @@ export const TOOL_PAGES: ToolPage[] = [
       "draft_listing",
       "create_listing",
       "add_item_image",
+      "remove_item_image",
+      "reorder_item_images",
       "my_listings",
       "update_listing",
       "format_listing",

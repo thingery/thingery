@@ -223,6 +223,34 @@ Attach a photo to one of your listings — the first photo publishes a pending l
   One of `image/jpeg`, `image/png`, `image/webp`, `image/gif`.
 </ParamField>
 
+## `remove_item_image`
+
+**Remove item image** · Needs an account · Writes, cannot be undone
+
+Delete one photo from one of your listings. It cannot be undone, so confirm with the seller which photo first. Removing the last photo of a listing that needs one hides it from search until another is added (visible: false). Returns the photos that are left, in order. Requires API key.
+
+**Parameters**
+
+<ParamField body="item_id" type="string" required>
+</ParamField>
+<ParamField body="image" type="string" required>
+  The photo to delete, as it appears in the listing's images. Up to 500 characters.
+</ParamField>
+
+## `reorder_item_images`
+
+**Reorder item images** · Needs an account · Writes
+
+Change the order of the photos of one of your listings. The first one is the cover buyers see in search. Send every current photo once, in the new order: this cannot add or delete photos. If they changed meanwhile it answers photos_changed with the current ones. Requires API key.
+
+**Parameters**
+
+<ParamField body="item_id" type="string" required>
+</ParamField>
+<ParamField body="images" type="string[]" required>
+  All the listing's current images, in the order you want. Up to 12 items.
+</ParamField>
+
 ## `my_listings`
 
 **My listings** · Needs an account · Read-only

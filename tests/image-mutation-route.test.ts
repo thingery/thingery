@@ -19,12 +19,15 @@ import express from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   mountApiRoutes,
-  imageMutationLimiter,
   imageUploadLimiter,
   imageUploadIpLimiter,
 } from "../src/routes.js";
+import { imageMutationLimiter } from "../src/item-photos.js";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 import { MAX_IMAGES_PER_ITEM } from "../src/images.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { SellerRow } from "../src/db.js";
+import { registerTools } from "../src/tools.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaPath = path.resolve(__dirname, "..", "db", "schema.sql");
@@ -395,5 +398,79 @@ describe.skipIf(!available)("item image mutation routes (DB + HTTP)", () => {
     const res = await del(itemId, member.slice("/img/items/".length), cookie);
     expect(res.status).toBe(200);
     expect(await dbImages(itemId)).toEqual([]);
+  });
+
+  // --- the same rules through the MCP tools ---------------------------------
+
+  type Handler = (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+  async function callTool(name: string, sellerId: string | null, args: Record<string, unknown>) {
+    const tools = new Map<string, Handler>();
+    const seller = sellerId
+      ? ((await db.query("SELECT * FROM sellers WHERE id = $1", [sellerId])).rows[0] as SellerRow)
+      : null;
+    registerTools(
+      { registerTool: (tool: string, _config: unknown, handler: Handler) => tools.set(tool, handler) } as unknown as McpServer,
+      { seller },
+    );
+    const res = await tools.get(name)!(args);
+    return { isError: res.isError === true, body: JSON.parse(res.content[0].text) };
+  }
+
+  it("remove_item_image deletes the photo and its file, by stored path or full URL", async () => {
+    const { sellerId, itemId } = await seed();
+    const [a, b, c] = [await storedFile(itemId, "a.jpg"), await storedFile(itemId, "b.jpg"), "https://cdn.example/c.jpg"];
+    await db.query("UPDATE items SET images = $2 WHERE id = $1", [itemId, [a, b, c]]);
+    const base = (process.env.PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/$/, "");
+
+    const first = await callTool("remove_item_image", sellerId, { item_id: itemId, image: a });
+    expect(first.body).toMatchObject({ removed: true, images: [b, c], visible: true });
+    expect(existsSync(path.join(uploadsTmp, "items", path.basename(a)))).toBe(false);
+    expect((await callTool("remove_item_image", sellerId, { item_id: itemId, image: `${base}${b}` })).body.images).toEqual([c]);
+    const last = await callTool("remove_item_image", sellerId, { item_id: itemId, image: c });
+    expect(last.body).toMatchObject({ images: [], visible: false, note: expect.stringContaining("hidden from search") });
+  });
+
+  it("remove_item_image does not call a stored item visible", async () => {
+    const { sellerId, itemId } = await seed(["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]);
+    await db.query("UPDATE items SET status = 'stored' WHERE id = $1", [itemId]);
+    const { body } = await callTool("remove_item_image", sellerId, { item_id: itemId, image: "https://cdn.example/1.jpg" });
+    expect(body.visible).toBe(false);
+    expect(body).not.toHaveProperty("note");
+  });
+
+  it("the tools refuse another seller's listing, a foreign photo and a path out of the folder", async () => {
+    const mine = await seed(["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]);
+    const other = await seed();
+    const images = await dbImages(mine.itemId);
+    const cases: Array<[string, string | null, Record<string, unknown>, string]> = [
+      ["remove_item_image", other.sellerId, { image: images[0] }, "not_found"],
+      ["remove_item_image", mine.sellerId, { image: "https://cdn.example/9.jpg" }, "not_found"],
+      ["remove_item_image", mine.sellerId, { image: "/img/items/../../secret" }, "invalid_image"],
+      ["remove_item_image", null, { image: images[0] }, "unauthorized"],
+      ["reorder_item_images", other.sellerId, { images: [...images].reverse() }, "not_found"],
+      ["reorder_item_images", mine.sellerId, { images: [images[0]] }, "different_photos"],
+      ["reorder_item_images", mine.sellerId, { images: [images[0], images[0]] }, "different_photos"],
+      ["reorder_item_images", null, { images }, "unauthorized"],
+    ];
+    for (const [tool, sellerId, args, code] of cases) {
+      const { isError, body } = await callTool(tool, sellerId, { item_id: mine.itemId, ...args });
+      expect([isError, body.code], `${tool} ${JSON.stringify(args)}`).toEqual([true, code]);
+    }
+    expect(await dbImages(mine.itemId)).toEqual(images);
+  });
+
+  it("reorder_item_images changes the cover", async () => {
+    const { sellerId, itemId } = await seed(["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]);
+    const images = ["https://cdn.example/2.jpg", "https://cdn.example/1.jpg"];
+    expect((await callTool("reorder_item_images", sellerId, { item_id: itemId, images })).body).toEqual({ reordered: true, images });
+    expect(await dbImages(itemId)).toEqual(images);
+  });
+
+  it("the tools and the web share one limit", async () => {
+    const { sellerId, itemId, cookie } = await seed(["https://cdn.example/1.jpg"]);
+    for (let i = 0; i < 60; i += 1) imageMutationLimiter.allow(`seller:${sellerId}`);
+    const viaTool = await callTool("remove_item_image", sellerId, { item_id: itemId, image: "https://cdn.example/1.jpg" });
+    expect(viaTool.body.code).toBe("rate_limited");
+    expect((await putOrder(itemId, ["https://cdn.example/1.jpg"], cookie)).status).toBe(429);
   });
 });

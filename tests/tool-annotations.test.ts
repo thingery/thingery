@@ -34,6 +34,8 @@ const EXPECTED: Record<
   // scoped read. All three per-account (PROTECTED_TOOLS).
   get_payout_setup: { title: "Get payout setup", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   create_listing: { title: "Create a listing", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  remove_item_image: { title: "Remove item image", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  reorder_item_images: { title: "Reorder item images", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   add_item_image: { title: "Add item image", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   // THI-814 (P1-2 draft_listing extraction, ADR 0009): a pure computation over
   // seller input — one LLM call, nothing persisted (readOnlyHint). It calls

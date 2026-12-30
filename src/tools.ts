@@ -17,7 +17,8 @@ import { AttributeValidationError, attributeShapeErrors, attributeIssues, type A
 import { shopOriginOf } from "./go-redirect.js";
 import { saveIntent, listIntents, updateIntentMute, deleteIntent, listMatches, IntentLimitError, IntentValidationError, type IntentRow } from "./intents.js";
 import { listNotificationsForAccount } from "./notify/queries.js";
-import { addItemImageBase64 } from "./images.js";
+import { addItemImageBase64, MAX_IMAGES_PER_ITEM } from "./images.js";
+import { imageMutationLimiter, PHOTO_NEEDED_WARNING, removeItemPhoto, reorderItemPhotos } from "./item-photos.js";
 import { draftListing, draftListingRequestSchema, ExtractionError, extractionSellerLimiter } from "./extraction.js";
 import { FormatListingError, formatListingForItem, formatListingRequestSchema, PLATFORM_TITLE_LIMITS } from "./format-listing.js";
 import { respondToWanted, WantedResponseError } from "./wanted-responses.js";
@@ -152,6 +153,8 @@ export const FLAG_CONDITIONAL_TOOLS: ReadonlySet<string> = new Set([
 export const PROTECTED_TOOLS: ReadonlySet<string> = new Set([
   "create_listing",
   "add_item_image",
+  "remove_item_image",
+  "reorder_item_images",
   "my_listings",
   "update_listing",
   // THI-814 (P1-2 draft_listing extraction, spec THI-813 rev 7766d9c3):
@@ -2192,6 +2195,101 @@ export function registerTools(
         image_url: `${publicBaseUrl()}${result.url}`,
         ...(item ? { visible: visibleInFeeds(item) } : {}),
       });
+    },
+  );
+
+  /** Photos come back from other tools as stored paths or full URLs of this site; both name the
+   *  same photo. */
+  const storedPhoto = (photo: string) =>
+    photo.startsWith(`${publicBaseUrl()}/img/items/`) ? photo.slice(publicBaseUrl().length) : photo;
+  const PHOTO_CHANGE_LIMIT = "Too many photo changes — try again later.";
+
+  server.registerTool(
+    "remove_item_image",
+    {
+      title: "Remove item image",
+      annotations: {
+        title: "Remove item image",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      description:
+        "Delete one photo from one of your listings. It cannot be undone, so confirm with the seller which photo first. " +
+        "Removing the last photo of a listing that needs one hides it from search until another is added " +
+        "(visible: false). Returns the photos that are left, in order. Requires API key.",
+      inputSchema: {
+        item_id: z.string().uuid(),
+        image: z.string().min(1).max(500).describe("The photo to delete, as it appears in the listing's images"),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      if (!imageMutationLimiter.allow(`seller:${seller.id}`)) {
+        logSecurityEvent({ type: "rate_limit", route: "/mcp" }, { sellerId: seller.id });
+        return err(PHOTO_CHANGE_LIMIT, "rate_limited");
+      }
+      try {
+        const reference = storedPhoto(args.image).replace(/^\/img\/items\//, "");
+        const outcome = await removeItemPhoto(seller.id, args.item_id, reference);
+        if (outcome.kind === "invalid_reference") return err("Invalid photo reference.", "invalid_image");
+        if (outcome.kind === "not_found") return err("No such photo on a listing of yours.", "not_found");
+        const item = await getItem(args.item_id);
+        return ok({
+          removed: true,
+          images: outcome.images,
+          visible: item ? visibleInFeeds(item) : false,
+          ...(outcome.visible ? {} : { note: PHOTO_NEEDED_WARNING }),
+        });
+      } catch (e) {
+        return err(`remove_item_image failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "reorder_item_images",
+    {
+      title: "Reorder item images",
+      annotations: {
+        title: "Reorder item images",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      description:
+        "Change the order of the photos of one of your listings. The first one is the cover buyers see in search. " +
+        "Send every current photo once, in the new order: this cannot add or delete photos. " +
+        "If they changed meanwhile it answers photos_changed with the current ones. Requires API key.",
+      inputSchema: {
+        item_id: z.string().uuid(),
+        images: z.array(z.string().min(1).max(500)).min(1).max(MAX_IMAGES_PER_ITEM)
+          .describe("All the listing's current images, in the order you want"),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      if (!imageMutationLimiter.allow(`seller:${seller.id}`)) {
+        logSecurityEvent({ type: "rate_limit", route: "/mcp" }, { sellerId: seller.id });
+        return err(PHOTO_CHANGE_LIMIT, "rate_limited");
+      }
+      try {
+        const outcome = await reorderItemPhotos(seller.id, args.item_id, args.images.map(storedPhoto));
+        if (outcome.kind === "not_found") return err("Item not found or not owned by this seller", "not_found");
+        if (outcome.kind === "different_set") {
+          return err("Send exactly the listing's current photos, each one once. my_listings shows them.", "different_photos");
+        }
+        if (outcome.kind === "changed_meanwhile") {
+          return err(`The photos changed meanwhile. Current: ${JSON.stringify(outcome.images)}`, "photos_changed");
+        }
+        return ok({ reordered: true, images: outcome.images });
+      } catch (e) {
+        return err(`reorder_item_images failed: ${describeError(e)}`);
+      }
     },
   );
 

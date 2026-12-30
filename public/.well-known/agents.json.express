@@ -37,6 +37,8 @@
         "required_for": [
           "create_listing",
           "add_item_image",
+          "remove_item_image",
+          "reorder_item_images",
           "my_listings",
           "update_listing",
           "draft_listing",
@@ -95,6 +97,8 @@
       "seller_tools": [
         "create_listing",
         "add_item_image",
+        "remove_item_image",
+        "reorder_item_images",
         "my_listings",
         "update_listing",
         "draft_listing",
@@ -103,6 +107,8 @@
       "required_for": [
         "create_listing",
         "add_item_image",
+        "remove_item_image",
+        "reorder_item_images",
         "my_listings",
         "update_listing",
         "draft_listing",

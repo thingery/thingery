@@ -38,6 +38,23 @@ export function searchWords(q: string): string[] {
   return (meaningful.length > 0 ? meaningful : words).slice(0, MAX_WORDS);
 }
 
+type Bind = (value: unknown) => string;
+
+/** The title has a word that starts like this one. A number must be whole: "12" is not "128 GB". */
+export function titleHasWord(word: string, bind: Bind): string {
+  return `title ~* ${bind(`\\m${word}${/^\d+$/.test(word) ? "(?!\\d)" : ""}`)}`;
+}
+
+export function asksForAccessory(words: string[]): boolean {
+  return new RegExp(`(^|\\s)(${ACCESSORY})(\\s|$)`, "iu").test(words.join(" "));
+}
+
+/** The title looks like a part or an accessory for what was asked. */
+export function accessoryTitle(words: string[], bind: Bind): string {
+  const madeFor = `\\m(${MADE_FOR})\\M.*${words[0] ?? ""}`;
+  return `(title ~* ${bind(`\\m(${ACCESSORY})\\M`)} OR title ~* ${bind(madeFor)})`;
+}
+
 export interface TextMatch {
   /** Conditions to join with AND. */
   where: string[];
@@ -74,17 +91,13 @@ export async function matchText(q: string, params: unknown[]): Promise<TextMatch
   return { where, orderBy: () => bestFirst(words, named, bind) };
 }
 
-function bestFirst(words: string[], namedCategories: string[], bind: (value: unknown) => string): string {
-  const startsWord = words.map((word) => `(title ~* ${bind(`\\m${word}`)})::int`);
+function bestFirst(words: string[], namedCategories: string[], bind: Bind): string {
+  const startsWord = words.map((word) => `(${titleHasWord(word, bind)})::int`);
   const order = [`(${startsWord.join(" + ")}) DESC`];
   // "camera" is a category too: a camera goes before the camera part of a phone.
   if (namedCategories.length > 0) order.push(`(category = ANY(${bind(namedCategories)})) DESC`);
   // Someone who asks for a case wants the cases first, as they come.
-  if (!new RegExp(`(^|\\s)(${ACCESSORY})(\\s|$)`, "iu").test(words.join(" "))) {
-    order.push(
-      `(title ~* ${bind(`\\m(${ACCESSORY})\\M`)} OR title ~* ${bind(`\\m(${MADE_FOR})\\M.*${words[0]}`)})`,
-    );
-  }
+  if (!asksForAccessory(words)) order.push(accessoryTitle(words, bind));
   // What an item is comes early in its title; past the first 40 characters it says nothing.
   order.push(`LEAST(COALESCE(NULLIF(position(${bind(words[0])} in lower(title)), 0), 40), 40)`);
   order.push("observed_at DESC", "id DESC");

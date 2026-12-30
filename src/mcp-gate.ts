@@ -105,6 +105,7 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   "add_item_image",
   "remove_item_image",
   "reorder_item_images",
+  "suggest_price",
   "get_payout_setup",
   // THI-2294 SB-8 (seller-balance spec §S8): read-only balance snapshot.
   // Flag-conditional — registered only on SELLER_MANUAL_PAYOUTS deployments

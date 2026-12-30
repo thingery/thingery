@@ -12,6 +12,10 @@ may change without a major version bump.
 
 ### Added
 
+- **`suggest_price`** (public) says what similar items are for sale for, here
+  and on other marketplaces: a range, the median and examples. Asking prices,
+  and no suggestion when there are fewer than 5.
+
 - **`remove_item_image` and `reorder_item_images`** let a seller delete a photo
   of a listing or change their order. Both need authentication and share the
   web's limit of 60 photo changes per hour.

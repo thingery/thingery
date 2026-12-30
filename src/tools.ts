@@ -37,6 +37,7 @@ import {
   listAddresses,
   markAddressUsed,
   saveAddress,
+  updateAddress,
   type AccountAddressRow,
 } from "./addresses.js";
 import { CountryCodeError, isIsoCountryCode, normalizeCountryCode } from "./countries.js";
@@ -231,6 +232,7 @@ export const PROTECTED_TOOLS: ReadonlySet<string> = new Set([
   // condition C1: the directory listing stays discovery + listings).
   "list_addresses",
   "save_address",
+  "update_address",
   "delete_address",
 ]);
 
@@ -4515,8 +4517,7 @@ export function registerTools(
   // city ("Home — Milano"), and label is user-written text the existing
   // injection rules already cover. Writes share the module's 30/hour
   // bucket with the web routes (step 3), so mixing surfaces cannot double
-  // the allowance. No update tool: editing and the default toggle are
-  // web-only in v1 (spec "New MCP tools").
+  // the allowance.
 
   server.registerTool(
     "list_addresses",
@@ -4596,7 +4597,7 @@ export function registerTools(
       try {
         // Validation, the 10-row cap, the one-default invariant and the
         // content-free address_write event all live in the module — never
-        // duplicated here. is_default is web-only in v1 (step 3 routes).
+        // duplicated here. update_address sets the default.
         const row = await saveAddress(seller.id, {
           label: args.label,
           name: args.name,
@@ -4628,6 +4629,82 @@ export function registerTools(
           return err(e.message, "invalid_address");
         }
         return err(`save_address failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "update_address",
+    {
+      title: "Edit a saved address",
+      annotations: {
+        title: "Edit a saved address",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      description:
+        "Change one of the user's saved addresses, or make it the default with is_default: true — the user " +
+        "confirms the write in chat first. Fields left out stay as they are, and you can't see the stored " +
+        "name, street and postal code: if the user moved, ask for the whole new address, so an old street " +
+        "never stays with a new city. The default is used when an order or an accepted offer names no " +
+        "address. Returns a summary only (label, city, country, verification status). Past orders keep " +
+        "their own copy. Shares the 30 address writes per hour. Requires seller authentication (Bearer API key).",
+      inputSchema: {
+        address_id: z.string().uuid().describe("The saved address's id from list_addresses"),
+        label: z.string().min(1).max(40).optional().describe("Short user-chosen name, e.g. 'Home' or 'Office'"),
+        name: z.string().min(1).max(120).optional().describe("Recipient full name"),
+        line1: z.string().min(1).max(200).optional().describe("Street and number"),
+        line2: z.string().max(200).nullable().optional().describe("Apartment, suite, c/o; null removes it"),
+        city: z.string().min(1).max(80).optional(),
+        postal_code: z.string().min(1).max(20).optional(),
+        country: z.string().trim().toUpperCase().length(2)
+          .refine(isIsoCountryCode, "must be an ISO 3166-1 alpha-2 country code")
+          .optional()
+          .describe("ISO 3166-1 alpha-2, e.g. 'IT'"),
+        is_default: z.literal(true).optional().describe("Make this the default; the previous one stops being it"),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      const { address_id, is_default, ...changes } = args;
+      if (is_default === undefined && Object.values(changes).every((value) => value === undefined)) {
+        return err("Send at least one field to change.", "invalid_request");
+      }
+      if (!addressWriteLimiter.allow(`seller:${seller.id}`)) {
+        return err("Too many address writes (limit 30 per hour). Try again later.", "rate_limited");
+      }
+      try {
+        const current = await getOwnedAddress(seller.id, address_id);
+        const row = await updateAddress(seller.id, address_id, {
+          address: {
+            label: changes.label ?? current.label,
+            name: changes.name ?? current.name,
+            line1: changes.line1 ?? current.line1,
+            line2: changes.line2 === undefined ? current.line2 : changes.line2,
+            city: changes.city ?? current.city,
+            postal_code: changes.postal_code ?? current.postal_code,
+            country: changes.country ?? current.country,
+          },
+          is_default: is_default ?? current.is_default,
+        });
+        const summary = addressToSummary(row);
+        return ok({
+          updated: true,
+          address: summary,
+          // The correction itself never enters chat, as with save_address.
+          ...(summary.verification === "suggested"
+            ? { note: "The delivery check suggests a correction: tell the user to review it on the web settings screen." }
+            : {}),
+        });
+      } catch (e) {
+        if (e instanceof AddressNotFoundError) return err("Address not found", "not_found");
+        if (e instanceof AddressValidationError || e instanceof CountryCodeError) {
+          return err(e.message, "invalid_address");
+        }
+        return err(`update_address failed: ${describeError(e)}`);
       }
     },
   );

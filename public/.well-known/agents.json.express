@@ -83,6 +83,7 @@
           "renew_wanted",
           "list_addresses",
           "save_address",
+          "update_address",
           "delete_address"
         ],
         "notes": "OAuth one-click sign-in recommended for MCP hosts; thg_ API key is the manual/legacy path. Connected applications can be reviewed and revoked at https://thingery.dev/apps. Anonymous public reads always work; invalid credentials get HTTP 401."
@@ -157,6 +158,7 @@
         "renew_wanted",
         "list_addresses",
         "save_address",
+        "update_address",
         "delete_address"
       ],
       "order_tools": {
@@ -193,6 +195,7 @@
       "address_tools": {
         "list_addresses": "saved shipping addresses as summaries (id, label, city, country, is_default, verification status); the full address is never returned; order with create_order's address_id",
         "save_address": "save a shipping address for reuse in later orders; the user confirms the write in chat first; EasyPost verification is advisory (verified/suggested/unverified/not_checked); max 10 saved addresses",
+        "update_address": "change a saved address, or make it the default with is_default: true. Fields left out stay as they are; line2: null removes it. For a move, ask for the whole new address. The user confirms the write in chat first; only a summary comes back",
         "delete_address": "delete one saved address by id; the user confirms the write in chat first; past orders keep their own copy"
       },
       "buyer_alert_tools": {

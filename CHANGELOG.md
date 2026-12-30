@@ -12,6 +12,9 @@ may change without a major version bump.
 
 ### Added
 
+- **`update_address`** edits a saved address or makes it the default. Fields left
+  out stay as they are, and only the summary comes back, as with `save_address`.
+
 - **`get_offer_rules` and `set_offer_rules`** let a seller see and change the
   amount below which offers are declined and the amount from which they are
   accepted, the same settings as on the web.

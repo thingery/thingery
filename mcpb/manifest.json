@@ -294,6 +294,10 @@
       "description": "Save a shipping address to the user's account for reuse in later orders — the user confirms the write in chat first. Returns the saved address as a summary (label, city, country, verification status); the full address is never echoed back into chat. country must be a real ISO 3166-1 alpha-2 code. When the server has a Sendcloud key, the address is checked once on save — advisory only, it never blocks: status is verified, suggested (a correction exists), unverified (carrier could not confirm) or not_checked. Max 10 saved addresses; 30 address writes per hour. Requires seller authentication (Bearer API key)."
     },
     {
+      "name": "update_address",
+      "description": "Change one of the user's saved addresses, or make it the default with is_default: true — the user confirms the write in chat first. Fields left out stay as they are, and you can't see the stored name, street and postal code: if the user moved, ask for the whole new address, so an old street never stays with a new city. The default is used when an order or an accepted offer names no address. Returns a summary only (label, city, country, verification status). Past orders keep their own copy. Shares the 30 address writes per hour. Requires seller authentication (Bearer API key)."
+    },
+    {
       "name": "delete_address",
       "description": "Delete one of the user's saved addresses by id (from list_addresses) — the user confirms the write in chat first. Past orders keep their own copy of the address; nothing changes for them. An unknown or another account's id is not_found. Requires seller authentication (Bearer API key)."
     }

@@ -199,6 +199,43 @@ describe.skipIf(!available)("address tools over the store (DB)", () => {
     }
   });
 
+  it("update_address changes only what was sent and never returns the full address", async () => {
+    const mcp = buyerTools();
+    const before = (await client.query("SELECT * FROM account_addresses WHERE account_id = $1", [buyerId])).rows[0];
+    const r = await mcp.call("update_address", { address_id: before.id, label: "Parents", line2: "Scala B" });
+    expect(r.payload).toMatchObject({ updated: true, address: { id: before.id, label: "Parents", city: before.city } });
+    for (const hidden of [before.name, before.line1, before.postal_code, "Scala B"]) {
+      expect(JSON.stringify(r.payload)).not.toContain(hidden);
+    }
+    const stored = async () => (await client.query("SELECT * FROM account_addresses WHERE id = $1", [before.id])).rows[0];
+    expect(await stored()).toMatchObject({
+      label: "Parents", line2: "Scala B", name: before.name, line1: before.line1,
+      postal_code: before.postal_code, is_default: before.is_default,
+    });
+    await mcp.call("update_address", { address_id: before.id, line2: null });
+    expect(await stored()).toMatchObject({ label: "Parents", line2: null });
+  });
+
+  it("update_address moves the default, one at a time", async () => {
+    const mcp = buyerTools();
+    const list = async () => (await mcp.call("list_addresses", {})).payload.addresses as { id: string; is_default: boolean }[];
+    const first = (await list())[0].id;
+    const added = ((await mcp.call("save_address", { ...ADDRESS_INPUT, label: "Office" })).payload.address as { id: string }).id;
+    await mcp.call("update_address", { address_id: added, is_default: true });
+    expect((await list()).filter((a) => a.is_default).map((a) => a.id)).toEqual([added]);
+    await mcp.call("update_address", { address_id: first, is_default: true });
+    await mcp.call("delete_address", { address_id: added });
+    expect((await list()).map((a) => [a.id, a.is_default])).toEqual([[first, true]]);
+  });
+
+  it("update_address refuses someone else's address, no change and a bad value", async () => {
+    const mine = ((await buyerTools().call("list_addresses", {})).payload.addresses as { id: string }[])[0].id;
+    expect((await otherTools().call("update_address", { address_id: mine, label: "X" })).payload.code).toBe("not_found");
+    expect((await buyerTools().call("update_address", { address_id: mine })).payload.code).toBe("invalid_request");
+    expect((await buyerTools().call("update_address", { address_id: mine, city: "  " })).payload.code).toBe("invalid_address");
+    expect((await mcpTools(null).call("update_address", { address_id: mine, label: "X" })).payload.code).toBe("unauthorized");
+  });
+
   it("delete_address deletes, then the same id is not_found", async () => {
     const mcp = buyerTools();
     const list = await mcp.call("list_addresses", {});

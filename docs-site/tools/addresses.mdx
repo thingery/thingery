@@ -45,6 +45,42 @@ Save a shipping address to the user's account for reuse in later orders — the 
   ISO 3166-1 alpha-2, e.g. 'IT' (case/whitespace-insensitive; stored normalized). Exactly 2 characters.
 </ParamField>
 
+## `update_address`
+
+**Edit a saved address** · Needs an account · Writes
+
+Change one of the user's saved addresses, or make it the default with is_default: true — the user confirms the write in chat first. Fields left out stay as they are, and you can't see the stored name, street and postal code: if the user moved, ask for the whole new address, so an old street never stays with a new city. The default is used when an order or an accepted offer names no address. Returns a summary only (label, city, country, verification status). Past orders keep their own copy. Shares the 30 address writes per hour. Requires seller authentication (Bearer API key).
+
+**Parameters**
+
+<ParamField body="address_id" type="string" required>
+  The saved address's id from list_addresses.
+</ParamField>
+<ParamField body="label" type="string">
+  Short user-chosen name, e.g. 'Home' or 'Office'. Up to 40 characters.
+</ParamField>
+<ParamField body="name" type="string">
+  Recipient full name. Up to 120 characters.
+</ParamField>
+<ParamField body="line1" type="string">
+  Street and number. Up to 200 characters.
+</ParamField>
+<ParamField body="line2" type="string | null">
+  Apartment, suite, c/o; null removes it.
+</ParamField>
+<ParamField body="city" type="string">
+  Up to 80 characters.
+</ParamField>
+<ParamField body="postal_code" type="string">
+  Up to 20 characters.
+</ParamField>
+<ParamField body="country" type="string">
+  ISO 3166-1 alpha-2, e.g. 'IT'. Exactly 2 characters.
+</ParamField>
+<ParamField body="is_default" type="boolean">
+  Make this the default; the previous one stops being it.
+</ParamField>
+
 ## `delete_address`
 
 **Delete a saved address** · Needs an account · Writes, cannot be undone

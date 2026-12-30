@@ -111,10 +111,12 @@ A new read tool, `list_addresses`, returns a summary only:
 |---|---|---|
 | `list_addresses` | account | Summary only, as above |
 | `save_address` | account | Chat: user confirms the write. Returns the verification result |
+| `update_address` | account | Added December 2026. Fields left out stay; `is_default: true` makes it the default. Summary only |
 | `delete_address` | account | Chat: user confirms the write |
 | `create_order` | account | Adds optional `address_id` (additive; no existing field changes) |
 
-Setting the default and editing are web-only in the first version: one form, no chat flow to design.
+Setting the default and editing were web-only in the first version; `update_address` added both.
+It merges the change on the server, so the model still never sees the stored address.
 
 **Addendum (2026-12-04, superseded by [seller-default-address.md](seller-default-address.md)):** a
 seller's first saved address now becomes the default automatically on both surfaces (MCP included),

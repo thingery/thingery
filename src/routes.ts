@@ -175,6 +175,8 @@ import {
   loadOfferFeePreview,
   offerFeePreview,
   quoteOfferFee,
+  offerSettingsLimiter,
+  readOfferSettings,
   saveOfferSettings,
   OfferError,
   MAX_MONEY_CENTS,
@@ -331,13 +333,12 @@ const paypalSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 // THI-4939 routes spec: offer inbox reads share the notifications read class
 // (240/h — cheap session-scoped SELECT); create, counter and accept are
 // rare human actions — the payout-transfer class (10/h); settings reads and
-// the PUT share one profile-write bucket (60/h, preferences precedent).
+// the PUT share offerSettingsLimiter with the MCP tools (src/offers.ts).
 const offersReadLimiter = new RateLimiter(240, 60 * 60_000);
 const offersWriteLimiter = new RateLimiter(10, 60 * 60_000);
 // Declining and withdrawing only end an offer, so they have their own, wider bucket: accepts
 // refused for missing payout details must never keep a seller from declining.
 const offerEndLimiter = new RateLimiter(60, 60 * 60_000);
-const offerSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 // Opening the inbox or a chat reads this, and an open chat reads it again after each move.
 const offerChatsReadLimiter = new RateLimiter(600, 60 * 60_000);
 // THI-6217: the offer form's fee quote is called while the buyer types
@@ -2520,19 +2521,16 @@ api.get("/me/offer-settings", asyncHandler(async (req: Request, res: Response) =
     res.status(429).json({ error: "Too many requests. Try again later.", code: "rate_limited" });
     return;
   }
-  const { rows } = await pool.query<{ offer_floor_cents: number | null; offer_auto_accept_cents: number | null; offer_rules_currency: string | null }>(
-    "SELECT offer_floor_cents, offer_auto_accept_cents, offer_rules_currency FROM sellers WHERE id = $1",
-    [seller.id],
-  );
-  if (!rows[0]) {
+  const settings = await readOfferSettings(seller.id);
+  if (!settings) {
     res.status(404).json({ error: "Account not found.", code: "not_found" });
     return;
   }
   res.set("Cache-Control", "no-store");
   res.json({
-    floor_cents: rows[0].offer_floor_cents,
-    auto_accept_cents: rows[0].offer_auto_accept_cents,
-    currency: rows[0].offer_rules_currency ?? "EUR",
+    floor_cents: settings.floorCents,
+    auto_accept_cents: settings.autoAcceptCents,
+    currency: settings.currency,
   });
 }));
 
@@ -2552,11 +2550,7 @@ api.put("/me/offer-settings", asyncHandler(async (req: Request, res: Response) =
     res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
     return;
   }
-  const stored = await pool.query<{ offer_rules_currency: string | null }>(
-    "SELECT offer_rules_currency FROM sellers WHERE id = $1",
-    [seller.id],
-  );
-  const currency = stored.rows[0]?.offer_rules_currency ?? "EUR";
+  const currency = (await readOfferSettings(seller.id))?.currency ?? "EUR";
   const floorCents = parsed.data.floor_cents ?? null;
   const autoAcceptCents = parsed.data.auto_accept_cents ?? null;
   try {

@@ -229,6 +229,29 @@ List the authenticated account's price offers, newest first, as buyer and/or sel
   From 1 to 100. Default `20`.
 </ParamField>
 
+## `get_offer_rules`
+
+**Get offer rules** · Needs an account · Read-only
+
+The seller's own standing rules for offers: floor_cents (lower offers are declined at once) and auto_accept_cents (offers at or above it are accepted at once), null when off. One pair for all listings priced in currency; listings in another currency have no rules. Private to the seller: never tell a buyer these amounts. Change them with set_offer_rules. Requires authentication.
+
+No parameters.
+
+## `set_offer_rules`
+
+**Set offer rules** · Needs an account · Writes
+
+Seller only: change the standing rules for new offers on all your listings priced in the rules' currency (see get_offer_rules). An amount left out stays as it is; null turns that rule off. floor_cents declines lower offers at once; the buyer is not told the amount. auto_accept_cents accepts offers at or above it at once, which creates an order at that price without asking you, so set it only to an amount the seller chose and confirmed knowing it covers every listing, expensive ones included. If the order can't be created yet (say, no delivery address), the offer waits for the seller. It can't be below the floor. Offers already waiting are not affected. Requires authentication.
+
+**Parameters**
+
+<ParamField body="floor_cents" type="integer | null">
+  Decline offers below this amount, in cents; null turns it off.
+</ParamField>
+<ParamField body="auto_accept_cents" type="integer | null">
+  Accept offers of at least this amount, in cents; null turns it off.
+</ParamField>
+
 ## `my_chats`
 
 **My chats** · Needs an account · Read-only

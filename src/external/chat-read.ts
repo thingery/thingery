@@ -16,10 +16,11 @@
 //   item was found via Thingery without exposing internals.
 // - THI-4876 cap: raised 3 → 8 (proposed; the FINAL bound is set by Security
 //   in THI-4877 — adjust the one named constant below, nothing else).
-// - F2 filter honesty: the caller skips this read entirely when the chat
-//   search carries a condition or price filter — external rows have no
-//   condition grade and no FX-normalized price, so a filtered search is
-//   first-party-only (same rule as the web feed, spec §D4).
+// - F2 filter honesty: prices are never converted, so a price filter only
+//   reaches rows in the currency it was asked in. The condition is the
+//   source's own grade mapped at ingest; a source that only says "used" maps
+//   to 'good', and the tool text says so. Filters these rows have no data for
+//   (attributes, shipping) still make the caller skip this read.
 // - F5 rollout honesty: no flag on this read — rollback is image redeploy.
 //   (The web-side `externalSurfaceEnabled` flag gates cards/feed only.)
 //
@@ -30,6 +31,7 @@
 
 import { pool } from "../db.js";
 import { categoryFilterNames, resolveCategory } from "../categories.js";
+import { EXTERNAL_VISIBLE, matchText } from "./search.js";
 
 export const CHAT_EXTERNAL_LIMIT = 8;
 export const CHAT_EXTERNAL_TITLE_MAX = 120;
@@ -47,9 +49,6 @@ export function externalGoUrl(id: string): string {
   const base = (process.env.PUBLIC_BASE_URL ?? "http://localhost:3000").replace(/\/+$/, "");
   return `${base}/go/${id}`;
 }
-
-/** Web-visible set, identical to the internal endpoint's projection rule. */
-const CHAT_EXTERNAL_VISIBLE = "status IN ('active', 'stale')";
 
 export interface ChatExternalListing {
   id: string;
@@ -70,33 +69,52 @@ export interface ChatExternalListing {
   condition?: string;
 }
 
-/** One bounded external read for a chat search. Throws only on infrastructure
- *  failure; the caller degrades to first-party-only results (no `external` key). */
-export async function searchExternalForChat(input: {
+export interface ExternalSearch {
   q?: string;
   category?: string;
-}): Promise<ChatExternalListing[]> {
-  const where: string[] = [CHAT_EXTERNAL_VISIBLE];
+  conditions?: string[];
+  min_price_cents?: number;
+  max_price_cents?: number;
+  /** The currency of the price filters; rows in another one are left out, never converted. */
+  currency?: string;
+  offset?: number;
+}
+
+/** One bounded external read for a chat search, best match first. Throws only on infrastructure
+ *  failure; the caller degrades to first-party-only results (no `external` key). */
+export async function searchExternalForChat(input: ExternalSearch): Promise<ChatExternalListing[]> {
+  return (await searchExternalPage(input)).listings;
+}
+
+/** The same read, saying also whether the next offset has more. */
+export async function searchExternalPage(
+  input: ExternalSearch,
+): Promise<{ listings: ChatExternalListing[]; hasMore: boolean }> {
+  const where: string[] = [EXTERNAL_VISIBLE];
   const params: unknown[] = [];
+  const bind = (value: unknown) => `$${params.push(value)}`;
+  let orderBy = () => "observed_at DESC, id DESC";
   const q = typeof input.q === "string" ? input.q.trim() : "";
   if (q) {
-    // Same escaping as the guarded endpoint: the pattern never reaches SQL raw.
-    const pattern = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
-    params.push(pattern);
-    where.push(
-      `(title ILIKE $${params.length} ESCAPE '\\' OR brand ILIKE $${params.length} ESCAPE '\\'
-       OR model ILIKE $${params.length} ESCAPE '\\' OR description ILIKE $${params.length} ESCAPE '\\')`,
-    );
+    const match = await matchText(q, params);
+    where.push(...match.where);
+    orderBy = match.orderBy;
   }
   const category = typeof input.category === "string" ? input.category.trim() : "";
   if (category) {
     // Unknown category degrades to no external rows (the model-facing search
     // still returns its internal results) — never a thrown error.
     const resolved = await resolveCategory(category);
-    if (!resolved) return [];
-    params.push(await categoryFilterNames(resolved.canonical));
-    where.push(`category = ANY($${params.length})`);
+    if (!resolved) return { listings: [], hasMore: false };
+    where.push(`category = ANY(${bind(await categoryFilterNames(resolved.canonical))})`);
   }
+  if (input.conditions?.length) where.push(`condition = ANY(${bind(input.conditions)})`);
+  if (input.min_price_cents != null || input.max_price_cents != null) {
+    where.push(`currency = ${bind((input.currency ?? "EUR").toUpperCase())}`);
+    if (input.min_price_cents != null) where.push(`price_cents >= ${bind(input.min_price_cents)}`);
+    if (input.max_price_cents != null) where.push(`price_cents <= ${bind(input.max_price_cents)}`);
+  }
+  const order = orderBy();
   const { rows } = await pool.query<{
     id: string;
     source_id: string;
@@ -112,11 +130,11 @@ export async function searchExternalForChat(input: {
     `SELECT id, source_id, title, price_cents, currency, observed_at, location, condition
      FROM external_listings
      WHERE ${where.join(" AND ")}
-     ORDER BY observed_at DESC, id DESC
-     LIMIT ${CHAT_EXTERNAL_LIMIT}`,
+     ORDER BY ${order}
+     LIMIT ${CHAT_EXTERNAL_LIMIT + 1} OFFSET ${bind(input.offset ?? 0)}`,
     params,
   );
-  return rows.map((row) => ({
+  const listings = rows.slice(0, CHAT_EXTERNAL_LIMIT).map((row) => ({
     id: row.id,
     source_id: row.source_id,
     title: [...row.title].slice(0, CHAT_EXTERNAL_TITLE_MAX).join(""),
@@ -128,4 +146,62 @@ export async function searchExternalForChat(input: {
     ...(row.location ? { location: row.location } : {}),
     ...(row.condition ? { condition: row.condition } : {}),
   }));
+  return { listings, hasMore: rows.length > CHAT_EXTERNAL_LIMIT };
+}
+
+export const EXTERNAL_DESCRIPTION_MAX = 1000;
+export const EXTERNAL_IMAGES_MAX = 8;
+
+/** One external listing for someone who asked to see it. More than a search row carries (its photos
+ *  and the start of its description), and still no source URL: `go_url` is the way out. */
+export interface ExternalListingDetail extends ChatExternalListing {
+  status: string;
+  category: string;
+  /** The source's own words for the condition, when it gave any. */
+  source_condition?: string;
+  brand?: string;
+  model?: string;
+  price_basis: string;
+  ends_at?: string;
+  description?: string;
+  description_truncated?: true;
+  images: string[];
+  /** The listing's page on Thingery. */
+  page_url: string;
+}
+
+/** Null when it does not exist or is no longer shown. */
+export async function readExternalListing(id: string): Promise<ExternalListingDetail | null> {
+  const { rows } = await pool.query(
+    `SELECT id, source_id, title, price_cents, currency, observed_at, location, condition, status, category,
+            source_condition, brand, model, price_basis, ends_at, description, images
+       FROM external_listings WHERE id = $1 AND ${EXTERNAL_VISIBLE}`,
+    [id],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const description = [...((row.description as string | null) ?? "").trim()];
+  return {
+    id: row.id,
+    source_id: row.source_id,
+    title: [...row.title].slice(0, CHAT_EXTERNAL_TITLE_MAX).join(""),
+    price_cents: Number(row.price_cents),
+    currency: row.currency,
+    price_basis: row.price_basis,
+    ...(row.ends_at ? { ends_at: row.ends_at.toISOString() } : {}),
+    condition: row.condition,
+    ...(row.source_condition ? { source_condition: row.source_condition } : {}),
+    category: row.category,
+    ...(row.brand ? { brand: row.brand } : {}),
+    ...(row.model ? { model: row.model } : {}),
+    ...(row.location ? { location: row.location } : {}),
+    ...(description.length > 0 ? { description: description.slice(0, EXTERNAL_DESCRIPTION_MAX).join("") } : {}),
+    ...(description.length > EXTERNAL_DESCRIPTION_MAX ? { description_truncated: true as const } : {}),
+    images: (row.images as string[]).filter((url) => url.startsWith("https://")).slice(0, EXTERNAL_IMAGES_MAX),
+    status: row.status,
+    observed_at: row.observed_at.toISOString(),
+    page_url: externalGoUrl(row.id).replace("/go/", "/external/"),
+    go_url: externalGoUrl(row.id),
+    found_via: EXTERNAL_FOUND_VIA,
+  };
 }

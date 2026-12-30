@@ -99,6 +99,7 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   "create_listing",
   "search_items",
   "get_item",
+  "get_external_listing",
   "my_listings",
   "update_listing",
   "add_item_image",

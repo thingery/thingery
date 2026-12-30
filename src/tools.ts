@@ -6,7 +6,8 @@ import { pool } from "./db.js";
 import { resolveShippingQuote, getSellerDefaultOrigin, listingParcel } from "./shipping-quotes.js";
 import { resolveCategory } from "./categories.js";
 import {
-  searchExternalForChat,
+  readExternalListing,
+  searchExternalPage,
   CHAT_EXTERNAL_LIMIT,
   EXTERNAL_FOUND_VIA,
 } from "./external/chat-read.js";
@@ -1619,12 +1620,14 @@ export function registerTools(
         // from the constant so this text follows any bound change; the
         // projection is bounded (id/source/title/price/currency/observed_at +
         // go_url/found_via, never source URLs or third-party description text).
-        "An unfiltered q/category search may also carry a small `external` array — up to " +
-        `${CHAT_EXTERNAL_LIMIT} recent listings our crawlers observed on other marketplaces (e.g. eBay, Reverb), each a bounded ` +
-        "projection (id, source, title, price in the listing's own currency, last-seen date) plus provenance: found_via is always " +
-        `"${EXTERNAL_FOUND_VIA}" and go_url is the Thingery /go/{id} click-out to the offer — the offer lives on the source site, ` +
-        "Thingery re-validates the link at click time, and the source URL itself is never included; those offers carry no condition " +
-        "grade, so searches filtered by condition, price, attributes, or shipping_tier return first-party results only. " +
+        "A q/category search may also carry an `external` array: " +
+        `up to ${CHAT_EXTERNAL_LIMIT} matching listings from other marketplaces (e.g. eBay, Reverb), best match first, and ` +
+        "external_has_more, which says whether the next offset brings more of them. They are bought on the source site, " +
+        "not through Thingery orders. Prices stay in the listing's own currency, so a price filter only reaches listings " +
+        "in the `currency` you pass. Their condition comes from the source, and \"good\" often only means used. " +
+        `found_via is always "${EXTERNAL_FOUND_VIA}" and go_url is the Thingery /go/{id} click-out to the offer; ` +
+        "the source URL itself is never included. " +
+        "Searches filtered by attributes or shipping_tier return first-party results only. " +
         CONTENT_PROVENANCE_NOTE,
       inputSchema: {
         q: z.string().max(400).optional().describe("Free-text query, e.g. 'running shoes size 43'"),
@@ -1677,27 +1680,22 @@ export function registerTools(
           lookahead: true,
         });
         const results = fetched.slice(0, limit);
-        // THI-4797: bounded external read — same read and semantics as the web
-        // chat (THI-4763 §D5). Only for unfiltered q/category searches:
-        // F2 (Security verdict THI-4776) — external rows carry no condition
-        // grade, no FX-normalized price, no attributes, no shipping profile,
-        // so ANY search filtered on those must stay first-party-only. This
-        // mirrors chat.ts's condition/price gate and extends it to the
-        // MCP-only filter args (conditions array, attributes, shipping_tier).
-        const externalFiltered =
-          args.condition != null ||
-          args.conditions != null ||
-          args.min_price_cents != null ||
-          args.max_price_cents != null ||
-          args.shipping_tier != null ||
-          args.attributes != null;
-        let external: Awaited<ReturnType<typeof searchExternalForChat>> | undefined;
-        if ((args.q != null || category != null) && !externalFiltered) {
+        // External rows have no attributes and no shipping profile, so a search filtered on those
+        // stays first-party-only. Price and condition are honored inside external/chat-read.ts.
+        const externalCannotFilter = args.shipping_tier != null || args.attributes != null;
+        let external: Awaited<ReturnType<typeof searchExternalPage>> | undefined;
+        if ((args.q != null || category != null) && !externalCannotFilter) {
           try {
-            // Cap (CHAT_EXTERNAL_LIMIT, THI-4876: 8 proposed — final bound is
-            // Security's, THI-4877) and fixed minimal projection live
-            // inside external/chat-read.ts — reused verbatim, never widened.
-            external = await searchExternalForChat({ q: args.q, category });
+            external = await searchExternalPage({
+              q: args.q,
+              category,
+              conditions: [...(args.condition ? [args.condition] : []), ...(args.conditions ?? [])],
+              min_price_cents: args.min_price_cents,
+              max_price_cents: args.max_price_cents,
+              currency: args.currency,
+              // The two lists have pages of different sizes; the same page number moves both.
+              offset: Math.floor(offset / limit) * CHAT_EXTERNAL_LIMIT,
+            });
           } catch {
             external = undefined; // F5: degraded read — first-party results only
           }
@@ -1710,7 +1708,7 @@ export function registerTools(
           // Key order is load-bearing (F3, as in chat.ts): `results`
           // serializes before `external`, so any downstream result-size
           // truncation degrades external, never internal.
-          ...(external ? { external } : {}),
+          ...(external ? { external: external.listings, external_has_more: external.hasMore } : {}),
           // THI-371 PR B (empty-search growth hint): zero results is the most
           // common first-session outcome on a thin marketplace — one honest
           // line turns a dead end into an invitation. Seller-conditional so it
@@ -1718,8 +1716,10 @@ export function registerTools(
           // calling model (H5.3 discipline: our tool output stays data).
           note:
             results.length === 0 && offset === 0
-              ? "No active listings match yet. Try broader terms or fewer filters — or, if the user " +
-                "has a matching item to sell, create_listing (requires a seller API key) adds it."
+              ? external?.listings.length
+                ? "No Thingery seller has a match yet; `external` has offers from other marketplaces."
+                : "No active listings match yet. Try broader terms or fewer filters — or, if the user " +
+                  "has a matching item to sell, create_listing (requires a seller API key) adds it."
               : undefined,
         });
       } catch (e) {
@@ -1805,6 +1805,41 @@ export function registerTools(
         item: { ...itemToPublic(item), content_provenance: "user_generated" },
         note: CONTENT_PROVENANCE_NOTE,
       });
+    },
+  );
+
+  server.registerTool(
+    "get_external_listing",
+    {
+      title: "Get external listing details",
+      annotations: {
+        title: "Get external listing details",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      description:
+        "Show one listing from another marketplace (an id from the `external` array of search_items; get_item does not " +
+        "know these ids): photos, the start of its description, condition, price in its own currency, and when we last " +
+        "saw it. Public (no API key needed). It is bought on the source site through go_url: Thingery orders, offers, " +
+        "seller chat and buyer protection do not apply. The price or availability may have changed since observed_at. " +
+        "condition is mapped from the source, and \"good\" often only means used; source_condition has the source's own " +
+        "words when it gave any. Listings that were removed return not_found. " +
+        CONTENT_PROVENANCE_NOTE,
+      inputSchema: { id: z.string().uuid().describe("The listing's id, from search_items `external`") },
+    },
+    async (args) => {
+      try {
+        const listing = await readExternalListing(args.id);
+        if (!listing) return err("External listing not found", "not_found");
+        return ok({
+          listing: { ...listing, content_provenance: "external_marketplace" },
+          note: CONTENT_PROVENANCE_NOTE,
+        });
+      } catch (e) {
+        return err(`get_external_listing failed: ${describeError(e)}`);
+      }
     },
   );
 

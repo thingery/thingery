@@ -11,9 +11,9 @@ export function buildInstructions(profile: ToolProfile): string {
     "Thingery is the open item database for second-hand goods. " +
     "Sellers authenticate with a Bearer API key (thg_...) or OAuth access token (thgo_...) to create and update listings; " +
     "search_items and get_item are public. Prices are integer cents. " +
-    "An unfiltered search_items call may also return a small `external` array: recent listings observed on other " +
-    "marketplaces (bounded projection, no source URLs) — those offers are bought on the source site, and filtered " +
-    "searches (condition, price, attributes, shipping) return first-party results only. " +
+    "A search_items call may also return an `external` array: matching listings from other marketplaces, with no source " +
+    "URLs. Those offers are bought on the source site. A price filter only reaches the ones in the currency you pass, and " +
+    "searches filtered by attributes or shipping return first-party results only. " +
     "There is no import tool: to bring listings over from elsewhere on thingery.dev, send the signed-in user " +
     "to https://thingery.dev/account/import/vinted, /account/import/ebay or /account/import/csv. " +
     (profile === "directory"

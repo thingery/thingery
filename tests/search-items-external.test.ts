@@ -229,10 +229,6 @@ describe.skipIf(!available)("search_items external read (DB)", () => {
   });
 
   it.each([
-    ["condition", { condition: "new" }],
-    ["conditions", { conditions: ["good"] }],
-    ["min_price_cents", { min_price_cents: 100 }],
-    ["max_price_cents", { max_price_cents: 900 }],
     ["attributes", { attributes: { size: 43 } }],
     ["shipping_tier", { shipping_tier: "parcel" }],
   ] as Array<[string, Record<string, unknown>]>)("(b) a %s filter ⇒ NO external key (first-party only, F2)", async (_label, extra) => {

@@ -289,7 +289,8 @@ describe.skipIf(!available)("offer chats", () => {
         (await get("/api/offer-chats", who)).body,
       ]);
       expect(all).toContain("My number is •••");
-      expect(all).not.toContain("345");
+      // With its space: a random id can hold the three digits alone.
+      expect(all).not.toContain("345 678");
     }
   });
 

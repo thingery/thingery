@@ -487,3 +487,28 @@ describe("an answer to a wanted post", () => {
     expect(email.html).not.toContain("Walkman <b>");
   });
 });
+
+describe("an offer's email", () => {
+  const payload = { offer_id: "o1", item_id: "i1", item_title: "Desk lamp", amount_cents: 2600, currency: "EUR" };
+
+  it.each(["seller.offer_received", "buyer.offer_received", "seller.offer_countered", "buyer.offer_countered", "buyer.offer_rejected"])(
+    "%s opens the chat and mentions no order",
+    (event) => {
+      const email = renderOrderEmail(event, payload, BASE);
+      for (const body of [email.text, email.html]) {
+        expect(body).toContain(`${BASE}/account/offers/o1`);
+        expect(body).toContain("€26");
+        expect(body).not.toContain("Order status");
+      }
+      expect(email.html).toContain("Open the chat");
+      expect(email.html).not.toContain("Open the order");
+    },
+  );
+
+  it("opens the order once there is one", () => {
+    const email = renderOrderEmail("buyer.offer_accepted", { ...payload, order_id: "r1" }, BASE);
+    expect(email.html).toContain("Open the order");
+    expect(email.text).toContain(`${BASE}/order/r1`);
+    expect(email.text).not.toContain("/account/offers/");
+  });
+});

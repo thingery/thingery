@@ -16,6 +16,7 @@ import type { PoolClient } from "pg";
 import { maskContactInfo } from "./contact-scrub.js";
 import { pool } from "./db.js";
 import { partyDisplayName } from "./display-names.js";
+import { offerFromSeller } from "./offers-lifecycle.js";
 import type { OfferRow } from "./offers.js";
 import { MAX_MESSAGE_BODY_CHARS, orderMessageLimiter } from "./order-messages.js";
 import { planAccountNotification } from "./notify/items.js";
@@ -385,6 +386,21 @@ export async function sendOfferMessage(
     const chat = await lockChat(db, pair, input.senderId);
     if (!chat) throw NOT_FOUND();
     return addMessage(db, pair, chat, input);
+  });
+}
+
+/** The seller offers a price in a chat they are part of, when no offer waits for an answer. */
+export async function offerInChat(p: {
+  chatId: string;
+  sellerId: string;
+  amountCents: number;
+}): Promise<OfferRow> {
+  const pair = await inTransaction((db) => pairOfChat(db, p.chatId, p.sellerId));
+  return offerFromSeller({
+    itemId: pair.item_id,
+    buyerId: pair.buyer_id,
+    sellerId: p.sellerId,
+    amountCents: p.amountCents,
   });
 }
 

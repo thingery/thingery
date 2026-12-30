@@ -121,7 +121,7 @@ order approaching its deadline, offer orders included. No new reminder code.
 One event → one notification (+ email) per party, deduped per
 `(event_type, offer_id)` — replays and sweep retries are no-ops. Event
 vocabulary (all under the account namespaces, PII-free payloads: ids, title,
-amount, currency, reason): `seller.offer_received`, `seller/buyer
+amount, currency, reason): `seller/buyer.offer_received`, `seller/buyer
 .offer_countered`, `seller/buyer.offer_accepted`, `seller/buyer
 .offer_auto_accepted`, `seller/buyer.offer_rejected`,
 `seller/buyer.offer_expired`, `seller/buyer.offer_cancelled`,

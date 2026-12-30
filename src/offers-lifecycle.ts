@@ -203,12 +203,50 @@ export interface CounterOfferResult {
   orderId?: string;
 }
 
+/** Takes the pair's lock, then one place under both caps (decided params): 5 offers per buyer and
+ *  listing, whoever made them, and 10 a day for the account that makes this one. The lock comes
+ *  first so racing moves cannot all pass at cap - 1 (THI-5014 advisory; createOffer's discipline). */
+async function claimOfferSlot(
+  db: PoolClient,
+  pair: Pick<OfferRow, "item_id" | "buyer_id">,
+  actorId: string,
+): Promise<void> {
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))", [
+    pair.item_id,
+    pair.buyer_id,
+  ]);
+  const made = await db.query<{ n: number }>(
+    "SELECT COUNT(*)::int AS n FROM item_offers WHERE item_id = $1 AND buyer_id = $2",
+    [pair.item_id, pair.buyer_id],
+  );
+  if (made.rows[0].n >= MAX_OFFERS_PER_LISTING) {
+    throw new OfferError(
+      "offer_limit_listing",
+      `Offer limit reached for this listing (${MAX_OFFERS_PER_LISTING} per buyer).`,
+    );
+  }
+  const quota = await db.query<{ offers: number }>(
+    `INSERT INTO offer_buyer_quota (buyer_id, day, offers)
+     VALUES ($1, CURRENT_DATE, 1)
+     ON CONFLICT (buyer_id, day) DO UPDATE SET offers = offer_buyer_quota.offers + 1
+     WHERE offer_buyer_quota.offers < $2
+     RETURNING offers`,
+    [actorId, MAX_OFFERS_PER_BUYER_PER_DAY],
+  );
+  if (!quota.rows[0]) {
+    throw new OfferError(
+      "offer_limit_daily",
+      `Daily offer limit reached (${MAX_OFFERS_PER_BUYER_PER_DAY} per day). Try again tomorrow.`,
+    );
+  }
+}
+
 /** Shared counter INSERT: 72h clock, parent chain, chain currency. The
  *  parent's pending CAS must run BEFORE this insert — the one-pending
  *  partial unique index sees at most one pending row at any statement. */
 async function insertCounter(
   db: PoolClient,
-  parent: OfferRow,
+  parent: Pick<OfferRow, "item_id" | "seller_id" | "buyer_id" | "currency"> & { id: string | null },
   createdBy: Side,
   amountCents: number,
   status: "pending" | "rejected",
@@ -264,38 +302,7 @@ export async function counterOffer(
       throw new OfferError("item_unavailable", "This listing is no longer open to offers.");
     }
 
-    // Race serialization for the per-listing caps (THI-5014 advisory) —
-    // same lock discipline as createOffer.
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))", [
-      parent.item_id,
-      parent.buyer_id,
-    ]);
-
-    // Caps — the counter itself counts toward both (decided params).
-    const pair = await db.query<{ n: number }>(
-      "SELECT COUNT(*)::int AS n FROM item_offers WHERE item_id = $1 AND buyer_id = $2",
-      [parent.item_id, parent.buyer_id],
-    );
-    if (pair.rows[0].n >= MAX_OFFERS_PER_LISTING) {
-      throw new OfferError(
-        "offer_limit_listing",
-        `Offer limit reached for this listing (${MAX_OFFERS_PER_LISTING} per buyer).`,
-      );
-    }
-    const quota = await db.query<{ offers: number }>(
-      `INSERT INTO offer_buyer_quota (buyer_id, day, offers)
-       VALUES ($1, CURRENT_DATE, 1)
-       ON CONFLICT (buyer_id, day) DO UPDATE SET offers = offer_buyer_quota.offers + 1
-       WHERE offer_buyer_quota.offers < $2
-       RETURNING offers`,
-      [actorId, MAX_OFFERS_PER_BUYER_PER_DAY],
-    );
-    if (!quota.rows[0]) {
-      throw new OfferError(
-        "offer_limit_daily",
-        `Daily offer limit reached (${MAX_OFFERS_PER_BUYER_PER_DAY} per day). Try again tomorrow.`,
-      );
-    }
+    await claimOfferSlot(db, parent, actorId);
 
     if (recipient === "buyer") {
       // Buyer counter: system rules re-apply (min-offer, floor, auto-accept).
@@ -393,4 +400,64 @@ export async function counterOffer(
     itemTitle: await itemTitle(counter.item_id),
   });
   return { counter, autoRejected: false };
+}
+
+/** The seller names a price in a chat they already have with a buyer, with nothing on the table:
+ *  the last offer was declined, withdrawn or expired, or the buyer only asked something. It opens
+ *  a new chain. An offer still pending is answered with `counterOffer` instead. The caller has
+ *  established that the chat exists; a seller never offers to someone who did not write first. */
+export async function offerFromSeller(p: {
+  itemId: string;
+  buyerId: string;
+  sellerId: string;
+  amountCents: number;
+}): Promise<OfferRow> {
+  if (!Number.isInteger(p.amountCents) || p.amountCents < 1) {
+    throw new OfferError("bad_amount", "Offer amount must be a positive integer amount of cents.");
+  }
+  const db = await pool.connect();
+  let offer: OfferRow;
+  let title: string;
+  try {
+    await db.query("BEGIN");
+    const { rows } = await db.query<{
+      seller_id: string; title: string; price_cents: number; currency: string; status: string;
+    }>("SELECT seller_id, title, price_cents, currency, status FROM items WHERE id = $1", [p.itemId]);
+    const item = rows[0];
+    if (!item) throw new OfferError("not_found", "Item not found.");
+    if (item.seller_id !== p.sellerId) {
+      throw new OfferError("not_recipient", "Only the seller of the item can make this offer.");
+    }
+    if (item.status !== "active") {
+      throw new OfferError("item_unavailable", "This listing is no longer open to offers.");
+    }
+    // The buyer can order at the listed price already, so an offer above it can only be a mistake.
+    if (p.amountCents > item.price_cents) {
+      throw new OfferError("bad_amount", "The offer cannot be above the listed price.");
+    }
+    await claimOfferSlot(db, { item_id: p.itemId, buyer_id: p.buyerId }, p.sellerId);
+    offer = await insertCounter(
+      db,
+      { id: null, item_id: p.itemId, seller_id: p.sellerId, buyer_id: p.buyerId, currency: item.currency },
+      "seller",
+      p.amountCents,
+      "pending",
+    );
+    title = item.title;
+    await db.query("COMMIT");
+  } catch (err) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    // item_offers_one_pending_per_pair: there is an offer on the table, to be answered first.
+    if ((err as { code?: string } | null)?.code === "23505") {
+      throw new OfferError("offer_limit_open", "There is already an open offer in this chat.");
+    }
+    throw err;
+  } finally {
+    db.release();
+  }
+  await notifyOfferEvent({
+    recipientId: offer.buyer_id, role: "buyer", eventType: "buyer.offer_received",
+    offer, itemTitle: title,
+  });
+  return offer;
 }

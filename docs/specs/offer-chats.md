@@ -17,6 +17,10 @@ to each other once an order existed.
 - Offers, counteroffers and their answers are part of the chat, in time order with the messages.
 - Both parties can write while the item is on sale and the pair has no order. A declined or expired
   offer does not close the chat.
+- The seller can offer a price whenever no offer waits for an answer: after one was declined,
+  withdrawn or expired, or to a buyer who only asked something. It is a new offer the buyer accepts,
+  declines or answers with another price. It cannot be above the listed price, and it counts toward
+  the same limits (5 offers per buyer and item, 10 a day per account). The listed price stays.
 - When the pair gets an order, its message thread takes over: sends to the chat are refused, and the
   order shows the chat as the earlier part of the conversation. If the order falls through unpaid
   and the buyer makes a new offer, the chat opens again.
@@ -35,7 +39,8 @@ to each other once an order existed.
   server.
 - `offer_chat_reads`: one read position per party and chat.
 - `offer_buyer_quota.chats`: chats the buyer started with a message that day.
-- `item_offers` stays the source of truth for offers. No offer rule changes.
+- `item_offers` stays the source of truth for offers. A seller's own offer starts a new chain, so
+  its `parent_offer_id` is null.
 
 ## API
 
@@ -49,6 +54,7 @@ one. `latest_offer` is null in a chat without offers.
 | `GET /api/offer-chats/:id` | cookie or session bearer | one chat, its offers and messages. `mark_read=false` leaves the read position alone |
 | `GET /api/orders/:id/offer-chat` | cookie or session bearer | the part before that order |
 | `POST /api/offer-chats/:id/messages` | session bearer only | the message sent |
+| `POST /api/offer-chats/:id/offers` | session bearer only | `amount_cents`: the seller's offer. 422 `offer_limit_open` while another waits for an answer |
 
 A missing chat, a malformed id and another party's chat are the same 404. A closed chat answers 409.
 
@@ -62,4 +68,5 @@ A missing chat, a malformed id and another party's chat are the same 404. A clos
 
 - A contact written in words, or split across several messages, is not covered.
 - After a cancelled order, a chat that began before it opens again only with a new offer.
-- The MCP tools do not carry these messages yet. Offers made by tools do appear in the chat.
+- The MCP tools do not carry these messages yet. Offers made by tools do appear in
+  the chat. A tool cannot yet make the seller's own offer.

@@ -78,7 +78,8 @@ import { planPaypalHandleChangeEmail } from "./notify/seller-security.js";
 import { subjectSafe } from "./notify/templates.js";
 import { chatTurn, chatConfigured, resolveReplyLocale, LOCALE_TAG_RE, type ChatMessage } from "./chat.js";
 import {
-  listOfferChats, messageSeller, OfferChatError, readOfferChat, readOfferChatOfOrder, sendOfferMessage, type OfferChat,
+  listOfferChats, messageSeller, offerInChat, OfferChatError, readOfferChat, readOfferChatOfOrder,
+  sendOfferMessage, type OfferChat,
 } from "./offer-chats.js";
 import { MAX_MESSAGE_BODY_CHARS } from "./order-messages.js";
 import {
@@ -2238,6 +2239,7 @@ const OFFER_CHATS_LISTED = 100;
 const offerChatReadQuerySchema = z.object({ mark_read: z.enum(["true", "false"]).optional() });
 const offerChatListQuerySchema = z.object({ item_id: uuidShape.optional() });
 const offerMessageSchema = z.object({ body: z.string().min(1).max(MAX_MESSAGE_BODY_CHARS) });
+const chatOfferSchema = z.object({ amount_cents: z.number().int().min(1).max(MAX_MONEY_CENTS) });
 const newOfferChatSchema = offerMessageSchema.extend({ item_id: uuidShape });
 
 function sendOfferChatError(res: Response, e: unknown): boolean {
@@ -2357,6 +2359,40 @@ api.post("/offer-chats/:id/messages", asyncHandler(async (req: Request, res: Res
     res.status(201).json({ message });
   } catch (e) {
     if (!sendOfferChatError(res, e)) throw e;
+  }
+}));
+
+/** The seller offers a price in the chat when no offer waits for an answer; the buyer's twin is POST /api/offers. */
+api.post("/offer-chats/:id/offers", asyncHandler(async (req: Request, res: Response) => {
+  const account = await sellerFromSessionBearer(req);
+  if (!account) {
+    res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
+    return;
+  }
+  if (!offersWriteLimiter.allow(`seller:${account.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/offer-chats" }, { sellerId: account.id });
+    res.status(429).json({ error: "Too many offers — try again later.", code: "rate_limited" });
+    return;
+  }
+  const id = uuidShape.safeParse(req.params.id);
+  if (!id.success) {
+    res.status(404).json({ error: "Chat not found.", code: "not_found" });
+    return;
+  }
+  const parsed = chatOfferSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
+    return;
+  }
+  try {
+    const offer = await offerInChat({
+      chatId: id.data,
+      sellerId: account.id,
+      amountCents: parsed.data.amount_cents,
+    });
+    res.status(201).json({ offer: await offerJson(offer) });
+  } catch (e) {
+    if (!sendOfferChatError(res, e) && !sendOfferError(res, e)) throw e;
   }
 }));
 

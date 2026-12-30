@@ -655,6 +655,8 @@ function orderEmail(o: {
    *  manual-payouts deployments), after the item link and before Browse —
    *  rendered in the HTML secondary row and the text link list. */
   secondaryExtra?: Array<{ label: string; url: string }>;
+  /** There is no order yet, only a chat: the email opens that and says nothing of an order. */
+  chatUrl?: string;
 }): RenderedEmail {
   const { intro, facts, details = [], outro } = o;
   const subject = subjectSafe(o.subject);
@@ -665,10 +667,10 @@ function orderEmail(o: {
   const lines = [
     `Item: ${facts.itemTitle}`,
     `Amount: ${formatMoney(facts.amountCents, facts.currency)}`,
-    `Order status: ${orderStatusText(facts.orderStatus)}`,
+    ...(o.chatUrl ? [] : [`Order status: ${orderStatusText(facts.orderStatus)}`]),
     ...details.map(([label, value]) => `${label}: ${value}`),
   ];
-  const linkLines = [facts.orderUrl, ...(facts.itemUrl ? [facts.itemUrl] : []), ...(o.secondaryExtra ?? []).map((l) => l.url), browseUrl];
+  const linkLines = [o.chatUrl ?? facts.orderUrl, ...(facts.itemUrl ? [facts.itemUrl] : []), ...(o.secondaryExtra ?? []).map((l) => l.url), browseUrl];
   const text =
     `${intro}\n\n` +
     lines.join("\n") +
@@ -681,10 +683,12 @@ function orderEmail(o: {
     panelTitle: facts.itemTitle,
     panelAmount: formatMoney(facts.amountCents, facts.currency),
     panelRows: [
-      { label: "Order status", value: orderStatusText(facts.orderStatus) },
+      ...(o.chatUrl ? [] : [{ label: "Order status", value: orderStatusText(facts.orderStatus) }]),
       ...details.map(([label, value]) => ({ label, value })),
     ],
-    button: { label: "Open the order", url: facts.orderUrl },
+    button: o.chatUrl
+      ? { label: "Open the chat", url: o.chatUrl }
+      : { label: "Open the order", url: facts.orderUrl },
     secondary: [
       ...(facts.itemUrl ? [{ label: "View the item", url: facts.itemUrl }] : []),
       ...(o.secondaryExtra ?? []),
@@ -777,13 +781,13 @@ const OFFER_EMAIL_COPY: Record<string, {
     tag: "New offer", tone: "normal",
     heading: "A buyer made an offer on your listing.",
     intro: "You received an offer on your listing. Decide within 72 hours:",
-    paragraph: "You can accept the offer, decline it, or send a counteroffer from the listing page.",
+    paragraph: "You can accept the offer, decline it, or offer your own price in the chat.",
   },
   "seller.offer_countered": {
     tag: "New offer", tone: "normal",
     heading: "The buyer sent a new counteroffer.",
     intro: "The buyer responded to your counteroffer. Decide within 72 hours:",
-    paragraph: "You can accept the counteroffer, decline it, or counter again from the listing page.",
+    paragraph: "You can accept the counteroffer, decline it, or offer your own price in the chat.",
   },
   "seller.offer_accepted": {
     tag: "Offer accepted", tone: "normal",
@@ -821,11 +825,17 @@ const OFFER_EMAIL_COPY: Record<string, {
     intro: "The buyer did not pay within 24 hours, so the order was cancelled:",
     paragraph: "The listing is back up — other buyers can still make offers or order it directly.",
   },
+  "buyer.offer_received": {
+    tag: "New offer", tone: "normal",
+    heading: "The seller offers you a price.",
+    intro: "The seller made you an offer. Decide within 72 hours:",
+    paragraph: "You can accept the offer, decline it, or offer another price in the chat.",
+  },
   "buyer.offer_countered": {
     tag: "Counteroffer", tone: "normal",
     heading: "The seller sent you a counteroffer.",
     intro: "The seller responded to your offer. Decide within 72 hours:",
-    paragraph: "You can pay the counteroffer price now, decline it, or counter again from the listing page.",
+    paragraph: "You can accept the counteroffer, decline it, or offer another price in the chat.",
   },
   "buyer.offer_accepted": {
     tag: "Offer accepted", tone: "normal",
@@ -871,6 +881,7 @@ function renderOfferEmail(
   eventType: string,
   str: (k: string) => string | undefined,
   facts: OrderFacts,
+  baseUrl: string,
 ): RenderedEmail {
   const copy = OFFER_EMAIL_COPY[eventType];
   if (!copy) throw new Error(`renderOfferEmail: no copy registered for ${eventType}`);
@@ -894,6 +905,10 @@ function renderOfferEmail(
     facts,
     details,
     outro: copy.outro,
+    // Until there is an order, an offer lives in the chat with the other party.
+    ...(str("offer_id") && !str("order_id")
+      ? { chatUrl: `${baseUrl}/account/offers/${str("offer_id")}` }
+      : {}),
   });
 }
 
@@ -2079,6 +2094,7 @@ export function renderOrderEmail(
     case "seller.offer_auto_accepted":
     case "seller.offer_cancelled":
     case "seller.offer_payment_timeout":
+    case "buyer.offer_received":
     case "buyer.offer_countered":
     case "buyer.offer_accepted":
     case "buyer.offer_auto_accepted":
@@ -2086,7 +2102,7 @@ export function renderOrderEmail(
     case "buyer.offer_expired":
     case "buyer.offer_cancelled":
     case "buyer.offer_payment_timeout":
-      return renderOfferEmail(eventType, str, facts);
+      return renderOfferEmail(eventType, str, facts, baseUrl);
     case "seller.message_received":
     case "buyer.message_received":
       return renderMessageReceived({

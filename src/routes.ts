@@ -329,11 +329,14 @@ const addressesReadLimiter = new RateLimiter(240, 60 * 60_000);
 // GET/PUT/DELETE (one slug, one route family).
 const paypalSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 // THI-4939 routes spec: offer inbox reads share the notifications read class
-// (240/h — cheap session-scoped SELECT); offer moves (create/respond) are
+// (240/h — cheap session-scoped SELECT); create, counter and accept are
 // rare human actions — the payout-transfer class (10/h); settings reads and
 // the PUT share one profile-write bucket (60/h, preferences precedent).
 const offersReadLimiter = new RateLimiter(240, 60 * 60_000);
 const offersWriteLimiter = new RateLimiter(10, 60 * 60_000);
+// Declining and withdrawing only end an offer, so they have their own, wider bucket: accepts
+// refused for missing payout details must never keep a seller from declining.
+const offerEndLimiter = new RateLimiter(60, 60 * 60_000);
 const offerSettingsLimiter = new RateLimiter(60, 60 * 60_000);
 // Opening the inbox or a chat reads this, and an open chat reads it again after each move.
 const offerChatsReadLimiter = new RateLimiter(600, 60 * 60_000);
@@ -1986,6 +1989,8 @@ function sendOfferError(res: Response, e: unknown): boolean {
       // pending), so the seller gets a fixable 409, not a 500.
       seller_not_payout_ready: 409,
       seller_country_not_allowed: 409,
+      // Accepting spends one of the buyer's hourly order attempts.
+      rate_limited: 429,
     };
     const code = (status as Record<string, number | undefined>)[e.code];
     if (!code) return false;
@@ -2408,7 +2413,10 @@ api.post("/offers/:id/respond", asyncHandler(async (req: Request, res: Response)
     res.status(401).json({ error: "Missing or invalid session bearer.", code: "session_required" });
     return;
   }
-  if (!offersWriteLimiter.allow(`seller:${seller.id}`)) {
+  const parsed = offerRespondSchema.safeParse(req.body);
+  const endsOffer = parsed.success && (parsed.data.action === "reject" || parsed.data.action === "withdraw");
+  const limiter = endsOffer ? offerEndLimiter : offersWriteLimiter;
+  if (!limiter.allow(`seller:${seller.id}`)) {
     logSecurityEvent({ type: "rate_limit", route: "/api/offers/:id/respond" }, { sellerId: seller.id });
     res.status(429).json({ error: "Too many offer moves — try again later.", code: "rate_limited" });
     return;
@@ -2418,7 +2426,6 @@ api.post("/offers/:id/respond", asyncHandler(async (req: Request, res: Response)
     res.status(404).json({ error: "Offer not found.", code: "not_found" });
     return;
   }
-  const parsed = offerRespondSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: "Invalid request body.", code: "invalid_request" });
     return;

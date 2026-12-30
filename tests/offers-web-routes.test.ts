@@ -379,9 +379,26 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     process.env.CARD_ONLY_MODE = "true";
     process.env.STRIPE_SECRET_KEY = "sk_test_k1";
     try {
-      const res = await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, payoutSeller.bearer);
-      expect(res.status).toBe(409);
-      expect((await res.json()).code).toBe("seller_not_payout_ready");
+      // Tapped over and over, as a seller does when nothing seems to happen.
+      for (let tap = 0; tap < 10; tap += 1) {
+        const res = await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, payoutSeller.bearer);
+        expect(res.status).toBe(409);
+        expect((await res.json()).code).toBe("seller_not_payout_ready");
+      }
+      const limited = await post(`/api/offers/${offer.id}/respond`, { action: "accept" }, payoutSeller.bearer);
+      expect(limited.status).toBe(429);
+
+      // Those attempts also spent the buyer's hourly orders: another seller gets a 429, not a 500.
+      const other = await mkBuyer("payout-s2");
+      const otherItem = (await db.query<{ id: string }>(
+        `INSERT INTO items (seller_id, title, price_cents, currency, status, shipping_tier)
+         VALUES ($1, $2, 10000, 'EUR', 'active', 'local') RETURNING id`,
+        [other.id, `Payout item 2 ${runTag}`],
+      )).rows[0].id;
+      const second = await makeOffer(7000, b.bearer, otherItem);
+      const spent = await post(`/api/offers/${second.offer.id}/respond`, { action: "accept" }, other.bearer);
+      expect(spent.status).toBe(429);
+      expect((await spent.json()).code).toBe("rate_limited");
     } finally {
       if (saved.cardOnly === undefined) delete process.env.CARD_ONLY_MODE;
       else process.env.CARD_ONLY_MODE = saved.cardOnly;
@@ -392,6 +409,11 @@ describe.skipIf(!available)("offers web routes (THI-4939)", () => {
     expect(row.rows[0].status).toBe("pending");
     const item = await db.query<{ status: string }>("SELECT status FROM items WHERE id = $1", [ownItem]);
     expect(item.rows[0].status).toBe("active");
+
+    // The refused accepts leave the seller free to decline.
+    const declined = await post(`/api/offers/${offer.id}/respond`, { action: "reject" }, payoutSeller.bearer);
+    expect(declined.status).toBe(200);
+    expect((await declined.json()).offer.status).toBe("rejected");
   });
 
   it("buyer counter retires the parent and births a new pending counter; floor auto-reject on counters; arity enforced", async () => {

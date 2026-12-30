@@ -706,6 +706,7 @@ export const ORDER_EMAIL_KEYS = [
   "buyer.dispute_outcome",
   "seller.off_platform_order",
   "seller.item_sold",
+  "seller.order_delivered",
   "seller.order_cancelled_by_buyer",
   "seller.dispute_opened",
   "seller.chargeback",
@@ -1062,7 +1063,17 @@ export function renderSellerOffPlatformOrder(p: OrderFacts): RenderedEmail {
   });
 }
 
-export function renderSellerItemSold(p: OrderFacts): RenderedEmail {
+/** Said to a seller who sells before payout setup (docs/specs/sell-before-payout.md). */
+const PAYOUT_DETAILS_NOTE = "Add your details to get paid. You can ship first.";
+
+const payoutSetupLink = (p: OrderFacts) => ({
+  label: "Add your details",
+  url: `${new URL(p.orderUrl).origin}${REQUIREMENTS_URL_PATH}`,
+});
+
+export function renderSellerItemSold(p: OrderFacts & { needsPayoutDetails?: boolean }): RenderedEmail {
+  const tracking = "Record tracking on the order page so the buyer can follow the shipment.";
+  const outro = p.needsPayoutDetails ? `${tracking} ${PAYOUT_DETAILS_NOTE}` : tracking;
   return orderEmail({
     subject: `Sold: ${p.itemTitle} — Thingery`,
     intro: "Your item sold. Payment was received — time to ship:",
@@ -1070,12 +1081,49 @@ export function renderSellerItemSold(p: OrderFacts): RenderedEmail {
       tag: "Sold",
       tone: "normal",
       heading: "Your item sold.",
-      paragraph:
-        "Payment was received — time to ship. Record tracking on the order page so the buyer can follow the shipment.",
+      paragraph: `Payment was received — time to ship. ${outro}`,
     },
     facts: p,
-    outro: "Record tracking on the order page so the buyer can follow the shipment.",
+    outro,
+    secondaryExtra: p.needsPayoutDetails ? [payoutSetupLink(p)] : undefined,
   });
+}
+
+/** Only for a seller who still has to give their payout details. */
+export function renderSellerOrderDelivered(p: OrderFacts & { disputeWindowHours: number }): RenderedEmail {
+  const outro =
+    `You can be paid in ${p.disputeWindowHours} hours if there is no problem. ` +
+    "Add your details to receive the money.";
+  return orderEmail({
+    subject: `Delivered: ${p.itemTitle} — Thingery`,
+    intro: "The buyer has your item:",
+    layout: { tag: "Delivered", tone: "normal", heading: "The buyer has your item.", paragraph: outro },
+    facts: p,
+    outro,
+    secondaryExtra: [payoutSetupLink(p)],
+  });
+}
+
+/** `seller.payout_waiting.v1` — a finished sale whose money waits for the
+ *  seller's details. No amount, like the other payout reminders. */
+export function renderSellerPayoutWaiting(baseUrl?: string): RenderedEmail {
+  const subject = "Money from your sale is waiting for you — Thingery";
+  const paragraph =
+    "Your sale is finished. Add your details to receive the money: it takes about 5 minutes, " +
+    "and we send it as soon as they are checked.";
+  const url = baseUrl ? `${baseUrl}${REQUIREMENTS_URL_PATH}` : "";
+  return {
+    subject,
+    text: `${paragraph}\n${url ? `\nAdd your details: ${url}\n` : ""}\n— ${CANONICAL_SENTENCE}\n`,
+    html: layoutHtml({
+      tag: "Waiting for you",
+      tone: "normal",
+      heading: "Your money is waiting for you.",
+      paragraph,
+      origin: baseUrl ?? "",
+      button: url ? { label: "Add your details", url } : undefined,
+    }),
+  };
 }
 
 export function renderSellerOrderCancelledByBuyer(p: OrderFacts & { reason: string }): RenderedEmail {
@@ -1793,7 +1841,11 @@ export function renderOrderEmail(
     case "seller.off_platform_order":
       return renderSellerOffPlatformOrder(facts);
     case "seller.item_sold":
-      return renderSellerItemSold(facts);
+      return renderSellerItemSold({ ...facts, needsPayoutDetails: payload.needs_payout_details === true });
+    case "seller.order_delivered":
+      return renderSellerOrderDelivered({ ...facts, disputeWindowHours: num("dispute_window_hours") ?? 48 });
+    case "seller.payout_waiting":
+      return renderSellerPayoutWaiting(baseUrl);
     case "seller.order_cancelled_by_buyer":
       return renderSellerOrderCancelledByBuyer({ ...facts, reason: str("reason") ?? "" });
     case "seller.dispute_opened":

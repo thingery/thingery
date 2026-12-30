@@ -14,6 +14,7 @@
 // carrier/stripe bookkeeping, operator_alert) carry no user-facing news in
 // Phase 1 and are skipped.
 
+import { firstSalesEnabled, needsDetailsSql } from "../first-sales.js";
 import { captureServerException } from "../posthog-events.js";
 import type { PoolClient } from "pg";
 import { pool } from "../db.js";
@@ -51,6 +52,8 @@ export interface OrderEventRow {
   payment_deadline: Date | null;
   tracking_code: string | null;
   carrier: string | null;
+  /** Card sale of a seller who has not given their payout details yet. */
+  seller_needs_details?: boolean;
 }
 
 export interface PlannedNotification {
@@ -96,6 +99,9 @@ export function mapOrderEvent(
 ): PlannedNotification[] {
   if (e.event_type !== "transition" || !e.to_status) return [];
   const deadline = e.payment_deadline ? new Date(e.payment_deadline).toISOString() : undefined;
+  // Selling before payout setup (docs/specs/sell-before-payout.md): the seller
+  // hears what is missing with each step of the sale.
+  const needsDetails = e.seller_needs_details ? { needs_payout_details: true } : undefined;
   switch (e.to_status) {
     case "pending": // #1 create_order
       return [
@@ -104,7 +110,7 @@ export function mapOrderEvent(
       ];
     case "sold": // #2 stripe_payment / #24 confirm_payment
       return e.from_status === "pending"
-        ? [buyerNotif(e, "buyer.payment_received", true), sellerNotif(e, "seller.item_sold")]
+        ? [buyerNotif(e, "buyer.payment_received", true), sellerNotif(e, "seller.item_sold", needsDetails)]
         : []; // #22r restore into 'sold' — news was the dispute outcome, not the restore
     case "cancelled":
       if (e.from_status === "pending") {
@@ -133,7 +139,12 @@ export function mapOrderEvent(
       return e.from_status === "label_issued" ? [buyerNotif(e, "buyer.in_transit", false)] : [];
     case "delivered": // #6/#7/#12/#13
       return ["sold", "in_transit"].includes(e.from_status ?? "")
-        ? [buyerNotif(e, "buyer.order_delivered", true, { dispute_window_hours: flowCfg.disputeWindowHours })]
+        ? [
+            buyerNotif(e, "buyer.order_delivered", true, { dispute_window_hours: flowCfg.disputeWindowHours }),
+            ...(e.seller_needs_details
+              ? [sellerNotif(e, "seller.order_delivered", { ...needsDetails, dispute_window_hours: flowCfg.disputeWindowHours })]
+              : []),
+          ]
         : []; // #22r restore
     case "disputed": // #15 buyer dispute vs #22 chargeback (stripe actor)
       return e.actor_type === "stripe"
@@ -279,11 +290,15 @@ export async function runNotifyFanout(
     }
     const lastAt = wm.rows[0].last_event_at ? new Date(wm.rows[0].last_event_at) : null;
     const since = lastAt ? new Date(lastAt.getTime() - OVERLAP_MS) : new Date(0);
+    const needsDetails = firstSalesEnabled(flowCfg)
+      ? `(o.payment_mode = 'stripe' AND (SELECT ${needsDetailsSql("s")} FROM sellers s WHERE s.id = o.seller_id))`
+      : "false";
     const events = await client.query<OrderEventRow>(
       `SELECT e.id, e.order_id, e.event_type, e.from_status, e.to_status, e.actor_type, e.reason, e.created_at,
               o.buyer_id, o.seller_id, o.item_id, i.title AS item_title,
               o.price_cents, o.shipping_price_cents, o.currency, o.payment_mode, o.payment_deadline,
-              o.tracking_code, o.carrier
+              o.tracking_code, o.carrier,
+              ${needsDetails} AS seller_needs_details
          FROM order_events e
          JOIN orders o ON o.id = e.order_id
          JOIN items i ON i.id = o.item_id

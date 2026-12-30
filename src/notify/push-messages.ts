@@ -74,6 +74,7 @@ const COPY: Record<string, Localized> = {
   "buyer.dispute_outcome": disputeClosed,
   "seller.off_platform_order": say("{name} ordered your item", "{name} ha ordinato il tuo articolo"),
   "seller.item_sold": say("{name} bought your item", "{name} ha comprato il tuo articolo"),
+  "seller.order_delivered": say("{name} has your item", "{name} ha ricevuto il tuo articolo"),
   "seller.order_cancelled_by_buyer": say("{name} cancelled the order", "{name} ha annullato l’ordine"),
   "seller.dispute_opened": say("{name} opened a dispute", "{name} ha aperto una contestazione"),
   "seller.chargeback": say("The payment is disputed", "Il pagamento è contestato"),

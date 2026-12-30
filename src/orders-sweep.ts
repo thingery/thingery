@@ -30,6 +30,7 @@ import { processCarrierEvent } from "./webhooks-carrier.js";
 import { processStripeEvent, processStripeV2Notification } from "./webhooks-stripe.js";
 import { planAccountNotification } from "./notify/items.js";
 import { planOperatorAlert } from "./notify/operator.js";
+import { planPayoutWaitingReminders } from "./notify/payout-waiting.js";
 import { notifyConfig } from "./config.js";
 import { firstSalesEnabled, waitsForSellerDetails } from "./first-sales.js";
 import { refundLabelLineForOrder } from "./fulfillment.js";
@@ -1198,6 +1199,13 @@ async function rule13(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
   }
 }
 
+// --- Rule 14: remind sellers whose finished sales wait for their details
+// (docs/specs/sell-before-payout.md). After rule 4, which starts the wait.
+async function rule14(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
+  open(report, "14-payout-waiting");
+  report["14-payout-waiting"].acted += await planPayoutWaitingReminders(cfg, now);
+}
+
 /** One pass of every rule. A rule failure never blocks the others. */
 export async function runSweeps(cfg: OrderFlowConfig = orderFlowConfig(), now: Date = new Date()): Promise<SweepReport> {
   const report: SweepReport = {};
@@ -1205,6 +1213,7 @@ export async function runSweeps(cfg: OrderFlowConfig = orderFlowConfig(), now: D
     ["1", rule1], ["2", rule2], ["2b", rule2b], ["3", rule3], ["4", rule4],
     ["5", rule5], ["6", rule6], ["7", rule7], ["8", rule8], ["9", rule9], ["10", rule10],
     ["11", rule11], ["12", rule12], ["13", rule13],
+    ["14", rule14],
   ];
   for (const [name, fn] of rules) {
     try {

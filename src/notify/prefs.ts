@@ -133,6 +133,8 @@ export const MONEY_EVENT_TYPES: ReadonlySet<string> = new Set([
   // only thing chasing a blocked payout account, so it rides the locked
   // money class (cannot be opted out) for the same reason payout_paid does.
   "seller.payout_requirements",
+  // Money of a finished sale that cannot be sent without the seller's details.
+  "seller.payout_waiting",
 ]);
 
 /** The policy class of an event type (or outbox template key, with or

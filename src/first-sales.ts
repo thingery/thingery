@@ -27,6 +27,10 @@ export function firstSalesEnabled(cfg: FirstSalesConfig = orderFlowConfig()): bo
 const onboardedSql = (seller: string) =>
   `(${seller}.stripe_account_id IS NOT NULL AND ${seller}.stripe_onboarded_at IS NOT NULL)`;
 
+/** The seller still has to give their details, and can. */
+export const needsDetailsSql = (seller: string) =>
+  `(NOT ${onboardedSql(seller)} AND ${seller}.payouts_blocked_at IS NULL)`;
+
 /** Where the seller lives: what they told us, else their saved address. The
  *  same order decides the country of their payout account (src/stripe.ts). */
 export const statedCountrySql = (seller: string) =>

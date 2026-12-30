@@ -22,6 +22,10 @@ sensitive data before there is any money to receive.
 - A seller whose payout account was rejected, or whose payouts were turned off after being on,
   cannot sell. An operator handles it.
 
+- The seller hears what is missing when the item is sold, when it arrives, and when the money starts
+  waiting. Reminders follow after 3, 7, 14 and 30 days: one for all the money, on the site and by
+  email. They cannot be turned off, like other notices about money. A blocked seller gets none.
+
 ## Who can sell this way
 
 All of these: a known country that the deployment allows, a verified email address, no rejected or

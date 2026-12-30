@@ -12,6 +12,9 @@ may change without a major version bump.
 
 ### Added
 
+- **`report_content`** reports an item or a review to the moderators, with the same
+  reasons and limit as on the web.
+
 - **`mark_notifications_read`** marks the account's notifications as read, by id or
   all at once.
 

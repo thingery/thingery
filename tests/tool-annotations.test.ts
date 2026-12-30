@@ -39,6 +39,7 @@ const EXPECTED: Record<
   set_offer_rules: { title: "Set offer rules", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   update_address: { title: "Edit a saved address", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   mark_notifications_read: { title: "Mark notifications as read", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  report_content: { title: "Report an item or a review", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   suggest_price: { title: "Suggest a price", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   remove_item_image: { title: "Remove item image", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   reorder_item_images: { title: "Reorder item images", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

@@ -81,6 +81,7 @@ export const TOOL_PAGES: ToolPage[] = [
       "get_external_listing",
       "get_seller_summary",
       "get_seller_reviews",
+      "report_content",
       "describe_category",
       "draft_listing",
       "create_listing",

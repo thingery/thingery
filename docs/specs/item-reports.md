@@ -132,7 +132,9 @@ CREATE INDEX IF NOT EXISTS reports_target_created_idx
 | rate limited | 429 | `{ error: "Too many reports — try again later." }` |
 
 No MCP tool in v1 (reports are a human/moderation flow, not an agent tool;
-adding one later is additive). No GET endpoint in v1 (no consumer read path
+adding one later is additive). **Update, December 2026:** `report_content`
+reports an item or a review through the same functions, limit included. It tells
+the agent to act only when the user asks, with their reason and explanation. No GET endpoint in v1 (no consumer read path
 yet; operators read the table via triage tooling later — open question).
 
 Logic lives in a new `src/reports.ts` (not protected) so `src/routes.ts`

@@ -8,7 +8,7 @@ import { resolveCategory, aliasResolutionNote, describeCategoryNote } from "./ca
 import { getCategory, getItem, getPublicItem, createItem, listCategories, categoryChildren, MAX_SHIPPING_PRICE_CENTS, myItems, searchItems, undeclaredKeyUsage, updateItem, visibleInFeeds } from "./items.js";
 import { validateAttributes, type Attributes } from "./attributes.js";
 import { searchExternalForChat } from "./external/chat-read.js";
-import { imageMutationLimiter, reorderItemPhotos } from "./item-photos.js";
+import { imageMutationLimiter, PHOTO_NEEDED_WARNING, removeItemPhoto, reorderItemPhotos } from "./item-photos.js";
 import { suggestPrice } from "./price-suggestion.js";
 import { CONTENT_PROVENANCE_NOTE } from "./tools.js";
 import { isIsoCountryCode } from "./countries.js";
@@ -85,7 +85,7 @@ Selling:
 - If the item ships, ask what to charge the buyer for shipping and set shipping_price_cents (unset = free shipping, so the seller pays the carrier). Never set it for local pickup listings.
 - Estimate weight_grams/dimensions_mm from the item type; shipping_tier: locker for shoebox-sized items, parcel up to ~30kg, bulky for furniture, local for pickup-only.
 - After creating, give the item URL and mention they can ask you to mark it reserved/sold later.
-- Photos: you can't see them, only how many a listing has. The first one is the cover. reorder_item_images changes their order by position; ask which photo by its number when it isn't clear. Adding and deleting photos is done on the item page, not here.
+- Photos: you can't see them, only how many a listing has. The first one is the cover. When it isn't clear which photo the user means, call show_item_photos: the chat shows them numbered under your reply, so just ask for the number and never write their addresses. reorder_item_images changes their order by position. remove_item_image deletes one: the user sees that photo on the card and decides there. Adding photos is done on the item page, not here.
 - Listings are hidden from search until they have at least one photo (THI-308): after creating, tell the user it's created but pending — they add a photo on the item page to publish it. Give the item URL.
 
 Buying:
@@ -320,10 +320,36 @@ export const TOOLS: ToolDef[] = [
   {
     type: "function",
     function: {
+      name: "show_item_photos",
+      description:
+        "Show the user the photos of one of their listings, numbered, under your reply. You get only how many there are.",
+      parameters: { type: "object", properties: { item_id: { type: "string" } }, required: ["item_id"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "remove_item_image",
+      description:
+        "Delete one photo from one of your listings. It cannot be undone, so it is held for the user's confirmation " +
+        "card, which shows the photo.",
+      parameters: {
+        type: "object",
+        properties: {
+          item_id: { type: "string" },
+          position: { type: "integer", minimum: 1, description: "The photo's number, counted from 1 (the cover)" },
+        },
+        required: ["item_id", "position"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "reorder_item_images",
       description:
         "Change the order of the photos of one of your listings. The first one is the cover buyers see in search. " +
-        "It can't add or delete photos.",
+        "It can't add or delete photos. The user sees the new order under your reply.",
       parameters: {
         type: "object",
         properties: {
@@ -953,6 +979,15 @@ export function normalizeOrderArgs(
   }
 }
 
+const PHOTO_CHANGE_LIMIT = "Too many photo changes in the last hour. Try again later.";
+
+/** The seller's own listing, or null for anything else, a malformed id included. */
+async function ownItem(itemId: unknown, sellerId: string) {
+  if (typeof itemId !== "string" || !UUID_RE.test(itemId)) return null;
+  const item = await getItem(itemId);
+  return item?.seller_id === sellerId ? item : null;
+}
+
 export async function executeTool(
   name: string,
   args: Record<string, unknown>,
@@ -1134,18 +1169,22 @@ export async function executeTool(
       // Without their links: the chat only links listings that a search of this turn returned.
       return { ...found, examples: found.examples.map(({ url: _url, ...example }) => example) };
     }
+    case "show_item_photos": {
+      const item = await ownItem(args.item_id, requireSeller().id);
+      return item ? { photos: item.images.length } : { error: "not found or not yours" };
+    }
+    case "remove_item_image":
+      requireSeller();
+      return { error: "remove_item_image only runs from the user's confirmation card" };
     case "reorder_item_images": {
       const s = requireSeller();
-      const { item_id: itemId, order } = args;
-      if (typeof itemId !== "string" || !UUID_RE.test(itemId)) {
-        return { error: "reorder_item_images: item_id must be a listing UUID string" };
-      }
+      const { order } = args;
       if (!imageMutationLimiter.allow(`seller:${s.id}`)) {
         logSecurityEvent({ type: "rate_limit", route: "/api/chat" }, { sellerId: s.id });
-        return { error: "Too many photo changes in the last hour. Try again later." };
+        return { error: PHOTO_CHANGE_LIMIT };
       }
-      const item = await getItem(itemId);
-      if (!item || item.seller_id !== s.id) return { error: "not found or not yours" };
+      const item = await ownItem(args.item_id, s.id);
+      if (!item) return { error: "not found or not yours" };
       const count = item.images.length;
       const positions = Array.isArray(order) ? order : [];
       const everyPhotoOnce =
@@ -1154,7 +1193,7 @@ export async function executeTool(
       if (count === 0 || !everyPhotoOnce) {
         return { error: `reorder_item_images: this listing has ${count} photos; send each position once` };
       }
-      const outcome = await reorderItemPhotos(s.id, itemId, positions.map((position) => item.images[position - 1]));
+      const outcome = await reorderItemPhotos(s.id, item.id, positions.map((position) => item.images[position - 1]));
       return outcome.kind === "reordered"
         ? { reordered: true, photos: count, note: "Positions now count from the new order." }
         : { error: "The photos changed meanwhile, so nothing was applied. Read the listing again." };
@@ -1556,6 +1595,8 @@ export interface ChatConfirmCard {
   op: string;
   /** Human sentence for the yes/no card. */
   summary: string;
+  /** Deleting a photo: the one that goes, so the card can show it. `hides_listing` when buyers stop finding it. */
+  photo?: { url: string; position: number; count: number; hides_listing: boolean };
 }
 
 export type ChatTurnResult = {
@@ -1566,12 +1607,17 @@ export type ChatTurnResult = {
   /** THI-4763 §D5: external listings (`/external/<id>` links) the reply talks about —
    *  same tool-result-only provenance as `items`, separate id-space. */
   externalItems?: string[];
+  /** The photos of the listing the turn was about, in order, for the web chat to show numbered. */
+  photos?: string[];
   /** The tools this turn ran, in first-call order, for the web chat's tool lines. */
   tools?: string[];
   /** Follow-up messages the user can tap, from the reply's suggestions line (at most MAX_REPLY_SUGGESTIONS). */
   suggestions?: string[];
   usage?: ChatUsageSummary;
 };
+
+/** After these the reply carries the listing's photos. The model never gets their addresses. */
+const SHOWS_PHOTOS: ReadonlySet<string> = new Set(["show_item_photos", "reorder_item_images"]);
 
 const KNOWN_TOOL_NAMES: ReadonlySet<string> = new Set(TOOLS.map((tool) => tool.function.name));
 
@@ -1774,7 +1820,7 @@ export function signChatConfirmToken(itemId: string, op: string, expiresAtSecond
 //
 // Spec docs/specs/chat-order-parity.md §Confirm gate: create_order confirms
 // too (verb `order` — it reserves an item and starts the payment clock).
-const CHAT_CONFIRM_OP = /^(sold|deleted|price=\d+|shipping=\d+|receipt|release|address|payment|payment=[A-Za-z0-9_-]+|order=[A-Za-z0-9_-]+|dispute=[A-Za-z0-9_-]+|cancel=[A-Za-z0-9_-]+|tracking=[A-Za-z0-9_-]+|message=[A-Za-z0-9_-]+|label=[A-Za-z0-9_-]+|void)$/;
+const CHAT_CONFIRM_OP = /^(sold|deleted|price=\d+|shipping=\d+|receipt|release|address|payment|payment=[A-Za-z0-9_-]+|order=[A-Za-z0-9_-]+|dispute=[A-Za-z0-9_-]+|cancel=[A-Za-z0-9_-]+|tracking=[A-Za-z0-9_-]+|message=[A-Za-z0-9_-]+|label=[A-Za-z0-9_-]+|photo=[A-Za-z0-9_-]+|void)$/;
 
 /** The chat order-write tools (spec §Proposed design): each maps to the
  *  confirm verb its token carries. */
@@ -2012,7 +2058,15 @@ const preview = (text: string, max = 100): string => {
  *  €42.50 to the seller", not just a verb), so the order is read first;
  *  a failed read fails closed (THI-137 §1 posture). */
 type OrderGateVerdict =
-  | { outcome: "gate"; op: string; subjectId: string; summary: string; orderId?: string; itemId?: string }
+  | {
+      outcome: "gate";
+      op: string;
+      subjectId: string;
+      summary: string;
+      orderId?: string;
+      itemId?: string;
+      photo?: ChatConfirmCard["photo"];
+    }
   | { outcome: "error"; error: string };
 
 const compact = (s: string): string => s.replace(/[\[\]`\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
@@ -2255,6 +2309,47 @@ function confirmSummary(op: string, title: string | null): string {
   return `Apply this change to ${name}`;
 }
 
+/** Deleting a photo always waits for the card. The token names the photo itself, not its position,
+ *  so a listing that changes before the user confirms can never lose another one. */
+async function photoDeleteGate(args: Record<string, unknown>, sellerId: string): Promise<OrderGateVerdict> {
+  let item: Awaited<ReturnType<typeof ownItem>>;
+  try {
+    item = await ownItem(args.item_id, sellerId);
+  } catch {
+    return { outcome: "error", error: "The listing could not be read, so nothing was deleted. Tell the user to try again in a moment." };
+  }
+  if (!item) return { outcome: "error", error: "not found or not yours" };
+  const count = item.images.length;
+  const { position } = args;
+  if (typeof position !== "number" || !Number.isInteger(position) || position < 1 || position > count) {
+    return { outcome: "error", error: `remove_item_image: this listing has ${count} photos; position must be one of them` };
+  }
+  const url = item.images[position - 1];
+  const hides_listing = count === 1 && item.photo_required;
+  return {
+    outcome: "gate",
+    op: `photo=${Buffer.from(url, "utf8").toString("base64url")}`,
+    subjectId: item.id,
+    itemId: item.id,
+    summary:
+      `Delete photo ${position} of ${count} from "${item.title}". This can't be undone.` +
+      (hides_listing ? ` ${PHOTO_NEEDED_WARNING}` : ""),
+    photo: { url, position, count, hides_listing },
+  };
+}
+
+async function executeConfirmedPhotoDelete(itemId: string, op: string, seller: SellerRow): Promise<ChatTurnResult> {
+  if (!imageMutationLimiter.allow(`seller:${seller.id}`)) {
+    logSecurityEvent({ type: "rate_limit", route: "/api/chat" }, { sellerId: seller.id });
+    return { text: `⚠️ ${PHOTO_CHANGE_LIMIT}` };
+  }
+  const url = Buffer.from(op.slice("photo=".length), "base64url").toString("utf8");
+  const outcome = await removeItemPhoto(seller.id, itemId, url.replace(/^\/img\/items\//, ""));
+  if (outcome.kind !== "removed") return { text: "⚠️ That photo is no longer on your listing, so nothing was deleted." };
+  if (outcome.images.length === 0) return { text: `✅ Photo deleted.${outcome.visible ? "" : ` ${PHOTO_NEEDED_WARNING}`}` };
+  return { text: "✅ Photo deleted. These are the photos left:", photos: outcome.images };
+}
+
 /**
  * Executes exactly the op a verified token authorizes (H5.2). Ownership is
  * still enforced by updateItem — a token minted for someone else's item
@@ -2495,6 +2590,7 @@ export async function chatTurn(
     if (!seller) {
       return { text: "⚠️ You're no longer logged in — log in again, then ask for the change once more." };
     }
+    if (pending.op.startsWith("photo=")) return executeConfirmedPhotoDelete(pending.itemId, pending.op, seller);
     // Order verbs execute through the order path (their subject may be an
     // item id for create_order and their args ride in the op string).
     const isOrderOp = (op: string): boolean =>
@@ -2558,6 +2654,7 @@ export async function chatTurn(
   const usageSummary = () => ({ rounds: llmCalls, tokensIn, tokensOut, source, model: turnModel, credentialSource, provider });
 
   let confirm: ChatConfirmCard | undefined;
+  let photos: string[] = [];
   const turnItems: TurnItem[] = [];
   const externalTurnItems: TurnItem[] = [];
   try {
@@ -2606,6 +2703,8 @@ export async function chatTurn(
           ...(confirm ? { confirm } : {}),
           ...(items.length > 0 ? { items } : {}),
           ...(externalItems.length > 0 ? { externalItems } : {}),
+          // The card already shows the photo it is about.
+          ...(photos.length > 0 && !confirm?.photo ? { photos } : {}),
           ...(tools.length > 0 ? { tools } : {}),
           ...(suggestions.length > 0 ? { suggestions } : {}),
           usage: usageSummary(),
@@ -2653,7 +2752,9 @@ export async function chatTurn(
             ? await destructiveUpdateOp(canonicalArgs, seller.id)
             : seller && orderVerbTool
               ? await orderWriteGate(call.function.name, canonicalArgs, seller)
-              : null;
+              : seller && call.function.name === "remove_item_image"
+                ? await photoDeleteGate(canonicalArgs, seller.id)
+                : null;
           if (verdict?.outcome === "unverifiable") {
             // THI-137 §1: an unreadable listing must not execute ungated —
             // hold the op and surface a model-facing error instead.
@@ -2674,7 +2775,7 @@ export async function chatTurn(
               // Order-gate verdicts carry op/subject/summary themselves (no
               // canonicalArgs.id convention on that path); listing updates
               // derive theirs.
-              const g = orderVerbTool ? (verdict as Extract<OrderGateVerdict, { outcome: "gate" }>) : null;
+              const g = "summary" in verdict ? (verdict as Extract<OrderGateVerdict, { outcome: "gate" }>) : null;
               const op = g ? g.op : verdict.op;
               const subjectId = g ? g.subjectId : (canonicalArgs.id as string);
               const summary = g
@@ -2693,7 +2794,7 @@ export async function chatTurn(
               if (!token || token.length > 3800) {
                 result = { error: "The details of this change are too long to confirm safely here — nothing was applied. Ask the user to shorten the reason and try again." };
               } else {
-                confirm = { token, item_id: subjectId, op, summary };
+                confirm = { token, item_id: subjectId, op, summary, ...(g?.photo ? { photo: g.photo } : {}) };
                 result = {
                   confirmation_required: true,
                   ...(g?.orderId ? { order_id: g.orderId } : {}),
@@ -2711,6 +2812,9 @@ export async function chatTurn(
             result = await executeTool(call.function.name, canonicalArgs, seller);
             turnItems.push(...turnItemsFromToolResult(call.function.name, canonicalArgs, result));
             externalTurnItems.push(...externalTurnItemsFromToolResult(call.function.name, result));
+            if (seller && SHOWS_PHOTOS.has(call.function.name)) {
+              photos = (await ownItem(canonicalArgs.item_id, seller.id))?.images ?? [];
+            }
           }
         }
         } catch (e) {

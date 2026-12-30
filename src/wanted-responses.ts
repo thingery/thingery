@@ -8,6 +8,7 @@ import { pool, type ItemRow } from "./db.js";
 import { logSecurityEvent } from "./security-events.js";
 import { createItem, visibleInFeeds } from "./items.js";
 import type { Attributes } from "./attributes.js";
+import { notifyWantedAnswered } from "./notify/wanted-answers.js";
 import { type WantedRow, MAX_RESPONSES_PER_SELLER_PER_WANTED, WANTED_ROW_COLS } from "./wanted.js";
 
 /** A response-loop rejection. `code` is the MCP error code the tool layer
@@ -121,6 +122,7 @@ export async function respondToWanted(
         { type: "wanted_response", action: "publish", outcome: "success", count: 1 },
         { sellerId },
       );
+      await notifyWantedAnswered(item.id);
     }
     return { wanted, item, response: responseRows[0] };
   } catch (err) {
@@ -137,7 +139,8 @@ export async function respondToWanted(
 
 /** The buyer's responses view for one wanted (§4 read model): published
  *  responses newest-first with their listings (soft-deleted or expired
- *  listings still show — the response already happened). Ownership scoping
+ *  listings still show — the response already happened — unless `activeOnly`,
+ *  which keeps what can be bought now). Ownership scoping
  *  is the caller's (only the wanted's buyer reaches this via my_wanted);
  *  `markRead` stamps read_at on the listed unread ones and reports the count
  *  — same contract as listMatches (THI-360 PR 4): rows keep their pre-mark
@@ -145,7 +148,7 @@ export async function respondToWanted(
 export async function listWantedResponses(
   buyerId: string,
   wantedId: string,
-  opts: { markRead?: boolean; limit?: number } = {},
+  opts: { markRead?: boolean; limit?: number; activeOnly?: boolean } = {},
 ): Promise<{
   responses: Array<{
     id: string;
@@ -180,9 +183,10 @@ export async function listWantedResponses(
      JOIN wanted_items w ON w.id = r.wanted_item_id
      JOIN items i ON i.id = r.item_id
      WHERE r.wanted_item_id = $1 AND w.buyer_id = $2 AND r.published_at IS NOT NULL
+       AND (NOT $4::boolean OR i.status = 'active')
      ORDER BY r.created_at DESC
      LIMIT $3`,
-    [wantedId, buyerId, limit],
+    [wantedId, buyerId, limit, opts.activeOnly ?? false],
   );
   // Exact published total beside the truncated window (W4).
   const total = await pool.query<{ count: string }>(

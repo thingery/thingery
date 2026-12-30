@@ -18,6 +18,8 @@ import express from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountApiRoutes } from "../src/routes.js";
 import { wantedWriteLimiter } from "../src/wanted-writes.js";
+import { createWanted } from "../src/wanted.js";
+import { respondToWanted } from "../src/wanted-responses.js";
 import * as intentsModule from "../src/intents.js";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 
@@ -210,6 +212,48 @@ describe.skipIf(!available)("wanted browser CRUD routes (DB + HTTP)", () => {
     expect(again.wanteds.some((w) => w.title === "Route probe other wanted")).toBe(false);
     expect(mine!.buyer_id).toBeUndefined();
     expect(sellerId.length).toBeGreaterThan(0);
+  });
+
+  it("shows the owner the live listings that answer a post, and marks them read on request", async () => {
+    const { sellerId, cookie } = await seed("wr-answers");
+    const other = await seed("wr-answers-seller");
+    const wanted = await createWanted(sellerId, { title: "Turntable answers probe" });
+    const answer = async (title: string, images: string[]) =>
+      (await respondToWanted(other.sellerId, wanted.id, { title, price_cents: 4200, condition: "good", images })).item.id;
+    const live = await answer("Turntable probe one", ["https://cdn.t.dev/t.jpg"]);
+    const sold = await answer("Turntable probe two", ["https://cdn.t.dev/t.jpg"]);
+    await db.query(`UPDATE items SET status = 'sold' WHERE id = $1`, [sold]);
+    await answer("Turntable probe without a photo", []);
+
+    const list = async () => (await (await call("GET", `/${wanted.id}/responses`, cookie)).json()).responses;
+    expect(await list()).toEqual([
+      {
+        id: expect.any(String),
+        read: false,
+        item: {
+          id: live,
+          title: "Turntable probe one",
+          price_cents: 4200,
+          currency: "EUR",
+          condition: "good",
+          image: "https://cdn.t.dev/t.jpg",
+        },
+      },
+    ]);
+    expect((await list())[0].read).toBe(false); // looking changes nothing
+    expect(await (await call("POST", `/${wanted.id}/responses/read`, cookie)).json()).toEqual({ marked_read: 1 });
+    expect((await list())[0].read).toBe(true);
+  });
+
+  it("keeps answers from anyone but the owner of the post", async () => {
+    const owner = await seed("wr-answers-owner");
+    const other = await seed("wr-answers-other");
+    const wanted = await createWanted(owner.sellerId, { title: "Private answers probe" });
+    for (const [method, suffix] of [["GET", "responses"], ["POST", "responses/read"]] as const) {
+      expect((await call(method, `/${wanted.id}/${suffix}`, null)).status).toBe(401);
+      expect((await call(method, `/${wanted.id}/${suffix}`, other.cookie)).status).toBe(404);
+      expect((await call(method, `/not-an-id/${suffix}`, owner.cookie)).status).toBe(404);
+    }
   });
 
   it("PUT edits owned wanteds; foreign/unknown ids 404 indistinguishably", async () => {

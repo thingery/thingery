@@ -145,12 +145,14 @@ import { RateLimiter } from "./rate-limit.js";
 import {
   updateWanted,
   listMyWanted,
+  ownsWanted,
   wantedToPublic,
   WantedLimitError,
   WantedValidationError,
   ContactInfoError,
   WantedNotFoundError,
 } from "./wanted.js";
+import { listWantedResponses } from "./wanted-responses.js";
 import { createWantedWithAlert, wantedCreateSchema, wantedEditShape, wantedWriteLimiter } from "./wanted-writes.js";
 import {
   addressWriteLimiter,
@@ -3857,6 +3859,14 @@ async function wantedSeller(req: Request, res: Response): Promise<{ id: string }
   return seller;
 }
 
+/** The id in the path when the post is the caller's own; otherwise answers 404. */
+async function ownWantedId(req: Request, res: Response, sellerId: string): Promise<string | null> {
+  const id = z.string().uuid().safeParse(paramStr(req.params.id));
+  if (id.success && (await ownsWanted(sellerId, id.data))) return id.data;
+  res.status(404).json({ error: "Wanted listing not found." });
+  return null;
+}
+
 /** Wanted-module error → response. Same mapping for every write route. */
 function wantedErrorResponse(e: unknown, res: Response): void {
   if (e instanceof WantedLimitError) {
@@ -3923,6 +3933,42 @@ api.get("/wanted/mine", asyncHandler(async (req: Request, res: Response) => {
       days_left: Math.max(0, Math.ceil((w.expires_at.getTime() - Date.now()) / 86_400_000)),
     })),
   });
+}));
+
+/** The live listings that answer one of the caller's own posts, newest first.
+ *  Someone else's post reads as not found. Reading them is a separate write,
+ *  so a prefetched page never clears what is new. */
+api.get("/wanted/:id/responses", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await wantedSeller(req, res);
+  if (!seller) return;
+  const wantedId = await ownWantedId(req, res, seller.id);
+  if (!wantedId) return;
+  const { responses } = await listWantedResponses(seller.id, wantedId, { activeOnly: true });
+  res.set("Cache-Control", "no-store");
+  res.json({
+    responses: responses.map(({ id, read, item }) => ({
+      id,
+      read,
+      item: {
+        id: item.id,
+        title: item.title,
+        price_cents: item.price_cents,
+        currency: item.currency,
+        condition: item.condition,
+        image: item.images[0] ?? null,
+      },
+    })),
+  });
+}));
+
+api.post("/wanted/:id/responses/read", asyncHandler(async (req: Request, res: Response) => {
+  const seller = await wantedSeller(req, res);
+  if (!seller) return;
+  const wantedId = await ownWantedId(req, res, seller.id);
+  if (!wantedId) return;
+  const { markedRead } = await listWantedResponses(seller.id, wantedId, { activeOnly: true, markRead: true });
+  res.set("Cache-Control", "no-store");
+  res.json({ marked_read: markedRead });
 }));
 
 api.put("/wanted/:id", asyncHandler(async (req: Request, res: Response) => {

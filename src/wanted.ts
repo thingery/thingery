@@ -11,6 +11,7 @@ import { pool, CONDITIONS } from "./db.js";
 import { categoryFilterNames, resolveCategory } from "./categories.js";
 import { embedText } from "./embed.js";
 import { logSecurityEvent } from "./security-events.js";
+import { notifyWantedAnswered } from "./notify/wanted-answers.js";
 import { screenContactInfo, screenReferenceImage, contactInfoMessage } from "./contact-scrub.js";
 
 // Fan-out controls (spec §3.3 — Security-owned numbers, THI-442 review gate):
@@ -542,6 +543,14 @@ export async function listMyWanted(
   return { wanteds: rows, markedRead };
 }
 
+export async function ownsWanted(buyerId: string, wantedId: string): Promise<boolean> {
+  const { rowCount } = await pool.query(`SELECT 1 FROM wanted_items WHERE id = $1 AND buyer_id = $2`, [
+    wantedId,
+    buyerId,
+  ]);
+  return rowCount === 1;
+}
+
 /** A wanted as the public board shows it: the row plus how many sellers have
  *  answered it. */
 export interface PublicWantedRow extends WantedRow {
@@ -724,12 +733,14 @@ export function wantedToPublic(wanted: WantedRow) {
  *  re-publishes (and a respond-birth stamp racing this hook) from
  *  double-stamping. Pool-only on purpose: wanted.ts stays a leaf module so
  *  items.ts can import this without a cycle. Returns how many rows stamped
- *  so callers log counts only (no payload, docs/security.md §6). */
+ *  so callers log counts only (no payload, docs/security.md §6), and tells
+ *  each buyer about the answer. */
 export async function markWantedResponsesPublished(itemId: string): Promise<number> {
   const { rowCount } = await pool.query(
     `UPDATE wanted_responses SET published_at = now()
      WHERE item_id = $1 AND published_at IS NULL`,
     [itemId],
   );
+  if (rowCount) await notifyWantedAnswered(itemId);
   return rowCount ?? 0;
 }

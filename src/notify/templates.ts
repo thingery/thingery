@@ -925,6 +925,34 @@ export function renderMessageReceived(p: {
   };
 }
 
+/** `buyer.wanted_answered.v1`: a listing answers the buyer's wanted post. */
+export function renderBuyerWantedAnswered(p: {
+  wantedTitle: string;
+  itemTitle: string;
+  itemUrl?: string;
+  wantedUrl?: string;
+}): RenderedEmail {
+  const heading = "Someone has what you want.";
+  const paragraph = "A seller listed this as an answer to your wanted post. Other people can buy it too.";
+  const links = [p.itemUrl, p.wantedUrl].filter((url) => url !== undefined);
+  return {
+    subject: subjectSafe(`Someone has it: ${p.wantedTitle.slice(0, 80)} — Thingery`),
+    text:
+      `${heading}\n\nYou want: ${p.wantedTitle}\nListing: ${p.itemTitle}\n\n${paragraph}\n` +
+      `${links.map((url) => `${url}\n`).join("")}\n— ${CANONICAL_SENTENCE}\n`,
+    html: layoutHtml({
+      tag: "New answer",
+      tone: "normal",
+      origin: p.itemUrl ? new URL(p.itemUrl).origin : "",
+      heading,
+      paragraph,
+      panelTitle: p.itemTitle,
+      button: p.itemUrl ? { label: "See the listing", url: p.itemUrl } : undefined,
+      ...(p.wantedUrl ? { secondary: [{ label: "Your wanted post", url: p.wantedUrl }] } : {}),
+    }),
+  };
+}
+
 export function renderBuyerOrderCancelled(p: OrderFacts & { reason: string }): RenderedEmail {
   // Refund follow-up decided on the RAW reason code (the fan-out contract),
   // never on the translated display text. (THI-1585)
@@ -2066,6 +2094,13 @@ export function renderOrderEmail(
         itemTitle: facts.itemTitle,
         chatUrl: `${baseUrl}/account/offers/${str("chat_id") ?? ""}`,
         itemUrl: facts.itemUrl,
+      });
+    case "buyer.wanted_answered":
+      return renderBuyerWantedAnswered({
+        wantedTitle: str("wanted_title") ?? "",
+        itemTitle: facts.itemTitle,
+        itemUrl: `${baseUrl}/item/${str("item_id") ?? ""}`,
+        wantedUrl: `${baseUrl}/wanted/mine/${str("wanted_id") ?? ""}`,
       });
     default:
       throw new Error(`renderOrderEmail: unknown event type ${eventType}`);

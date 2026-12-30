@@ -471,3 +471,19 @@ describe("SB-10 flag-selected payout copy (render-time selection)", () => {
     expect(orderStatusText("paid_out")).toBe("Seller paid");
   });
 });
+
+describe("an answer to a wanted post", () => {
+  it("leads to the listing and to the buyer's post", () => {
+    const email = renderOrderEmail(
+      "buyer.wanted_answered",
+      { item_id: "i1", item_title: "Walkman <b>", wanted_id: "w1", wanted_title: "Any walkman" },
+      BASE,
+    );
+    expect(email.subject).toBe("Someone has it: Any walkman — Thingery");
+    for (const body of [email.text, email.html]) {
+      expect(body).toContain(`${BASE}/item/i1`);
+      expect(body).toContain(`${BASE}/wanted/mine/w1`);
+    }
+    expect(email.html).not.toContain("Walkman <b>");
+  });
+});

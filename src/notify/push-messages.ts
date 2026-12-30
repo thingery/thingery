@@ -48,6 +48,7 @@ const disputeClosed = say("The dispute has a decision", "C’è una decisione su
 const COPY: Record<string, Localized> = {
   "seller.message_received": say("{name} wrote to you", "{name} ti ha scritto"),
   "buyer.message_received": say("{name} answered you", "{name} ti ha risposto"),
+  "buyer.wanted_answered": say("Someone has what you want", "Qualcuno ha quello che cerchi"),
 
   "seller.offer_received": offered,
   "seller.offer_countered": offered,
@@ -121,6 +122,10 @@ const clip = (value: string, max: number) => {
 };
 
 function destination(event: PushEvent): { path: string; tag: string } {
+  if (event.eventType === "buyer.wanted_answered") {
+    const itemId = text(event.payload, "item_id");
+    return { path: `/item/${itemId}`, tag: `item-${itemId}` };
+  }
   const orderId = event.orderId ?? text(event.payload, "order_id");
   if (orderId) return { path: `/order/${orderId}`, tag: `order-${orderId}` };
   const chatId = text(event.payload, "chat_id") || text(event.payload, "offer_id");

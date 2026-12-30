@@ -15,6 +15,9 @@ import { pool } from "../src/db.js";
 import { cardReadySql, firstSalesState } from "../src/first-sales.js";
 import { releaseFunds } from "../src/fulfillment.js";
 import { getItem, getPublicItem } from "../src/items.js";
+import { mapOrderEvent, runNotifyFanout } from "../src/notify/fanout.js";
+import { emailAllowedByPrefs, parseNotificationPrefs } from "../src/notify/prefs.js";
+import { renderOrderEmail } from "../src/notify/templates.js";
 import { quoteOfferFee } from "../src/offers.js";
 import { createOrder } from "../src/order-flow.js";
 import { runSweeps } from "../src/orders-sweep.js";
@@ -99,7 +102,7 @@ describe.skipIf(!available)("first sales (DB)", () => {
     Object.assign(process.env, ENV);
     transfers = [];
     setStripeForTests(fakeStripe());
-    await pool.query("TRUNCATE order_events, webhook_events, orders, items, sellers RESTART IDENTITY CASCADE");
+    await pool.query("TRUNCATE notifications, notify_watermarks, order_events, webhook_events, orders, items, sellers RESTART IDENTITY CASCADE");
     const { rows } = await pool.query<{ id: string }>(
       `INSERT INTO sellers (api_key_hash, display_name, email, email_verified_at, selling_country)
        VALUES ('h1','Marta','marta@t.dev', now(), 'PT'), ('h2','Ana','ana@t.dev', now(), NULL) RETURNING id`,
@@ -120,7 +123,7 @@ describe.skipIf(!available)("first sales (DB)", () => {
   const refused = (itemId: string) =>
     expect(createOrder({ buyerId: buyer, itemId })).rejects.toMatchObject({ code: "seller_not_payout_ready" });
   const setStatus = (id: string, status: string) =>
-    pool.query("UPDATE orders SET status = $2, payment_intent_id = 'pi_1' WHERE id = $1", [id, status]);
+    pool.query("UPDATE orders SET status = $2, payment_intent_id = 'pi_' || id WHERE id = $1", [id, status]);
   const onboard = () =>
     pool.query(
       "UPDATE sellers SET stripe_account_id = 'acct_1', stripe_onboarded_at = now(), stripe_account_country = 'PT' WHERE id = $1",
@@ -276,6 +279,100 @@ describe.skipIf(!available)("first sales (DB)", () => {
     });
   });
 
+  describe("what the seller hears", () => {
+    const notices = async () =>
+      (
+        await pool.query<{ event_type: string; payload: Record<string, unknown>; template: string | null }>(
+          `SELECT n.event_type, n.payload, e.template
+             FROM notifications n LEFT JOIN email_outbox e ON e.notification_id = n.id
+            WHERE n.recipient_id = $1 ORDER BY n.created_at, n.event_type`,
+          [seller],
+        )
+      ).rows;
+    const happened = (orderId: string, from: string, to: string) =>
+      pool.query(
+        `INSERT INTO order_events (order_id, event_type, from_status, to_status, actor_type)
+         VALUES ($1, 'transition', $2, $3, 'system')`,
+        [orderId, from, to],
+      );
+    const sellAndDeliver = async () => {
+      await runNotifyFanout(orderFlowConfig()); // the first run only marks where to start
+      const order = await buy(await list());
+      await happened(order.id, "pending", "sold");
+      await happened(order.id, "in_transit", "delivered");
+      await runNotifyFanout(orderFlowConfig());
+    };
+
+    it("says what is missing when the item is sold and when it arrives", async () => {
+      await sellAndDeliver();
+      const found = await notices();
+      expect(found.map((notice) => [notice.event_type, notice.template])).toEqual(
+        expect.arrayContaining([
+          ["seller.item_sold", "seller.item_sold.v1"],
+          ["seller.order_delivered", "seller.order_delivered.v1"],
+        ]),
+      );
+      expect(found.every((notice) => notice.payload.needs_payout_details === true)).toBe(true);
+      for (const { event_type, payload } of found) {
+        const email = renderOrderEmail(event_type, payload, "http://site.test");
+        expect(email.text).toContain("Add your details");
+        expect(email.html).toContain("http://site.test/order/payout-setup");
+      }
+    });
+
+    it("says nothing new to a seller who can be paid, or with the feature off", async () => {
+      await onboard();
+      await sellAndDeliver();
+      const [sold, ...others] = await notices();
+      expect(others).toEqual([]);
+      expect(sold.payload).not.toHaveProperty("needs_payout_details");
+      expect(renderOrderEmail("seller.item_sold", sold.payload, "http://site.test").text).not.toContain("your details");
+    });
+
+    it("keeps the sold notice as it was when nothing is missing", () => {
+      const event = {
+        id: "e", order_id: "o", event_type: "transition", from_status: "in_transit", to_status: "delivered",
+        actor_type: "system", buyer_id: "b", seller_id: "s", item_id: "i", item_title: "Shoes", price_cents: 1,
+        shipping_price_cents: 0, currency: "EUR", payment_mode: "stripe",
+      } as unknown as Parameters<typeof mapOrderEvent>[0];
+      expect(mapOrderEvent(event, { disputeWindowHours: 48 }).map((plan) => plan.role)).toEqual(["buyer"]);
+    });
+
+    it("reminds once per step for all the waiting money, and stops when it can be paid", async () => {
+      const orders = [await buy(await list(3000)), await buy(await list(2000))];
+      for (const order of orders) await setStatus(order.id, "payout_pending");
+      await pool.query("UPDATE orders SET status_changed_at = now() + interval '1 hour' WHERE id = $1", [orders[1].id]);
+      const reminders = async (age: number) => {
+        await pool.query(
+          "UPDATE orders SET status_changed_at = now() - make_interval(days => $2) WHERE id = $1",
+          [orders[0].id, age],
+        );
+        await runSweeps(orderFlowConfig());
+        await runSweeps(orderFlowConfig());
+        return (await notices()).filter((notice) => notice.event_type === "seller.payout_waiting");
+      };
+      const first = await reminders(0);
+      expect(first).toHaveLength(1);
+      expect(first[0]).toMatchObject({
+        template: "seller.payout_waiting.v1",
+        payload: { order_id: orders[0].id, amount_cents: 5000, currency: "EUR", sales: 2 },
+      });
+      expect(renderOrderEmail("seller.payout_waiting", first[0].payload, "http://site.test").html).toContain(
+        "http://site.test/order/payout-setup",
+      );
+      expect(await reminders(2)).toHaveLength(1);
+      expect(await reminders(3)).toHaveLength(2);
+      // Days 7 and 14 passed unseen: one reminder, not two.
+      expect(await reminders(15)).toHaveLength(3);
+      await pool.query("UPDATE sellers SET payouts_blocked_at = now() WHERE id = $1", [seller]);
+      expect(await reminders(31)).toHaveLength(3);
+    });
+
+    it("cannot be turned off, like other notices about money", () => {
+      expect(emailAllowedByPrefs(parseNotificationPrefs({ transactional_orders: "none" }), "seller.payout_waiting.v1")).toBe(true);
+    });
+  });
+
   describe("what Stripe says about the account", () => {
     const blocked = async () => (await firstSalesState(seller))?.blocked;
     const v2 = async (status: string) => {
@@ -310,6 +407,20 @@ describe.skipIf(!available)("first sales (DB)", () => {
       await refused(await list());
       await v2("active");
       expect(await firstSalesState(seller)).toBeNull();
+    });
+
+    it("says when the details are being checked, and sends no reminder meanwhile", async () => {
+      const order = await buy(await list());
+      await setStatus(order.id, "payout_pending");
+      await v2("pending");
+      expect(await firstSalesState(seller)).toMatchObject({ checking: true, blocked: false });
+      await runSweeps(orderFlowConfig());
+      const waiting = () => pool.query("SELECT 1 FROM notifications WHERE event_type = 'seller.payout_waiting'");
+      expect((await waiting()).rowCount).toBe(0);
+      await v2("restricted");
+      expect(await firstSalesState(seller)).toMatchObject({ checking: false });
+      await runSweeps(orderFlowConfig());
+      expect((await waiting()).rowCount).toBe(1);
     });
 
     it("stops when payouts go off after being on", async () => {

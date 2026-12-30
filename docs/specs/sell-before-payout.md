@@ -22,6 +22,10 @@ sensitive data before there is any money to receive.
 - A seller whose payout account was rejected, or whose payouts were turned off after being on,
   cannot sell. An operator handles it.
 
+- The seller hears what is missing when the item is sold, when it arrives, and when the money starts
+  waiting. Reminders follow after 3, 7, 14 and 30 days: one for all the money, on the site and by
+  email. They cannot be turned off, like other notices about money. A blocked seller gets none.
+
 ## Who can sell this way
 
 All of these: a known country that the deployment allows, a verified email address, no rejected or
@@ -43,8 +47,8 @@ disabled payout account, no pending account takeover review, and a listing in eu
 
 ## API
 
-- `GET /api/me` → `seller.payouts.first_sales`, only while it applies: `country`, `blocked`, `sales`,
-  `sales_left`, `cents_left`, `waiting_sales`, `waiting_cents`.
+- `GET /api/me` → `seller.payouts.first_sales`, only while it applies: `country`, `blocked`, `checking`,
+  `sales`, `sales_left`, `cents_left`, `waiting_sales`, `waiting_cents`.
 - `PUT /api/me/selling-country` `{ country }` → `{ country }`. Session and same origin only. 400 for
   an unknown or unsupported country, 409 once a payout account exists, 404 while the feature is off.
 

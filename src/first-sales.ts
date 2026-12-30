@@ -27,6 +27,10 @@ export function firstSalesEnabled(cfg: FirstSalesConfig = orderFlowConfig()): bo
 const onboardedSql = (seller: string) =>
   `(${seller}.stripe_account_id IS NOT NULL AND ${seller}.stripe_onboarded_at IS NOT NULL)`;
 
+/** The seller still has to give their details, and can. */
+export const needsDetailsSql = (seller: string) =>
+  `(NOT ${onboardedSql(seller)} AND ${seller}.payouts_blocked_at IS NULL)`;
+
 /** Where the seller lives: what they told us, else their saved address. The
  *  same order decides the country of their payout account (src/stripe.ts). */
 export const statedCountrySql = (seller: string) =>
@@ -96,6 +100,8 @@ export interface FirstSalesState {
   country: string | null;
   /** Stripe turned payouts off or rejected the account: no more sales for now. */
   blocked: boolean;
+  /** Stripe has the details and is checking them. */
+  checking: boolean;
   /** Sales made so far, and what is left of the limits. */
   sales: number;
   sales_left: number;
@@ -114,6 +120,7 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
     onboarded: boolean;
     country: string | null;
     blocked: boolean;
+    checking: boolean;
     sales: number;
     sold_cents: number;
     waiting_sales: number;
@@ -122,6 +129,7 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
     `SELECT ${onboardedSql("s")} AS onboarded,
             ${sellerCountrySql("s", cfg)} AS country,
             s.payouts_blocked_at IS NOT NULL AS blocked,
+            s.payouts_checking AS checking,
             t.sales, t.sold_cents, t.waiting_sales, t.waiting_cents
        FROM sellers s,
             LATERAL (
@@ -140,6 +148,7 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
   return {
     country: row.country,
     blocked: row.blocked,
+    checking: row.checking,
     sales: row.sales,
     sales_left: Math.max(0, cfg.firstSales.maxSales - row.sales),
     cents_left: Math.max(0, cfg.firstSales.maxCents - row.sold_cents),

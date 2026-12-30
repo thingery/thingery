@@ -170,6 +170,31 @@ export interface ExternalListingDetail extends ChatExternalListing {
   page_url: string;
 }
 
+/** eBay sends the condition as a number; these are the names it shows for them. */
+const EBAY_CONDITIONS: Record<string, string> = {
+  "1000": "New",
+  "1500": "New other",
+  "1750": "New with defects",
+  "2000": "Certified refurbished",
+  "2010": "Excellent - Refurbished",
+  "2020": "Very Good - Refurbished",
+  "2030": "Good - Refurbished",
+  "2500": "Seller refurbished",
+  "2750": "Like new",
+  "3000": "Used",
+  "4000": "Very Good",
+  "5000": "Good",
+  "6000": "Acceptable",
+  "7000": "For parts or not working",
+};
+
+/** The source's condition in words; undefined when all we have is a number nobody can read. */
+export function sourceConditionWords(sourceId: string, raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  if (sourceId === "ebay" && Object.hasOwn(EBAY_CONDITIONS, raw)) return EBAY_CONDITIONS[raw];
+  return /^\d+$/.test(raw) ? undefined : raw;
+}
+
 /** Null when it does not exist or is no longer shown. */
 export async function readExternalListing(id: string): Promise<ExternalListingDetail | null> {
   const { rows } = await pool.query(
@@ -180,6 +205,7 @@ export async function readExternalListing(id: string): Promise<ExternalListingDe
   );
   const row = rows[0];
   if (!row) return null;
+  const sourceCondition = sourceConditionWords(row.source_id, row.source_condition);
   const description = [...((row.description as string | null) ?? "").trim()];
   return {
     id: row.id,
@@ -190,7 +216,7 @@ export async function readExternalListing(id: string): Promise<ExternalListingDe
     price_basis: row.price_basis,
     ...(row.ends_at ? { ends_at: row.ends_at.toISOString() } : {}),
     condition: row.condition,
-    ...(row.source_condition ? { source_condition: row.source_condition } : {}),
+    ...(sourceCondition ? { source_condition: sourceCondition } : {}),
     category: row.category,
     ...(row.brand ? { brand: row.brand } : {}),
     ...(row.model ? { model: row.model } : {}),

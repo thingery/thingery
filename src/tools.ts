@@ -18,6 +18,7 @@ import { shopOriginOf } from "./go-redirect.js";
 import { saveIntent, listIntents, updateIntentMute, deleteIntent, listMatches, IntentLimitError, IntentValidationError, type IntentRow } from "./intents.js";
 import { listNotificationsForAccount } from "./notify/queries.js";
 import { addItemImageBase64, MAX_IMAGES_PER_ITEM } from "./images.js";
+import { MIN_COMPARABLES, suggestPrice } from "./price-suggestion.js";
 import { imageMutationLimiter, PHOTO_NEEDED_WARNING, removeItemPhoto, reorderItemPhotos } from "./item-photos.js";
 import { draftListing, draftListingRequestSchema, ExtractionError, extractionSellerLimiter } from "./extraction.js";
 import { FormatListingError, formatListingForItem, formatListingRequestSchema, PLATFORM_TITLE_LIMITS } from "./format-listing.js";
@@ -2289,6 +2290,42 @@ export function registerTools(
         return ok({ reordered: true, images: outcome.images });
       } catch (e) {
         return err(`reorder_item_images failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "suggest_price",
+    {
+      title: "Suggest a price",
+      annotations: {
+        title: "Suggest a price",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      description:
+        "What similar second-hand items are for sale for, to help choose a price before create_listing or update_listing. " +
+        "Compares titles of active listings here and on other marketplaces (e.g. eBay, Reverb), leaves out parts and " +
+        "accessories, and returns the range where the middle half of them falls, the median, how many there were and a few " +
+        "examples. These are asking prices, not sold ones: say so, and let the seller decide. suggestion is null when " +
+        `fewer than ${MIN_COMPARABLES} similar items were found, and for parts and accessories; never invent a price then. Prices are never converted. ` +
+        "Public (no API key needed). " +
+        CONTENT_PROVENANCE_NOTE,
+      inputSchema: {
+        q: z.string().min(2).max(200).describe("Brand and model, e.g. 'iphone 12 128' or 'canon powershot'. Specific words give a better range"),
+        category: z.string().min(2).max(40).optional().describe("Category slug, to leave out other kinds of items"),
+        condition: z.enum(CONDITIONS).optional().describe("The item's condition; the grades next to it count too"),
+        currency: z.string().length(3).default("EUR"),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await suggestPrice({ ...args, sellerId: requireSeller()?.id });
+        return result ? ok(result) : err("Unknown category. See describe_category.", "unknown_category");
+      } catch (e) {
+        return err(`suggest_price failed: ${describeError(e)}`);
       }
     },
   );

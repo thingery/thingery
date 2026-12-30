@@ -374,7 +374,8 @@ describe.skipIf(!available)("offer chats", () => {
       const { chats } = (await get("/api/offer-chats", who)).body;
       expect(chats).toHaveLength(1);
       expect(chats[0]).toMatchObject({ id, role, unread, latest_offer: null, currency: "EUR", can_send: true });
-      expect(JSON.stringify(chats)).not.toContain("345");
+      // Only the preview: a random id can hold the same digits.
+      expect(chats[0].last_message.preview).toBe("Any marks? Call •••");
     }
     expect((await say(id, "None at all.", seller)).status).toBe(201);
     expect((await ask("Thanks!")).body.chat_id).toBe(id);

@@ -56,6 +56,9 @@ one. `latest_offer` is null in a chat without offers.
 | `POST /api/offer-chats/:id/messages` | session bearer only | the message sent |
 | `POST /api/offer-chats/:id/offers` | session bearer only | `amount_cents`: the seller's offer. 422 `offer_limit_open` while another waits for an answer |
 
+The MCP tools `my_chats`, `get_chat`, `send_chat_message` and `offer_to_buyer` use the same code, with
+the same limits and masking. They need an account's key or token.
+
 A missing chat, a malformed id and another party's chat are the same 404. A closed chat answers 409.
 
 ## Limits
@@ -68,5 +71,5 @@ A missing chat, a malformed id and another party's chat are the same 404. A clos
 
 - A contact written in words, or split across several messages, is not covered.
 - After a cancelled order, a chat that began before it opens again only with a new offer.
-- The MCP tools do not carry these messages yet. Offers made by tools do appear in
-  the chat. A tool cannot yet make the seller's own offer.
+- The tools cannot read the chat that came before an order by the order's id
+  (`GET /api/orders/:id/offer-chat`). `my_chats` still lists it, with its `order_id`.

@@ -108,6 +108,11 @@ export const TOOL_PAGES: ToolPage[] = [
       "make_offer",
       "respond_to_offer",
       "my_offers",
+      // The chat about an item before any order (docs/specs/offer-chats.md).
+      "my_chats",
+      "get_chat",
+      "send_chat_message",
+      "offer_to_buyer",
       "cancel_order",
       "get_payout_setup",
       "get_seller_balance",

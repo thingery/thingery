@@ -67,6 +67,11 @@ const EXPECTED: Record<
   // position by default, so it is not read-only (replays are no-ops).
   send_order_message: { title: "Send order message", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   list_order_messages: { title: "List order messages", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // The chat about an item: sending is a plain write; get_chat moves the caller's read position.
+  my_chats: { title: "My chats", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  get_chat: { title: "Get chat", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  send_chat_message: { title: "Send chat message", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  offer_to_buyer: { title: "Offer a price to a buyer", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   // THI-780 (notification inbox): pure read of the caller's own rows —
   // same posture as my_orders.
   list_notifications: { title: "List my notifications", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

@@ -12,6 +12,15 @@ may change without a major version bump.
 
 ### Added
 
+- **Tools for the chat before an order.** `my_chats`, `get_chat` and
+  `send_chat_message` let a buyer ask a seller about an item and either party
+  read and reply. `offer_to_buyer` lets a seller offer a price again after an
+  offer was declined, withdrawn or expired. All four need authentication.
+
+- **`get_payout_setup` describes the deployment it runs on.** With
+  `CARD_ONLY_MODE` on, it no longer says that items can be ordered without
+  payout setup.
+
 - **Sixth condition grade `very_good` (six-level scale, Vinted-aligned).** The
   condition enum across the MCP tools, docs and schema is now `new, like_new,
   very_good, good, fair, poor`. Additive: existing values stay valid and

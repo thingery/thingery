@@ -116,6 +116,11 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   "make_offer",
   "respond_to_offer",
   "my_offers",
+  // The chat about an item before any order (docs/specs/offer-chats.md).
+  "my_chats",
+  "get_chat",
+  "send_chat_message",
+  "offer_to_buyer",
   "cancel_order",
   "record_tracking",
   "buy_shipping_label",

@@ -12,6 +12,10 @@ may change without a major version bump.
 
 ### Added
 
+- **`get_offer_rules` and `set_offer_rules`** let a seller see and change the
+  amount below which offers are declined and the amount from which they are
+  accepted, the same settings as on the web.
+
 - **`review_order`** lets a buyer review a finished order, or change that review
   for 30 days, under the same rules as the web. `get_order` gives the buyer of a
   finished order `your_review` (null while there is none).

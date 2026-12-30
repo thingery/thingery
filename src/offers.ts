@@ -18,6 +18,7 @@
 import type { PoolClient } from "pg";
 import { pool } from "./db.js";
 import { planAccountNotification } from "./notify/items.js";
+import { RateLimiter } from "./rate-limit.js";
 import { orderFlowConfig, type OrderFlowConfig } from "./config.js";
 import { buyerProtectionBaseCents, buyerProtectionFeeCents } from "./fees.js";
 import { AddressSuggestedError } from "./address-verification.js";
@@ -218,6 +219,25 @@ export async function saveOfferSettings(
        offer_rules_currency = $4 WHERE id = $1`,
     [sellerId, floorCents, autoAcceptCents, currency],
   );
+}
+
+/** One hourly budget per account, shared by the settings page and the MCP tools. */
+export const offerSettingsLimiter = new RateLimiter(60, 60 * 60_000);
+
+export async function readOfferSettings(sellerId: string): Promise<OfferSettings | null> {
+  const { rows } = await pool.query<{
+    offer_floor_cents: number | null; offer_auto_accept_cents: number | null; offer_rules_currency: string | null;
+  }>(
+    "SELECT offer_floor_cents, offer_auto_accept_cents, offer_rules_currency FROM sellers WHERE id = $1",
+    [sellerId],
+  );
+  return rows[0]
+    ? {
+        floorCents: rows[0].offer_floor_cents,
+        autoAcceptCents: rows[0].offer_auto_accept_cents,
+        currency: rows[0].offer_rules_currency ?? "EUR",
+      }
+    : null;
 }
 
 // --- Notifications -----------------------------------------------------------

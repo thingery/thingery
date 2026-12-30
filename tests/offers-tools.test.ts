@@ -118,6 +118,32 @@ describe.skipIf(!available)("offer MCP tools (DB)", () => {
     expect(sellerView.offers[0].role).toBe("seller");
   });
 
+  it("set_offer_rules decides new offers; an amount left out stays and null turns it off", async () => {
+    const rules = async () => (await callTool("get_offer_rules", ids.sellerId, {})).rules;
+    expect(await rules()).toEqual({ floor_cents: null, auto_accept_cents: null, currency: "EUR" });
+
+    await callTool("set_offer_rules", ids.sellerId, { floor_cents: 7000 });
+    await callTool("set_offer_rules", ids.sellerId, { auto_accept_cents: 9000 });
+    expect(await rules()).toEqual({ floor_cents: 7000, auto_accept_cents: 9000, currency: "EUR" });
+
+    const offer = async (amount_cents: number) =>
+      (await callTool("make_offer", ids.buyerId, { item_id: await seedListing({ tier: "local" }), amount_cents })).offer.status;
+    expect(await offer(6900)).toBe("rejected");
+    expect(await offer(8000)).toBe("pending");
+    expect(await offer(9000)).toBe("accepted");
+
+    await callTool("set_offer_rules", ids.sellerId, { floor_cents: null });
+    expect(await rules()).toMatchObject({ floor_cents: null, auto_accept_cents: 9000 });
+    expect((await callTool("get_offer_rules", ids.buyerId, {})).rules.auto_accept_cents).toBeNull();
+  });
+
+  it("set_offer_rules refuses a floor above the amount that accepts, against the stored rule too", async () => {
+    await callTool("set_offer_rules", ids.sellerId, { auto_accept_cents: 9000 });
+    expect((await callTool("set_offer_rules", ids.sellerId, { floor_cents: 9500 })).code).toBe("bad_settings");
+    expect((await callTool("set_offer_rules", ids.sellerId, {})).code).toBe("bad_settings");
+    expect((await callTool("get_offer_rules", ids.sellerId, {})).rules).toMatchObject({ floor_cents: null, auto_accept_cents: 9000 });
+  });
+
   it("round trip: offer → counter → counter-back → accept → create_order at agreed price", async () => {
     const itemId = await seedListing({ tier: "local" }); // pickup: no addresses in the round trip
     const offer = await callTool("make_offer", ids.buyerId, { item_id: itemId, amount_cents: 8000 });

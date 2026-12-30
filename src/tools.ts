@@ -53,7 +53,8 @@ import { cancelOrder, cardOnlyOrderability, cardOnlyPaymentsBlocker, createOrder
 // the MCP surface wraps the PR-1 core — no offer state machine lives here.
 import {
   createOffer, loadOfferFeePreview, offerFeePreview, MAX_MONEY_CENTS, offerFeePreviewColumns, OfferError,
-  type OfferFeePreviewInput, type OfferRow,
+  offerSettingsLimiter, readOfferSettings, saveOfferSettings,
+  type OfferFeePreviewInput, type OfferRow, type OfferSettings,
 } from "./offers.js";
 import { acceptOffer, cancelOffer, counterOffer, rejectOffer } from "./offers-lifecycle.js";
 import { ORDER_STATUSES, type OrderStatus } from "./orders.js";
@@ -181,6 +182,8 @@ export const PROTECTED_TOOLS: ReadonlySet<string> = new Set([
   "make_offer",
   "respond_to_offer",
   "my_offers",
+  "get_offer_rules",
+  "set_offer_rules",
   // The chat about an item before any order (docs/specs/offer-chats.md):
   // per-account, party-scoped data, like the order messages below.
   "my_chats",
@@ -3451,6 +3454,99 @@ export function registerTools(
         });
       } catch (e) {
         return err(`my_offers failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  // The seller's standing offer rules: the same settings, checks and hourly budget as the web's.
+  const offerRulesToPublic = (rules: OfferSettings) => ({
+    floor_cents: rules.floorCents,
+    auto_accept_cents: rules.autoAcceptCents,
+    currency: rules.currency,
+  });
+
+  server.registerTool(
+    "get_offer_rules",
+    {
+      title: "Get offer rules",
+      annotations: {
+        title: "Get offer rules",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      description:
+        "The seller's own standing rules for offers: floor_cents (lower offers are declined at once) and " +
+        "auto_accept_cents (offers at or above it are accepted at once), null when off. One pair for all " +
+        "listings priced in currency; listings in another currency have no rules. Private to the seller: " +
+        "never tell a buyer these amounts. Change them with set_offer_rules. Requires authentication.",
+      inputSchema: {},
+    },
+    async () => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      if (!offerSettingsLimiter.allow(`seller:${seller.id}`)) {
+        return err("Too many requests. Try again later.", "rate_limited");
+      }
+      try {
+        const rules = await readOfferSettings(seller.id);
+        return rules ? ok({ rules: offerRulesToPublic(rules) }) : err("Account not found.", "not_found");
+      } catch (e) {
+        return err(`get_offer_rules failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "set_offer_rules",
+    {
+      title: "Set offer rules",
+      annotations: {
+        title: "Set offer rules",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      description:
+        "Seller only: change the standing rules for new offers on all your listings priced in the rules' " +
+        "currency (see get_offer_rules). An amount left out stays as it is; null turns that rule off. " +
+        "floor_cents declines lower offers at once; the buyer is not told the amount. auto_accept_cents " +
+        "accepts offers at or above it at once, which creates an order at that price without asking you, " +
+        "so set it only to an amount the seller chose and confirmed knowing it covers every listing, " +
+        "expensive ones included. If the order can't be created yet (say, no delivery address), the offer " +
+        "waits for the seller. It can't be below the floor. Offers already waiting are not affected. " +
+        "Requires authentication.",
+      inputSchema: {
+        floor_cents: z.number().int().min(1).max(MAX_MONEY_CENTS).nullable().optional()
+          .describe("Decline offers below this amount, in cents; null turns it off"),
+        auto_accept_cents: z.number().int().min(1).max(MAX_MONEY_CENTS).nullable().optional()
+          .describe("Accept offers of at least this amount, in cents; null turns it off"),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      if (args.floor_cents === undefined && args.auto_accept_cents === undefined) {
+        return err("Send floor_cents, auto_accept_cents or both.", "bad_settings");
+      }
+      if (!offerSettingsLimiter.allow(`seller:${seller.id}`)) {
+        return err("Too many requests. Try again later.", "rate_limited");
+      }
+      try {
+        const current = await readOfferSettings(seller.id);
+        if (!current) return err("Account not found.", "not_found");
+        const rules: OfferSettings = {
+          floorCents: args.floor_cents === undefined ? current.floorCents : args.floor_cents,
+          autoAcceptCents: args.auto_accept_cents === undefined ? current.autoAcceptCents : args.auto_accept_cents,
+          currency: current.currency,
+        };
+        await saveOfferSettings(seller.id, rules);
+        return ok({ rules: offerRulesToPublic(rules) });
+      } catch (e) {
+        if (e instanceof OfferError) return err(e.message, e.code);
+        return err(`set_offer_rules failed: ${describeError(e)}`);
       }
     },
   );

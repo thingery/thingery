@@ -14,6 +14,10 @@ vi.mock("../src/order-flow.js", async (importOriginal) => ({
   createOrder: vi.fn(),
   cancelOrder: vi.fn(),
 }));
+vi.mock("../src/reviews.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/reviews.js")>()),
+  getOrderReview: vi.fn(async () => null),
+}));
 vi.mock("../src/fulfillment.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/fulfillment.js")>()),
   recordTracking: vi.fn(),

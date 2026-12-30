@@ -1690,6 +1690,18 @@ END $$;
 
 CREATE INDEX IF NOT EXISTS external_listings_status_category_idx ON external_listings (status, category);
 CREATE INDEX IF NOT EXISTS external_listings_source_observed_idx ON external_listings (source_id, observed_at);
+-- Probe-due scan (THI-6313, spec on THI-6313): Phase A of the external sync
+-- runner selects active rows past revalidate_hours ordered by observed_at —
+-- the non-partial index above starts at the oldest end, where TTL-removed
+-- shells pile up forever (rows persist by design for URL dedup + revival),
+-- so the scan cost grew with the removed pile until it exceeded the pool's
+-- 3 s statement_timeout. Partial index keeps only active rows: probe cost
+-- is O(LIMIT), independent of the removed pile. Also serves the Phase C
+-- active→stale sweep. Keep both indexes: the non-partial one still serves
+-- the stale→removed sweep (Phase D) and all-status observed_at lookups.
+CREATE INDEX IF NOT EXISTS external_listings_due_idx
+  ON external_listings (source_id, observed_at)
+  WHERE status = 'active';
 -- Dedup diagnostics (spec §4.1): same canonical URL re-observed under a new
 -- external_id. md5() keeps the btree entry bounded on long marketplace URLs.
 CREATE INDEX IF NOT EXISTS external_listings_source_url_idx ON external_listings (md5(source_url));

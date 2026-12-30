@@ -100,6 +100,9 @@ A new read tool, `list_addresses`, returns a summary only:
 ```
 
 - The assistant asks "Ship to Home (Milano, IT)?" and orders with `address_id`.
+- When the chat asks the user to confirm the order, it names the address the same way. If the carrier
+  suggests a correction to a saved address, it says so without showing it: confirming ships to the
+  address as saved.
 - Name, street and postal code stay on the server. They never reach the model provider or the chat
   history, unless the user types them.
 - The tool result is wrapped in `<tool_data>` like any other. `label` is user-written text, so the

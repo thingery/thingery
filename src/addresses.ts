@@ -390,6 +390,18 @@ export async function getOwnedAddress(accountId: string, addressId: string): Pro
   return mapRow(row);
 }
 
+/** A saved address in the shape an order stores, as if the buyer had typed it. */
+export function orderAddressFrom(saved: AccountAddressRow) {
+  return {
+    name: saved.name,
+    line1: saved.line1,
+    ...(saved.line2 ? { line2: saved.line2 } : {}),
+    city: saved.city,
+    postal_code: saved.postal_code,
+    country: saved.country,
+  };
+}
+
 /** Hard delete, owner-scoped: 0 deleted rows is AddressNotFoundError.
  *  Past orders keep their own snapshot — nothing here cascades to them. */
 export async function deleteAddress(accountId: string, addressId: string): Promise<void> {

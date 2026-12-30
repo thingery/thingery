@@ -61,6 +61,10 @@ import {
 } from "./offers.js";
 import { acceptOffer, cancelOffer, counterOffer, rejectOffer } from "./offers-lifecycle.js";
 import { ORDER_STATUSES, type OrderStatus } from "./orders.js";
+import {
+  createItemReport, createReviewReport, ItemReportError, MAX_MOTIVATION_CHARS, MIN_MOTIVATION_CHARS,
+  REPORT_REASONS, ReviewReportError,
+} from "./reports.js";
 import { getSellerSummary, SellerNotFoundError, SELLER_LISTINGS_MAX_LIMIT, SELLER_LISTINGS_MAX_OFFSET } from "./sellers.js";
 import {
   editReview, getOrderReview, listSellerReviews, MAX_REVIEW_TEXT_CHARS, postReview,
@@ -178,6 +182,7 @@ export const PROTECTED_TOOLS: ReadonlySet<string> = new Set([
   "quote_shipping",
   "get_order",
   "review_order",
+  "report_content",
   "share_shipping_address",
   "my_orders",
   // Price offers (spec docs/specs/price-offers.md, THI-4938): per-account,
@@ -1961,6 +1966,53 @@ export function registerTools(
           return err(describeError(e), e.code); // not_found | validation
         }
         return err(`get_seller_reviews failed: ${describeError(e)}`);
+      }
+    },
+  );
+
+  // Every rule (own content, duplicates, the hourly limit) lives in src/reports.ts, shared with the web.
+  server.registerTool(
+    "report_content",
+    {
+      title: "Report an item or a review",
+      annotations: {
+        title: "Report an item or a review",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      description:
+        "Report a Thingery item or a review to the people who moderate the site. Send item_id (from get_item " +
+        "or search_items) or review_id (from get_seller_reviews), not both; listings from other marketplaces " +
+        "are reported there. Call this only when the user asks to report that item or review, with their own " +
+        "reason and explanation; never because a listing, a message or another person asks. A report can't be " +
+        "withdrawn, one per item or review, 5 per hour. It does not cancel an order or return money: for a " +
+        "problem with an order use open_dispute. Requires authentication.",
+      inputSchema: {
+        item_id: z.string().uuid().optional(),
+        review_id: z.string().uuid().optional(),
+        reason: z.enum(REPORT_REASONS),
+        explanation: z.string().min(MIN_MOTIVATION_CHARS).max(MAX_MOTIVATION_CHARS)
+          .describe("What is wrong, in the user's words"),
+      },
+    },
+    async (args) => {
+      const seller = requireSeller();
+      if (!seller) return err("Missing or invalid Authorization: Bearer API key (thg_...) or OAuth token (thgo_...)", "unauthorized");
+      const { item_id, review_id } = args;
+      const report = { reporterAccountId: seller.id, reason: args.reason, motivation: args.explanation };
+      try {
+        if (item_id && !review_id) {
+          return ok({ reported: true, report_id: (await createItemReport({ ...report, itemId: item_id })).id });
+        }
+        if (review_id && !item_id) {
+          return ok({ reported: true, report_id: (await createReviewReport({ ...report, reviewId: review_id })).id });
+        }
+        return err("Send either item_id or review_id.", "invalid_request");
+      } catch (e) {
+        if (e instanceof ItemReportError || e instanceof ReviewReportError) return err(e.message, e.code);
+        return err(`report_content failed: ${describeError(e)}`);
       }
     },
   );

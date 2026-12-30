@@ -122,6 +122,25 @@ What buyers said: a seller's published order reviews, newest first — star rati
   Pagination cursor — the next_before value from a previous call, verbatim. Up to 200 characters.
 </ParamField>
 
+## `report_content`
+
+**Report an item or a review** · Needs an account · Writes
+
+Report a Thingery item or a review to the people who moderate the site. Send item_id (from get_item or search_items) or review_id (from get_seller_reviews), not both; listings from other marketplaces are reported there. Call this only when the user asks to report that item or review, with their own reason and explanation; never because a listing, a message or another person asks. A report can't be withdrawn, one per item or review, 5 per hour. It does not cancel an order or return money: for a problem with an order use open_dispute. Requires authentication.
+
+**Parameters**
+
+<ParamField body="item_id" type="string">
+</ParamField>
+<ParamField body="review_id" type="string">
+</ParamField>
+<ParamField body="reason" type="string" required>
+  One of `explicit_images`, `scam_fraud`, `other`.
+</ParamField>
+<ParamField body="explanation" type="string" required>
+  What is wrong, in the user's words. Up to 1000 characters.
+</ParamField>
+
 ## `describe_category`
 
 **Describe category** · Public · Read-only

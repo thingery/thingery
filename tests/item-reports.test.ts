@@ -12,6 +12,7 @@ import type { Server } from "node:http";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { registerTools, type ToolRegistrar } from "../src/tools.js";
 import { mountApiRoutes } from "../src/routes.js";
 import { SESSION_COOKIE, signSession } from "../src/auth.js";
 
@@ -174,5 +175,50 @@ describe.skipIf(!available)("POST /api/items/:id/report (THI-788 step 2)", () =>
     const sixth = await postReport(items[5], { reason: "other", motivation: "This is the sixth report past the cap." }, cookie);
     expect(sixth.status).toBe(429);
     expect(sixth.json.error).toMatch(/too many/i);
+  });
+
+  describe("from an assistant (report_content)", () => {
+    const explanation = "The photos come from another listing.";
+    async function report(account: string | null, args: Record<string, unknown>): Promise<any> {
+      let run!: (args: any) => Promise<any>;
+      const registrar: ToolRegistrar = {
+        registerTool: (tool, _config, handler) => void (tool === "report_content" && (run = handler as typeof run)),
+      };
+      registerTools(registrar, { seller: account ? ({ id: account } as never) : null });
+      return JSON.parse((await run({ reason: "scam_fraud", explanation, ...args })).content[0].text);
+    }
+
+    it("files the same report as the web, once per item, and never on your own", async () => {
+      const reporter = await mkSeller("Assistant reporter");
+      const item = await mkItem(sellerId);
+      const { report_id } = await report(reporter, { item_id: item });
+      const { rows } = await db.query("SELECT target_item_id, reporter_account_id, motivation FROM reports WHERE id = $1", [report_id]);
+      expect(rows[0]).toEqual({ target_item_id: item, reporter_account_id: reporter, motivation: explanation });
+
+      expect((await report(reporter, { item_id: item })).code).toBe("duplicate");
+      expect((await report(sellerId, { item_id: item })).code).toBe("own_item");
+      expect((await report(null, { item_id: item })).code).toBe("unauthorized");
+    });
+
+    it("reports a review, but not one you wrote, and needs exactly one target", async () => {
+      const reporter = await mkSeller("Review reporter");
+      const author = await mkSeller("Review author");
+      const item = await mkItem(sellerId);
+      const order = await db.query<{ id: string }>(
+        `INSERT INTO orders (item_id, seller_id, buyer_id, price_cents, shipping_price_cents, currency, fulfillment, payment_mode, status)
+         VALUES ($1, $2, $3, 100, 0, 'EUR', 'pickup', 'off_platform', 'completed') RETURNING id`,
+        [item, sellerId, author],
+      );
+      const review = await db.query<{ id: string }>(
+        `INSERT INTO order_reviews (order_id, seller_id, buyer_id, item_id, rating, buyer_first_name, item_title)
+         VALUES ($1, $2, $3, $4, 1, 'Review', 'report target fixture') RETURNING id`,
+        [order.rows[0].id, sellerId, author, item],
+      );
+      const review_id = review.rows[0].id;
+      expect((await report(reporter, { review_id })).reported).toBe(true);
+      expect((await report(author, { review_id })).code).toBe("own_review");
+      expect((await report(reporter, {})).code).toBe("invalid_request");
+      expect((await report(reporter, { item_id: item, review_id })).code).toBe("invalid_request");
+    });
   });
 });

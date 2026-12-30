@@ -321,6 +321,14 @@ the abuse surface (one account, scripted reviews across every terminal
 order) for no approved-design backing. HTTP-session writing only; an MCP
 write tool, if ever wanted, is additive later.
 
+**Update, December 2026: `review_order` added.** Buyers who shop through an
+agent had no way to review. It calls the same `postReview` / `editReview` as the
+web, so eligibility, one review per order, the 30-day edit window, contact
+screening and the hourly limit are identical. The concern above stands, so the
+tool says to call it only when the buyer asks, for that order, with the rating
+they chose and words they wrote or approved. The server cannot verify that; the
+one-per-finished-order rule and the hourly limit bound the abuse.
+
 **Docs:** `npm run docs:tools` regenerates `docs-site/tools/` — run in the
 tool PR (repo map rule).
 

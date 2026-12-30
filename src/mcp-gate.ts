@@ -113,6 +113,7 @@ export const TOOL_NAMES: ReadonlySet<string> = new Set([
   "get_seller_balance",
   "create_order",
   "get_order",
+  "review_order",
   "share_shipping_address",
   "my_orders",
   // Price offers (spec docs/specs/price-offers.md, THI-4938): the offer

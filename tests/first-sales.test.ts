@@ -345,7 +345,7 @@ describe.skipIf(!available)("first sales (DB)", () => {
       await pool.query("UPDATE orders SET status_changed_at = now() + interval '1 hour' WHERE id = $1", [orders[1].id]);
       const reminders = async (age: number) => {
         await pool.query(
-          "UPDATE orders SET status_changed_at = now() - make_interval(days => $2) WHERE id = $1",
+          "UPDATE orders SET status_changed_at = now() - make_interval(days => $2, mins => 1) WHERE id = $1",
           [orders[0].id, age],
         );
         await runSweeps(orderFlowConfig());
@@ -374,7 +374,7 @@ describe.skipIf(!available)("first sales (DB)", () => {
       for (const order of [later, first]) await setStatus(order.id, "payout_pending");
       const paid = async (order: { id: string }, days: number) => {
         await pool.query("DELETE FROM order_events WHERE order_id = $1", [order.id]);
-        await pool.query("UPDATE orders SET created_at = now() - make_interval(days => $2) WHERE id = $1", [order.id, days]);
+        await pool.query("UPDATE orders SET created_at = now() - make_interval(days => $2, mins => 1) WHERE id = $1", [order.id, days]);
       };
       const reminders = async (days: number) => {
         await paid(first, days);
@@ -419,14 +419,15 @@ describe.skipIf(!available)("first sales (DB)", () => {
       } as unknown as Stripe);
     });
 
-    /** A finished sale, paid this many days ago. */
+    /** A finished sale, paid this many days ago, and a minute: the database's clock sets the date and
+     *  the program's reads it, so exactly on the limit a small difference would decide the test. */
     const finished = async (daysAgo: number) => {
       const order = await buy(await list());
       await setStatus(order.id, "payout_pending");
       await pool.query("UPDATE items SET status = 'sold' WHERE id = $1", [order.item_id]);
       await pool.query(
         `INSERT INTO order_events (order_id, event_type, from_status, to_status, actor_type, created_at)
-         VALUES ($1, 'transition', 'pending', 'sold', 'stripe', now() - make_interval(days => $2))`,
+         VALUES ($1, 'transition', 'pending', 'sold', 'stripe', now() - make_interval(days => $2, mins => 1))`,
         [order.id, daysAgo],
       );
       return order;

@@ -28,6 +28,7 @@ import {
   itemTitle,
   notifyOfferEvent,
   type OfferRow,
+  type StillAsSeen,
 } from "./offers.js";
 import type { ShippingAddress } from "./order-flow.js";
 
@@ -82,7 +83,7 @@ export interface AcceptOfferResult {
 export async function acceptOffer(
   offerId: string,
   actorId: string,
-  opts: { system?: boolean; shippingAddress?: ShippingAddress } = {},
+  opts: { system?: boolean; shippingAddress?: ShippingAddress; stillAsSeen?: StillAsSeen } = {},
 ): Promise<AcceptOfferResult> {
   const db = await pool.connect();
   let accepted: OfferRow;
@@ -93,6 +94,7 @@ export async function acceptOffer(
     if (!opts.system && actorId !== sideAccount(offer, otherSide(offer.created_by))) {
       throw new OfferError("not_recipient", "Only the recipient of the offer can accept it.");
     }
+    await opts.stillAsSeen?.(db, offer);
     // Repair-time item re-check (THI-5014): never accept against a listing
     // that can no longer produce an order — terminal `rejected` instead of
     // an accept that is doomed to compensate against a dead listing.
@@ -125,7 +127,11 @@ export async function acceptOffer(
 
 /** Recipient rejects a pending offer. The offer's AUTHOR is notified (the
  *  rejecting party performed the action and needs no echo). */
-export async function rejectOffer(offerId: string, actorId: string): Promise<OfferRow> {
+export async function rejectOffer(
+  offerId: string,
+  actorId: string,
+  opts: { stillAsSeen?: StillAsSeen } = {},
+): Promise<OfferRow> {
   const db = await pool.connect();
   let decided: OfferRow;
   try {
@@ -134,6 +140,7 @@ export async function rejectOffer(offerId: string, actorId: string): Promise<Off
     if (actorId !== sideAccount(offer, otherSide(offer.created_by))) {
       throw new OfferError("not_recipient", "Only the recipient of the offer can reject it.");
     }
+    await opts.stillAsSeen?.(db, offer);
     const cas = await db.query<OfferRow>(
       `UPDATE item_offers SET status = 'rejected', decided_at = now()
        WHERE id = $1 AND status = 'pending' RETURNING *`,
@@ -158,7 +165,11 @@ export async function rejectOffer(offerId: string, actorId: string): Promise<Off
 }
 
 /** Author withdraws a pending offer. The recipient is notified. */
-export async function cancelOffer(offerId: string, actorId: string): Promise<OfferRow> {
+export async function cancelOffer(
+  offerId: string,
+  actorId: string,
+  opts: { stillAsSeen?: StillAsSeen } = {},
+): Promise<OfferRow> {
   const db = await pool.connect();
   let cancelled: OfferRow;
   try {
@@ -167,6 +178,7 @@ export async function cancelOffer(offerId: string, actorId: string): Promise<Off
     if (actorId !== sideAccount(offer, offer.created_by)) {
       throw new OfferError("not_recipient", "Only the offer's author can withdraw it.");
     }
+    await opts.stillAsSeen?.(db, offer);
     const cas = await db.query<OfferRow>(
       `UPDATE item_offers SET status = 'cancelled', decided_at = now()
        WHERE id = $1 AND status = 'pending' RETURNING *`,
@@ -274,7 +286,7 @@ export async function counterOffer(
   offerId: string,
   actorId: string,
   amountCents: number,
-  opts: { shippingAddress?: ShippingAddress } = {},
+  opts: { shippingAddress?: ShippingAddress; stillAsSeen?: StillAsSeen } = {},
 ): Promise<CounterOfferResult> {
   // Same bounds as createOffer — a counter is a money move like any other
   // (THI-5014: the ceiling must land before the INTEGER column sees it).
@@ -302,6 +314,7 @@ export async function counterOffer(
       throw new OfferError("item_unavailable", "This listing is no longer open to offers.");
     }
 
+    await opts.stillAsSeen?.(db, parent);
     await claimOfferSlot(db, parent, actorId);
 
     if (recipient === "buyer") {
@@ -411,6 +424,7 @@ export async function offerFromSeller(p: {
   buyerId: string;
   sellerId: string;
   amountCents: number;
+  stillAsSeen?: StillAsSeen;
 }): Promise<OfferRow> {
   if (!Number.isInteger(p.amountCents) || p.amountCents < 1) {
     throw new OfferError("bad_amount", "Offer amount must be a positive integer amount of cents.");
@@ -435,6 +449,7 @@ export async function offerFromSeller(p: {
     if (p.amountCents > item.price_cents) {
       throw new OfferError("bad_amount", "The offer cannot be above the listed price.");
     }
+    await p.stillAsSeen?.(db, { item_id: p.itemId, buyer_id: p.buyerId });
     await claimOfferSlot(db, { item_id: p.itemId, buyer_id: p.buyerId }, p.sellerId);
     offer = await insertCounter(
       db,

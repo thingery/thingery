@@ -59,6 +59,12 @@ one. `latest_offer` is null in a chat without offers.
 The MCP tools `my_chats`, `get_chat`, `send_chat_message` and `offer_to_buyer` use the same code, with
 the same limits and masking. They need an account's key or token.
 
+"Ask Thingery" reads and answers these chats too (`my_chats`, `get_chat`, `send_chat_message`). A
+message waits until the user approves its exact text, shown as the other party will read it. The
+approval sends it once, and only if nothing happened in the chat since the text was shown: a new
+message, an offer or an answer voids it. What the other party writes can never send anything. Offers
+can't be made or answered there yet.
+
 A missing chat, a malformed id and another party's chat are the same 404. A closed chat answers 409.
 
 ## Limits

@@ -2241,7 +2241,7 @@ const newOfferChatSchema = offerMessageSchema.extend({ item_id: uuidShape });
 
 function sendOfferChatError(res: Response, e: unknown): boolean {
   if (!(e instanceof OfferChatError)) return false;
-  const status = { not_found: 404, forbidden: 409, rate_limited: 429, validation: 400 }[e.code];
+  const status = { not_found: 404, forbidden: 409, changed: 409, rate_limited: 429, validation: 400 }[e.code];
   res.status(status).json({ error: e.message, code: e.code });
   return true;
 }

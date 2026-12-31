@@ -148,6 +148,12 @@ Orders close a deal on-platform: payment (optional Stripe), shipping state, dead
 - Selling pipeline ("photo to listing"): https://github.com/thingery/thingery/tree/main/skills/sell-item
 - Buying pipeline ("intent to proposal"): https://github.com/thingery/thingery/tree/main/skills/find-item
 
+## Blog (how it works, for humans and their agents)
+
+- Give an AI agent access to a second-hand goods database — the read tier, attribute filters, seller credentials, step by step: https://thingery.dev/blog/ai-agent-access-second-hand-database
+- Building an open-source MCP server for agentic commerce — six design lessons from shipping the Thingery server: https://thingery.dev/blog/open-source-mcp-server-agentic-commerce
+- OAuth 2.1 and RFC 9728: the trust layer of agentic commerce — discovery, dynamic client registration, rotating refresh tokens, revocation: https://thingery.dev/blog/oauth-2-1-agentic-commerce
+
 ## Key facts for agents
 
 - Prices are integer cents: 12500 = EUR 125.00.

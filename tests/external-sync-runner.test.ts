@@ -4,7 +4,7 @@
 // the adapter comes from the createAdapter test seam, the clock from now().
 import { readFileSync } from "node:fs";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 
 import { AdapterHttpError } from "../src/external/adapter-http.js";
@@ -269,6 +269,116 @@ describe.skipIf(!available)("external sync runner (DB)", () => {
   it("run-row INSERT failure propagates to the caller (no orphan silent runs)", async () => {
     const broken = { query: async () => { throw new Error("db gone"); } } as unknown as Pool;
     await expect(runExternalSync("reverb", { trigger: "manual", pool: broken, now: () => T1, createAdapter: () => stubAdapter({}) })).rejects.toThrow("db gone");
+  });
+});
+
+// THI-6366: Phase F shell retention — removed shells past the source's
+// shell_retention_days (registry per-source, default 180) are DELETEd
+// oldest-first in capped batches; active/stale/blocked are never touched;
+// the counter lands in details.purge.shells_purged; the clock is injected.
+describe.skipIf(!available)("external sync runner: Phase F shell retention (THI-6366, DB)", () => {
+  const T = new Date("2026-12-20T10:00:00Z");
+  const day = 24 * 3600 * 1000;
+  const emptyPage: AdapterPage = { listings: [], dropped: { unmapped_category: 0, unmapped_condition: 0, quality: 0, malformed: 0 }, hasMore: false };
+
+  beforeEach(async () => {
+    if (!available) return;
+    // Known state for exact-count assertions: drop every reverb row left by
+    // earlier tests/describes (FK-free deletes — tracking_events cascade),
+    // so each test's purge count is exactly the rows it seeds.
+    await db!.query("DELETE FROM external_listings WHERE source_id = 'reverb'");
+    await db!.query("TRUNCATE external_sync_runs");
+  });
+
+  /** Direct seed (bypasses the runner) of one listing in a chosen status at
+   *  a chosen age, so Phase F semantics are pinned without adapter plumbing. */
+  async function seedStatusRow(status: string, ageDays: number): Promise<string> {
+    const l = listing({});
+    await db!.query(
+      `INSERT INTO external_listings (source_id, external_id, source_url, title, category, condition, price_cents, currency, price_basis, stock_state, images, attributes, raw, observed_at, status, blocked_reason)
+       VALUES ('reverb', $1, $2, 'Test Guitar', 'other', 'good', 10000, 'USD', 'fixed', 'one_off', '{}'::text[], '{}'::jsonb, '{}'::jsonb, $3::timestamptz, $4, CASE WHEN $4 = 'blocked' THEN 'tos_hold' ELSE NULL END)`,
+      [l.external_id, l.source_url, new Date(T.getTime() - ageDays * day), status],
+    );
+    return l.external_id;
+  }
+
+  it("purges ONLY removed rows past the horizon; active/stale/blocked and young removed rows survive", async () => {
+    const goneOld = await seedStatusRow("removed", 31); // past a 30d shell horizon
+    const goneYoung = await seedStatusRow("removed", 10); // inside the horizon
+    // Active/stale are seeded YOUNG (inside stale/remove windows) so Phases
+    // C/D don't transit them mid-run into F's purge scope; blocked never
+    // transits (admin-only state), so it can carry any age.
+    const stillActive = await seedStatusRow("active", 1);
+    const stillStale = await seedStatusRow("stale", 1);
+    const stillBlocked = await seedStatusRow("blocked", 400);
+    const r = await runExternalSync("reverb", {
+      trigger: "scheduled",
+      pool: db!,
+      now: () => T,
+      sourceOverride: { ...getExternalSource("reverb")!, shell_retention_days: 30 },
+      createAdapter: () => stubAdapter({ pages: [emptyPage] }),
+    });
+    expect(r.outcome).toBe("ok");
+    expect(r.details.purge.shells_purged).toBe(1); // exactly the one eligible shell
+    const rows = await db!.query<{ external_id: string; status: string }>(
+      "SELECT external_id, status FROM external_listings WHERE external_id IN ($1,$2,$3,$4,$5)",
+      [goneOld, goneYoung, stillActive, stillStale, stillBlocked],
+    );
+    const byId = new Map(rows.rows.map((row) => [row.external_id, row.status]));
+    expect(byId.has(goneOld)).toBe(false); // purged irreversibly
+    expect(byId.get(goneYoung)).toBe("removed"); // inside horizon: retained
+    expect(byId.get(stillActive)).toBe("active"); // never touched by F
+    expect(byId.get(stillStale)).toBe("stale");
+    expect(byId.get(stillBlocked)).toBe("blocked"); // admin state never deleted
+  });
+
+  it("horizon boundary is observed_at < now - retention (injected clock, strict comparison)", async () => {
+    const justInside = await seedStatusRow("removed", 30 - 0.001); // 1.44 min inside a 30d horizon
+    const justPast = await seedStatusRow("removed", 30 + 0.001);
+    const r = await runExternalSync("reverb", {
+      trigger: "scheduled",
+      pool: db!,
+      now: () => T,
+      sourceOverride: { ...getExternalSource("reverb")!, shell_retention_days: 30 },
+      createAdapter: () => stubAdapter({ pages: [emptyPage] }),
+    });
+    expect(r.details.purge.shells_purged).toBe(1);
+    const left = await db!.query<{ external_id: string }>("SELECT external_id FROM external_listings WHERE external_id = $1", [justInside]);
+    expect(left.rows.length).toBe(1); // boundary row survives (strict <)
+  });
+
+  it("source without shell_retention_days uses the 180d default", async () => {
+    const inside = await seedStatusRow("removed", 179);
+    const past = await seedStatusRow("removed", 181);
+    const src = { ...getExternalSource("reverb")!, shell_retention_days: undefined }; // field absent ⇒ default
+    const r = await runExternalSync("reverb", { trigger: "scheduled", pool: db!, now: () => T, sourceOverride: src, createAdapter: () => stubAdapter({ pages: [emptyPage] }) });
+    expect(r.details.purge.shells_purged).toBe(1);
+    const left = await db!.query<{ external_id: string }>("SELECT external_id FROM external_listings WHERE external_id = $1", [inside]);
+    expect(left.rows.length).toBe(1);
+  });
+
+  it("drains a >batch-cap pile in batches and counts every shell", async () => {
+    // Known state, then 5,300 eligible shells in one statement (fast bulk
+    // seed) against the 5,000 SHELLS_PURGE_BATCH: the run must drain
+    // 5000 + 300 across two batch statements and count all of them.
+    await db!.query("DELETE FROM external_listings WHERE source_id = 'reverb'");
+    await db!.query(
+      `INSERT INTO external_listings (source_id, external_id, source_url, title, category, condition, price_cents, currency, price_basis, stock_state, images, attributes, raw, observed_at, status)
+       SELECT 'reverb', 'bulk-shell-' || i, 'https://reverb.com/item/' || i, 'Bulk Shell', 'other', 'good', 10000, 'USD', 'fixed', 'one_off', '{}'::text[], '{}'::jsonb, '{}'::jsonb,
+              $1::timestamptz - make_interval(days => 200), 'removed'
+       FROM generate_series(1, 5300) AS i`,
+      [T],
+    );
+    const r = await runExternalSync("reverb", {
+      trigger: "scheduled",
+      pool: db!,
+      now: () => T,
+      sourceOverride: { ...getExternalSource("reverb")!, shell_retention_days: 30 },
+      createAdapter: () => stubAdapter({ pages: [emptyPage] }),
+    });
+    expect(r.details.purge.shells_purged).toBe(5300);
+    const left = await db!.query<{ n: number }>("SELECT count(*)::int AS n FROM external_listings WHERE source_id = 'reverb' AND external_id LIKE 'bulk-shell-%'");
+    expect(left.rows[0]!.n).toBe(0); // pile fully drained, oldest-first
   });
 });
 

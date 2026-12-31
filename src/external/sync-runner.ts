@@ -16,6 +16,10 @@
 //   E. raw purge           — raw JSONB stripped past raw_retention_days
 //      REGARDLESS of status (T4: the row persists as an id/URL/observed_at
 //      shell).
+//   F. shell purge (THI-6366, THI-6317 spec rev 2 PR1) — `removed` shells
+//      past the source's shell_retention_days (default 180) DELETEd,
+//      oldest-first, in capped batches. Runs strictly AFTER E: F's horizon
+//      strictly contains E's, so every purged shell was already raw-purged.
 //
 // Run details carry counts/reasons/state ONLY — never payloads, never
 // credential-bearing values, never URLs of individual listings (T4). The
@@ -89,7 +93,7 @@ export interface ExternalSyncDetails {
   counts: { queries: number; pages: number; seen: number; upserted: number; probes: number; probe_errors: number; api_calls: number };
   drops: Required<AdapterDrops> & { invalid_source_url: number };
   transitions: { to_active: number; to_stale: number; to_removed_source_gone: number; to_removed_ttl: number };
-  purge: { raw_purged: number };
+  purge: { raw_purged: number; shells_purged: number };
   cap_hit: boolean;
   state: Record<string, number>;
   reasons: string[];
@@ -114,7 +118,7 @@ function emptyDetails(): ExternalSyncDetails {
     counts: { queries: 0, pages: 0, seen: 0, upserted: 0, probes: 0, probe_errors: 0, api_calls: 0 },
     drops: { unmapped_category: 0, unmapped_condition: 0, quality: 0, malformed: 0, invalid_source_url: 0 },
     transitions: { to_active: 0, to_stale: 0, to_removed_source_gone: 0, to_removed_ttl: 0 },
-    purge: { raw_purged: 0 },
+    purge: { raw_purged: 0, shells_purged: 0 },
     cap_hit: false,
     state: {},
     reasons: [],
@@ -365,6 +369,50 @@ export async function runExternalSync(
       if ((purge.rowCount ?? 0) < PURGE_BATCH) break;
     }
     details.purge.raw_purged = raw_purged;
+
+    // Phase F — removed-shell purge (THI-6366; THI-6317 spec rev 2 PR1;
+    // Security THI-6363). `removed` shells are load-bearing inside the
+    // retention window (URL dedup diagnostics, revival first_seen_at) but
+    // must not accumulate forever (THI-6312: pile grew 26k→39k in 3 days).
+    // FIXED ORDER, after Phase E, is load-bearing: for every current source
+    // the shell horizon strictly contains the raw horizon (shell default
+    // 180d; raw_retention_days is 7–30 today), so any row F deletes was
+    // already old enough for E's raw strip earlier in this same run —
+    // shells_purged rows are always already raw-purged. A future source
+    // pairing shell_retention_days < raw_retention_days would make F delete
+    // rows wholesale before E strips them — the payload leaves WITH the row
+    // so T4 still holds, but the containment invariant above would not;
+    // revisit before shipping such a pairing. No hard guard by spec
+    // (THI-6317: "no hard guard required"). The phases never reorder.
+    // Batched like E: SHELLS_PURGE_BATCH per statement, oldest-first, each
+    // statement O(batch) inside the pool's 3 s statement_timeout; the loop
+    // terminates because every batch strictly shrinks the candidate set.
+    // Only status = 'removed' is touched — active/stale/blocked are never
+    // deleted here (blocked is admin-only state; stale/active still have
+    // live transitions ahead). The DELETE is irreversible by design (Security
+    // THI-6363 accepted trade-off): a re-listing after the window inserts
+    // fresh with first_seen_at reset; dedup/revival guarantees hold within
+    // the window only.
+    const SHELL_RETENTION_DEFAULT_DAYS = 180;
+    const SHELLS_PURGE_BATCH = 5000;
+    const shellHorizonDays = src.shell_retention_days ?? SHELL_RETENTION_DEFAULT_DAYS;
+    let shells_purged = 0;
+    for (;;) {
+      const shellPurge = await db.query(
+        `DELETE FROM external_listings
+         WHERE id IN (
+           SELECT id FROM external_listings
+           WHERE source_id = $1 AND status = 'removed'
+             AND observed_at < $2::timestamptz - make_interval(days => $3)
+           ORDER BY observed_at ASC
+           LIMIT $4
+         )`,
+        [sourceKey, now(), shellHorizonDays, SHELLS_PURGE_BATCH],
+      );
+      shells_purged += shellPurge.rowCount ?? 0;
+      if ((shellPurge.rowCount ?? 0) < SHELLS_PURGE_BATCH) break;
+    }
+    details.purge.shells_purged = shells_purged;
 
     // State snapshot (counts only — T4).
     const state = await db.query<{ status: string; n: string }>(

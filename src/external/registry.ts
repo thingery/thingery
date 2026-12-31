@@ -171,6 +171,18 @@ const sourceSchema = z
     stale_after_hours: z.number().int().min(1).max(2160),
     remove_after_hours: z.number().int().min(2).max(8760),
     raw_retention_days: z.number().int().min(1).max(365),
+    // THI-6366 B1 clamp (binding, Security THI-6363): the removed-shell purge
+    // (sync-runner Phase F) is irreversible, so the retention horizon is
+    // validated fail-closed AT PARSE TIME — outside [30, 3650] the loader
+    // throws and the registry never loads (no partial registry, T5). The
+    // message names the clamp reason, so the failure log carries the why.
+    // Optional: absent ⇒ the runner's 180d default (SHELL_RETENTION_DEFAULT_DAYS).
+    shell_retention_days: z
+      .number()
+      .int()
+      .min(30, "shell_retention_days below 30 would put dedup/revival diagnostics one keystroke from near-immediate purge of the removed pile")
+      .max(3650, "shell_retention_days above 3650 would let the removed pile grow unbounded (the exact THI-6313 failure mode)")
+      .optional(),
     rate_limit_rps: z.number().min(0.5).max(10),
     daily_call_budget: z
       .strictObject({

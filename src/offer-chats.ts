@@ -17,7 +17,7 @@ import { maskContactInfo } from "./contact-scrub.js";
 import { pool } from "./db.js";
 import { partyDisplayName } from "./display-names.js";
 import { offerFromSeller } from "./offers-lifecycle.js";
-import type { OfferRow } from "./offers.js";
+import type { OfferRow, StillAsSeen } from "./offers.js";
 import { MAX_MESSAGE_BODY_CHARS, orderMessageLimiter } from "./order-messages.js";
 import { planAccountNotification } from "./notify/items.js";
 import type { RateLimiter } from "./rate-limit.js";
@@ -393,6 +393,12 @@ function refuseIfChanged(chat: OfferChatSummary | null, { lastActivityAt }: Seen
   );
 }
 
+/** The same check for an offer, to run inside its transaction once it holds the chat's lock. */
+export function chatStillAsSeen(viewerId: string, lastActivityAt: number | null): StillAsSeen {
+  return async (db, { item_id, buyer_id }) =>
+    refuseIfChanged(await lockChat(db, { item_id, buyer_id }, viewerId), { lastActivityAt });
+}
+
 export async function sendOfferMessage(
   input: { offerId: string; senderId: string; body: string } & SeenChat,
   limiter: RateLimiter = orderMessageLimiter,
@@ -412,6 +418,7 @@ export async function offerInChat(p: {
   chatId: string;
   sellerId: string;
   amountCents: number;
+  stillAsSeen?: StillAsSeen;
 }): Promise<OfferRow> {
   const pair = await inTransaction((db) => pairOfChat(db, p.chatId, p.sellerId));
   return offerFromSeller({
@@ -419,6 +426,7 @@ export async function offerInChat(p: {
     buyerId: pair.buyer_id,
     sellerId: p.sellerId,
     amountCents: p.amountCents,
+    stillAsSeen: p.stillAsSeen,
   });
 }
 

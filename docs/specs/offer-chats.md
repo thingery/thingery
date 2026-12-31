@@ -62,8 +62,13 @@ the same limits and masking. They need an account's key or token.
 "Ask Thingery" reads and answers these chats too (`my_chats`, `get_chat`, `send_chat_message`). A
 message waits until the user approves its exact text, shown as the other party will read it. The
 approval sends it once, and only if nothing happened in the chat since the text was shown: a new
-message, an offer or an answer voids it. What the other party writes can never send anything. Offers
-can't be made or answered there yet.
+message, an offer or an answer voids it. What the other party writes can never send anything.
+
+Offers work the same way there (`send_offer`, `answer_offer`): making one, answering with another
+price, accepting, declining and withdrawing each wait on a card that states the price and what
+follows. The card is checked again inside the offer's own transaction, under the chat's lock, so it
+acts once. A buyer's card names the default saved address by label, city and country, and does nothing
+if that address changed. A seller is told only that the buyer has no address, never where they live.
 
 A missing chat, a malformed id and another party's chat are the same 404. A closed chat answers 409.
 

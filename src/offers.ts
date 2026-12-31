@@ -302,6 +302,10 @@ export async function notifyOfferEvent(p: {
 
 // --- Creation (buyer-initiated; PR 1a) --------------------------------------
 
+/** Throws when the chat moved on since the actor decided. Runs in the move's own transaction, under
+ *  the pair's lock, so two confirmations of one decision cannot both pass. */
+export type StillAsSeen = (db: PoolClient, pair: Pick<OfferRow, "item_id" | "buyer_id">) => Promise<void>;
+
 export interface CreateOfferInput {
   itemId: string;
   buyerId: string;
@@ -312,6 +316,7 @@ export interface CreateOfferInput {
    *  degrades gracefully: the offer stays pending and the seller is
    *  notified offer_received (address collected by the accept path). */
   shippingAddress?: ShippingAddress;
+  stillAsSeen?: StillAsSeen;
 }
 
 export interface CreateOfferResult {
@@ -379,6 +384,7 @@ export async function createOffer(input: CreateOfferInput): Promise<CreateOfferR
       input.itemId,
       input.buyerId,
     ]);
+    await input.stillAsSeen?.(db, { item_id: input.itemId, buyer_id: input.buyerId });
 
     // Anti-spam 2: max 5 offers per buyer per listing TOTAL — every row in
     // the chain (either author) counts, so a chain cannot exceed 5 hops.

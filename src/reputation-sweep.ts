@@ -45,6 +45,29 @@ const RULES: { name: string; sql: string }[] = [
           WHERE status IN ('revoked', 'unlinked')
             AND updated_at < now() - interval '180 days'`,
   },
+  {
+    // T1 containment amendment (THI-858, Part III §3.5): a set
+    // `suppress_until` deactivates automatically on expiry — the sweep
+    // stamps `cleared_at = suppress_until` for audit cleanliness, which
+    // frees the active-unique slot so claims are allowed again. The gate
+    // predicate already ignores expired rows; this stamps the audit field.
+    name: "reputation_suppression_expiry_stamp",
+    sql: `UPDATE seller_identity_suppressions
+             SET cleared_at = suppress_until, cleared_by = 'suppress_until_expiry'
+           WHERE cleared_at IS NULL
+             AND suppress_until IS NOT NULL
+             AND suppress_until <= now()`,
+  },
+  {
+    // Part III §3.5: cleared rows are pruned 180 days after `cleared_at`
+    // (aligned with the terminal-row precedent, riding the same sweep);
+    // active rows persist (indefinite by construction). Ids-only events
+    // remain the durable audit trail.
+    name: "reputation_suppression_cleared_180d",
+    sql: `DELETE FROM seller_identity_suppressions
+          WHERE cleared_at IS NOT NULL
+            AND cleared_at < now() - interval '180 days'`,
+  },
 ];
 
 /** Runs every rule once. Bounded, idempotent, safe at boot and to re-run;

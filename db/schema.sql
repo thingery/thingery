@@ -1698,10 +1698,23 @@ CREATE INDEX IF NOT EXISTS external_listings_source_observed_idx ON external_lis
 -- 3 s statement_timeout. Partial index keeps only active rows: probe cost
 -- is O(LIMIT), independent of the removed pile. Also serves the Phase C
 -- active→stale sweep. Keep both indexes: the non-partial one still serves
--- the stale→removed sweep (Phase D) and all-status observed_at lookups.
+-- all-status observed_at lookups, and Phase D's stale→removed sweep is
+-- already served in O(stale rows) by external_listings_status_category_idx
+-- (status equality is highly selective; the removed pile is never walked).
 CREATE INDEX IF NOT EXISTS external_listings_due_idx
   ON external_listings (source_id, observed_at)
   WHERE status = 'active';
+-- Phase E raw purge (raw JSONB stripped past the source's raw_retention_days,
+-- REGARDLESS of status): the raw <> '{}' predicate keeps only rows still
+-- carrying a payload, so purged shells leave the index immediately and the
+-- purge frontier stays tight — scan cost is O(un-purged rows), independent
+-- of the removed pile. Paired with the batched purge loop in
+-- src/external/sync-runner.ts: a single catch-up UPDATE over a multi-day
+-- un-purged backlog would exceed the pool's 3 s statement_timeout even with
+-- this index in place.
+CREATE INDEX IF NOT EXISTS external_listings_raw_unpurged_idx
+  ON external_listings (source_id, observed_at)
+  WHERE raw <> '{}'::jsonb;
 -- Dedup diagnostics (spec §4.1): same canonical URL re-observed under a new
 -- external_id. md5() keeps the btree entry bounded on long marketplace URLs.
 CREATE INDEX IF NOT EXISTS external_listings_source_url_idx ON external_listings (md5(source_url));

@@ -216,7 +216,7 @@ describe.skipIf(!available)("sync scheduler — engine (THI-3122 §3.3/§3.5)", 
   it("error outcomes never touch item rows; run outcome is error/partial accordingly", async () => {
     const f = await makeShop(validProfile(2, 60), 2);
     await enrollShops(db);
-    const r = await runShopSync(db, f.sellerId, "scheduled", { sdeps: sdeps((_i, call) => (call === 1 ? { kind: "error", detail: "timeout" } : { kind: "ok" })) });
+    const r = await runShopSync(db, f.sellerId, "scheduled", { sdeps: sdeps((item) => (item.id === f.itemIds[0] ? { kind: "error", detail: "timeout" } : { kind: "ok" })) });
     expect(r.outcome).toBe("partial");
     expect(r.errors).toBe(1);
     expect(await availOf(f.itemIds[0])).toBeNull(); // ERROR never writes (§3.1)

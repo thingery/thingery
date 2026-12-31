@@ -241,3 +241,122 @@ describe.skipIf(!available)("reputation schema — DDL guards (THI-859 spec §4.
     expect(ids.rowCount).toBe(0);
   });
 });
+
+// T1 containment amendment (THI-858; spec rev 4 Part III §3.2 — DDL guards):
+// the ops-held suppression table pins its platform CHECK to the
+// ReputationPlatform union (RC3), bounds reason_ref (RC3), and enforces at
+// most one ACTIVE suppression per (platform, external_user_id) — the slot
+// frees on clear, and re-suppression inserts a fresh row (§3.4 upsert shape).
+describe.skipIf(!available)("reputation schema — suppression DDL guards (Part III §3.2)", () => {
+  let db: pg.Client;
+  const runTag2 = crypto.randomBytes(4).toString("hex");
+
+  async function insertSuppression(over: Record<string, unknown> = {}): Promise<string> {
+    const row = {
+      platform: "vinted",
+      external_user_id: `ext-${runTag2}-s0`,
+      reason_ref: `case-${runTag2}`,
+      suppress_until: null as string | null,
+      created_by: "ops-actor-1",
+      ...over,
+    };
+    const r = await db.query<{ id: string }>(
+      `INSERT INTO seller_identity_suppressions
+         (platform, external_user_id, reason_ref, suppress_until, created_by)
+       VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+      [row.platform, row.external_user_id, row.reason_ref, row.suppress_until, row.created_by],
+    );
+    return r.rows[0].id;
+  }
+
+  beforeAll(async () => {
+    db = new pg.Client({ connectionString });
+    await db.connect();
+    await db.query(readFileSync(path.resolve(__dirname, "..", "db", "schema.sql"), "utf8"));
+  });
+
+  afterAll(async () => {
+    await db.query(`DELETE FROM seller_identity_suppressions WHERE external_user_id LIKE $1`,
+      [`ext-${runTag2}-%`]);
+    await db.end();
+  });
+
+  it("lands with defaults and re-applies idempotently", async () => {
+    const id = await insertSuppression({ external_user_id: `ext-${runTag2}-dflt` });
+    const row = await db.query<{ cleared_at: string | null; cleared_by: string | null }>(
+      `SELECT cleared_at, cleared_by FROM seller_identity_suppressions WHERE id = $1`, [id]);
+    expect(row.rows[0].cleared_at).toBeNull();
+    expect(row.rows[0].cleared_by).toBeNull();
+    await db.query(`DELETE FROM seller_identity_suppressions WHERE id = $1`, [id]);
+  });
+
+  it.each(["wallapop", "craigslist", ""])(
+    "rejects a platform outside the ReputationPlatform union (RC3): %s",
+    async (platform) => {
+      await expect(
+        insertSuppression({ platform, external_user_id: `ext-${runTag2}-plat` }),
+      ).rejects.toThrow();
+    },
+  );
+
+  it.each(["", "x".repeat(129)])(
+    "rejects an out-of-bounds reason_ref (RC3 length bound): %s",
+    async (reason) => {
+      await expect(
+        insertSuppression({ reason_ref: reason, external_user_id: `ext-${runTag2}-reason` }),
+      ).rejects.toThrow();
+    },
+  );
+
+  it("accepts the boundary reason_ref of exactly 128 chars", async () => {
+    const id = await insertSuppression({
+      reason_ref: "x".repeat(128),
+      external_user_id: `ext-${runTag2}-reason-ok`,
+    });
+    expect(id).toBeTruthy();
+    await db.query(`DELETE FROM seller_identity_suppressions WHERE id = $1`, [id]);
+  });
+
+  it("enforces at most one active suppression per identity; clear frees the slot (§3.4)", async () => {
+    const ext = `ext-${runTag2}-uniq`;
+    const first = await insertSuppression({ external_user_id: ext });
+    // Second active row on the same identity must fail (partial unique).
+    await expect(insertSuppression({ external_user_id: ext, reason_ref: `case-2-${runTag2}` }))
+      .rejects.toThrow();
+    // Suppressing a different platform for the same external id is independent.
+    const otherPlatform = await insertSuppression({
+      platform: "ebay",
+      external_user_id: ext,
+      reason_ref: `case-3-${runTag2}`,
+    });
+    expect(otherPlatform).toBeTruthy();
+    // Clear the first: the slot frees and a re-suppression is a fresh row (§3.4).
+    await db.query(
+      `UPDATE seller_identity_suppressions SET cleared_at = now(), cleared_by = 'ops-actor-2'
+        WHERE id = $1`, [first],
+    );
+    const resuppressed = await insertSuppression({ external_user_id: ext, reason_ref: `case-4-${runTag2}` });
+    expect(resuppressed).not.toBe(first);
+    // History: three rows for the vinted identity — one cleared, two… only one active.
+    const rows = await db.query(
+      `SELECT id, cleared_at FROM seller_identity_suppressions
+        WHERE platform = 'vinted' AND external_user_id = $1`, [ext],
+    );
+    expect(rows.rowCount).toBe(2);
+    const active = rows.rows.filter((r: { cleared_at: string | null }) => r.cleared_at === null);
+    expect(active).toHaveLength(1);
+    await db.query(
+      `DELETE FROM seller_identity_suppressions WHERE (platform = 'vinted' AND external_user_id = $1)
+        OR id = $2`, [ext, otherPlatform],
+    );
+  });
+
+  it("keeps suppress_until NULL indefinite and accepts a bounded expiry", async () => {
+    const id = await insertSuppression({
+      suppress_until: new Date(Date.now() + 86_400_000),
+      external_user_id: `ext-${runTag2}-until`,
+    });
+    expect(id).toBeTruthy();
+    await db.query(`DELETE FROM seller_identity_suppressions WHERE id = $1`, [id]);
+  });
+});

@@ -1938,6 +1938,29 @@ CREATE INDEX IF NOT EXISTS reputation_snapshots_identity_idx
 ALTER TABLE seller_external_identities
   ADD COLUMN IF NOT EXISTS external_ids JSONB NOT NULL DEFAULT '{}'::jsonb;
 
+-- T1 containment amendment (THI-858; spec rev 4 Part III §3.2 verbatim —
+-- docs/specs/external-seller-reputation.md): ops-held identity suppression
+-- checked at every claim gate (C1/C2/C3). Suppressed ⇒ refused, fail-closed;
+-- writes are ops/runbook-level (§3.4, §6 — no seller-facing or core-route
+-- path); the ids-only security events remain the audit trail (§4). Same
+-- protected-path gates as the reputation block above.
+CREATE TABLE IF NOT EXISTS seller_identity_suppressions (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  platform          TEXT NOT NULL CHECK (platform IN ('vinted', 'ebay')),  -- ReputationPlatform union; grows only by spec amendment (D5), CHECK amended in the same change
+  external_user_id  TEXT NOT NULL,     -- the suppressed identity (stored, never logged — §4.8 rule)
+  reason_ref        TEXT NOT NULL CHECK (char_length(reason_ref) BETWEEN 1 AND 128),  -- opaque ops case reference (ids/slugs only, no free text; length-bounded)
+  suppress_until    TIMESTAMPTZ,       -- NULL = indefinite until ops clears
+  created_by        TEXT NOT NULL,     -- ops actor reference (ids only)
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  cleared_at        TIMESTAMPTZ,
+  cleared_by        TEXT
+);
+-- at most one active suppression per identity
+CREATE UNIQUE INDEX IF NOT EXISTS seller_identity_suppressions_active_uniq
+  ON seller_identity_suppressions (platform, external_user_id) WHERE cleared_at IS NULL;
+CREATE INDEX IF NOT EXISTS seller_identity_suppressions_sweep_idx
+  ON seller_identity_suppressions (cleared_at) WHERE cleared_at IS NOT NULL;
+
 -- ============================================================================
 -- Price offers & counteroffers (THI-4931, PR 1a THI-4936; docs/specs/price-offers.md).
 -- Protected path: ships only in a PR stating the spec, the Security review

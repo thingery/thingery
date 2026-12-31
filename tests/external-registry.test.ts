@@ -98,24 +98,25 @@ describe("external registry — shape + provenance gate (spec §7.7)", () => {
 
 describe("external registry — §6 cadence/retention table pinned", () => {
   // Spec §6 verbatim: source → [revalidate_h, stale_after_h, remove_after_h,
-  // raw_retention_d, max_listings].
-  const EXPECTED: Record<string, [number, number, number, number, number]> = {
-    reverb: [24, 48, 168, 30, 5000],
+  // raw_retention_d, max_listings]. THI-6366 adds shell_retention_d (removed-
+  // shell purge horizon, default 180 — THI-6317 spec rev 2 PR1).
+  const EXPECTED: Record<string, [number, number, number, number, number, number]> = {
+    reverb: [24, 48, 168, 30, 5000, 180],
     // THI-6022: 53×500 → 16k run cap (schema ceiling) so per-run replenishment
     // can cover observed Mac-era churn (~7k demotions/run); was 18×385 → 6.9k.
     // THI-4858 follow-up computer categories ride the same cap: 71×500 → 16k.
     // EU cameras/watches/tablets: 83 queries at 200/query so every query is
     // reached inside the 16k run cap (at 500/query only the first ~32 ran).
-    ebay: [6, 24, 48, 7, 16000],
-    allegro: [24, 72, 168, 30, 2000],
-    marktplaats: [12, 48, 168, 30, 2000],
+    ebay: [6, 24, 48, 7, 16000, 180],
+    allegro: [24, 72, 168, 30, 2000, 180],
+    marktplaats: [12, 48, 168, 30, 2000, 180],
   };
 
   it("per-source cadence/staleness/removal/retention/caps match the spec table", () => {
-    for (const [key, [revalidate, stale, remove, retention, max]] of Object.entries(EXPECTED)) {
+    for (const [key, [revalidate, stale, remove, retention, max, shellRetention]] of Object.entries(EXPECTED)) {
       const s = getExternalSource(key)!;
-      expect([s.revalidate_hours, s.stale_after_hours, s.remove_after_hours, s.raw_retention_days, s.backfill.max_listings]).toEqual([
-        revalidate, stale, remove, retention, max,
+      expect([s.revalidate_hours, s.stale_after_hours, s.remove_after_hours, s.raw_retention_days, s.backfill.max_listings, s.shell_retention_days]).toEqual([
+        revalidate, stale, remove, retention, max, shellRetention,
       ]);
       expect(s.remove_after_hours).toBeGreaterThan(s.stale_after_hours);
     }
@@ -368,6 +369,39 @@ describe("external registry — T5 fail-closed loader", () => {
     const backfill = (raw6.reverb as Record<string, unknown>).backfill as Record<string, unknown>;
     backfill.max_listings = 99999; // > cap × queries
     expect(() => parseExternalRegistry(raw6)).toThrow(/max_listings/);
+  });
+
+  it("THI-6366 B1 clamp (binding, Security THI-6363): shell_retention_days outside [30, 3650] refuses the whole registry, with the clamp reason logged", () => {
+    // The Phase F shell purge is IRREVERSIBLE (a purged pile cannot be
+    // restored; re-listing resets first_seen_at). A typo'd 0/negative
+    // therefore must never load: the loader throws and NO source is served
+    // (no partial registry, T5). Each violation logs path + reason.
+    for (const [key, bad] of [
+      ["reverb", 0], // the exact one-keystroke typo B1 exists for
+      ["reverb", -5],
+      ["reverb", 29], // just below the clamp
+      ["ebay", 3651], // just above — unbounded-pile failure mode (THI-6313)
+      ["allegro", 0.5], // non-integer refused too
+    ] as const) {
+      const raw = base();
+      (raw[key] as Record<string, unknown>).shell_retention_days = bad;
+      expect(() => parseExternalRegistry(raw)).toThrow(/shell_retention_days/);
+      expect(() => parseExternalRegistry(raw)).toThrow(new RegExp(`${key}\\.shell_retention_days`)); // logged reason carries the path
+      // Sanity: the pristine file still loads — the refusal is caused by the mutation.
+      expect(() => parseExternalRegistry(base())).not.toThrow();
+    }
+
+    // Boundary values pass and surface verbatim on the source.
+    const low = base();
+    (low.reverb as Record<string, unknown>).shell_retention_days = 30;
+    expect(parseExternalRegistry(low).find((s) => s.key === "reverb")!.shell_retention_days).toBe(30);
+    const high = base();
+    (high.ebay as Record<string, unknown>).shell_retention_days = 3650;
+    expect(parseExternalRegistry(high).find((s) => s.key === "ebay")!.shell_retention_days).toBe(3650);
+    // Fractional values are refused (days are whole days).
+    const frac = base();
+    (frac.reverb as Record<string, unknown>).shell_retention_days = 179.5;
+    expect(() => parseExternalRegistry(frac)).toThrow(/shell_retention_days/);
   });
 
   it("rejects an unknown marketplace id and a non-whitelisted Browse filter (THI-4858: Browse silently falls back to EBAY_US / ignores unknown filters)", () => {

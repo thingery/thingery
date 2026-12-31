@@ -62,6 +62,14 @@ export interface ExternalSource {
   stale_after_hours: number;
   remove_after_hours: number;
   raw_retention_days: number;
+  /** Removed-shell retention (THI-6366 Phase F): a `removed` row is purged
+   *  IRREVERSIBLY once older than this many days (observed_at horizon).
+   *  Independent of raw_retention_days — that bounds payload weight, this
+   *  bounds ROWS. Optional: absent ⇒ the runner's 180d default. The loader
+   *  fail-closed clamps [30, 3650] (B1, binding Security THI-6363): a typo'd
+   *  0/negative must never be one keystroke from purging a source's entire
+   *  removed pile. */
+  shell_retention_days?: number;
   rate_limit_rps: number;
   /** Daily API call quota the source enforces (eBay Browse: calls per
    *  calendar day in `reset_timezone`). The runner counts its own calls

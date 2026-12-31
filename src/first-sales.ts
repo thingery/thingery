@@ -95,6 +95,38 @@ export async function waitsForSellerDetails(sellerId: string, db: Queryable = po
   return rows[0]?.waits === true;
 }
 
+/** When the buyer paid. The payment provider's limit for holding money counts
+ *  from here. The order's own date is a few hours earlier at most. */
+export const paidAtSql = (order: string) =>
+  `COALESCE((SELECT min(paid.created_at) FROM order_events paid
+      WHERE paid.order_id = ${order}.id AND paid.event_type = 'transition'
+        AND paid.from_status = 'pending' AND paid.to_status = 'sold'), ${order}.created_at)`;
+
+/** Money of a finished sale that nobody has received yet. */
+export const waitingMoneySql = (order: string) =>
+  `(${order}.status = 'payout_pending' AND ${order}.payment_mode = 'stripe'
+    AND ${order}.transfer_id IS NULL AND ${order}.refund_id IS NULL)`;
+
+/** The sale was marked to go back to the buyer: it must never be paid out,
+ *  even if the seller's details arrive a moment later. */
+export const markedForRefundSql = (order: string) =>
+  `EXISTS (SELECT 1 FROM order_events mark WHERE mark.dedupe_key = 'missing_details_refund:' || ${order}.id)`;
+
+/** Marks the sales whose seller ran out of time. The mark is written before
+ *  any money moves, and it is what stops a payout of the same sale. */
+export async function markOverdueForRefund(now: Date, cfg: OrderFlowConfig, db: Queryable = pool): Promise<void> {
+  await db.query(
+    `INSERT INTO order_events (order_id, event_type, actor_type, reason, dedupe_key)
+     SELECT o.id, 'missing_details_refund', 'system', 'the seller did not give their payout details in time',
+            'missing_details_refund:' || o.id
+       FROM orders o JOIN sellers s ON s.id = o.seller_id
+      WHERE ${waitingMoneySql("o")} AND ${needsDetailsSql("s")} AND NOT s.payouts_checking
+        AND ${paidAtSql("o")} <= $1::timestamptz - make_interval(days => $2)
+     ON CONFLICT (dedupe_key) DO NOTHING`,
+    [now, cfg.firstSales.refundDays],
+  );
+}
+
 export interface FirstSalesState {
   /** Where the seller lives, or null when we still have to ask. */
   country: string | null;

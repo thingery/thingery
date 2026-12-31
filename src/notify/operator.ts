@@ -38,6 +38,10 @@ import { notifyConfig } from "../config.js";
 
 export type OperatorAlertKind =
   | "stuck_money"
+  // docs/specs/sell-before-payout.md: money near the holding limit that a
+  // person has to decide on, and a refund that did not complete.
+  | "held_money_limit"
+  | "missing_details_refund_failed"
   | "stale_dispute"
   | "dispute_lost" // THI-1611 A2: chargeback lost/charge_refunded — order terminalized, release refused
   | "dead_letter"

@@ -579,6 +579,7 @@ const ORDER_REASON_TEXT: Record<string, string> = {
   seller_initiated_refund: "The seller initiated a refund",
   not_shipped_or_transit_issue:
     "The item was not shipped in time, or the shipment stalled in transit",
+  seller_not_payable: "The seller could not be paid in time, so you get your money back",
   dispute_released: "The dispute was resolved with the funds released to the seller",
 };
 
@@ -1149,7 +1150,11 @@ export function renderSellerOrderDelivered(p: OrderFacts & { disputeWindowHours:
 
 /** `seller.payout_waiting.v1` — a finished sale whose money waits for the
  *  seller's details. No amount, like the other payout reminders. */
-export function renderSellerPayoutWaiting(baseUrl?: string): RenderedEmail {
+export function renderSellerPayoutWaiting(
+  baseUrl?: string,
+  lastDays?: { itemTitle: string; refundOn: string },
+): RenderedEmail {
+  if (lastDays) return renderSellerPayoutLastDays(baseUrl, lastDays);
   const subject = "Money from your sale is waiting for you — Thingery";
   const paragraph =
     "Your sale is finished. Add your details to receive the money: it takes about 5 minutes, " +
@@ -1167,6 +1172,45 @@ export function renderSellerPayoutWaiting(baseUrl?: string): RenderedEmail {
       button: url ? { label: "Add your details", url } : undefined,
     }),
   };
+}
+
+/** The same notice in the last days before the money goes back to the buyer. */
+function renderSellerPayoutLastDays(
+  baseUrl: string | undefined,
+  { itemTitle, refundOn }: { itemTitle: string; refundOn: string },
+): RenderedEmail {
+  const until = formatDeadlineUtc(refundOn);
+  const paragraph =
+    `We hold the money from ${itemTitle} until ${until}. If your details are still missing then, ` +
+    "it goes back to the buyer and we can't pay you for this sale. Adding them takes about 5 minutes.";
+  const url = baseUrl ? `${baseUrl}${REQUIREMENTS_URL_PATH}` : "";
+  return {
+    subject: "Add your details to keep the money from your sale — Thingery",
+    text: `${paragraph}\n${url ? `\nAdd your details: ${url}\n` : ""}\n— ${CANONICAL_SENTENCE}\n`,
+    html: layoutHtml({
+      tag: "Action needed",
+      tone: "problem",
+      heading: "Add your details to keep this money.",
+      paragraph,
+      origin: baseUrl ?? "",
+      button: url ? { label: "Add your details", url } : undefined,
+    }),
+  };
+}
+
+/** `seller.payout_returned.v1` — the time to hold the money ran out. */
+export function renderSellerPayoutReturned(p: OrderFacts): RenderedEmail {
+  const paragraph =
+    "We could not hold the money any longer without the details needed to pay you, so it went back to the buyer. " +
+    "Add your details now to be paid for your other sales.";
+  return orderEmail({
+    subject: `The money went back to the buyer: ${p.itemTitle} — Thingery`,
+    intro: "We could not pay you for this sale:",
+    layout: { tag: "Refunded", tone: "problem", heading: "The money went back to the buyer.", paragraph },
+    facts: p,
+    outro: paragraph,
+    secondaryExtra: [payoutSetupLink(p)],
+  });
 }
 
 export function renderSellerOrderCancelledByBuyer(p: OrderFacts & { reason: string }): RenderedEmail {
@@ -1888,7 +1932,12 @@ export function renderOrderEmail(
     case "seller.order_delivered":
       return renderSellerOrderDelivered({ ...facts, disputeWindowHours: num("dispute_window_hours") ?? 48 });
     case "seller.payout_waiting":
-      return renderSellerPayoutWaiting(baseUrl);
+      return renderSellerPayoutWaiting(
+        baseUrl,
+        str("refund_on") ? { itemTitle: facts.itemTitle, refundOn: str("refund_on") ?? "" } : undefined,
+      );
+    case "seller.payout_returned":
+      return renderSellerPayoutReturned(facts);
     case "seller.order_cancelled_by_buyer":
       return renderSellerOrderCancelledByBuyer({ ...facts, reason: str("reason") ?? "" });
     case "seller.dispute_opened":
@@ -1991,6 +2040,8 @@ export function renderOrderEmail(
     // THI-1537 adds the bounce-suppression observability pair
     // (suppression_self / suppression_volume — src/webhooks-resend.ts).
     case "operator.stuck_money":
+    case "operator.held_money_limit":
+    case "operator.missing_details_refund_failed":
     case "operator.stale_dispute":
     case "operator.dispute_lost": // THI-1611 A2: lost chargeback — order refunded terminal, release refused
     case "operator.dead_letter":

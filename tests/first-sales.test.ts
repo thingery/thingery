@@ -20,7 +20,7 @@ import { emailAllowedByPrefs, parseNotificationPrefs } from "../src/notify/prefs
 import { renderOrderEmail } from "../src/notify/templates.js";
 import { quoteOfferFee } from "../src/offers.js";
 import { createOrder } from "../src/order-flow.js";
-import { runSweeps } from "../src/orders-sweep.js";
+import { attemptPayout, runSweeps } from "../src/orders-sweep.js";
 import { api } from "../src/routes.js";
 import { resolvePayoutCountry, setStripeForTests } from "../src/stripe.js";
 import { itemToPublic } from "../src/tools.js";
@@ -51,7 +51,7 @@ const ENV = {
 };
 
 it("with the flag off the SQL is the onboarded check alone", () => {
-  const off = { cardOnlyMode: true, firstSales: { enabled: false, maxSales: 3, maxCents: 1, alertDays: 1 } };
+  const off = { cardOnlyMode: true, firstSales: { enabled: false, maxSales: 3, maxCents: 1, alertDays: 1, refundDays: 90 } };
   expect(cardReadySql("s", { priceCents: "i.price_cents", currency: "i.currency" }, off)).toBe(
     "(s.stripe_account_id IS NOT NULL AND s.stripe_onboarded_at IS NOT NULL)",
   );
@@ -369,8 +369,178 @@ describe.skipIf(!available)("first sales (DB)", () => {
       expect(await reminders(31)).toHaveLength(3);
     });
 
+    it("reminds every day in the last 15 days, about the sale that runs out first", async () => {
+      const [later, first] = [await buy(await list(3000)), await buy(await list(2000))];
+      for (const order of [later, first]) await setStatus(order.id, "payout_pending");
+      const paid = async (order: { id: string }, days: number) => {
+        await pool.query("DELETE FROM order_events WHERE order_id = $1", [order.id]);
+        await pool.query("UPDATE orders SET created_at = now() - make_interval(days => $2) WHERE id = $1", [order.id, days]);
+      };
+      const reminders = async (days: number) => {
+        await paid(first, days);
+        await runSweeps(orderFlowConfig());
+        await runSweeps(orderFlowConfig());
+        return (await notices()).filter((notice) => notice.event_type === "seller.payout_waiting");
+      };
+      expect(await reminders(74)).toHaveLength(1); // the ordinary first one
+      expect(await reminders(75)).toHaveLength(2);
+      expect(await reminders(76)).toHaveLength(3);
+      const last = (await reminders(89)).at(-1)!;
+      expect(last.payload).toMatchObject({ order_id: first.id, amount_cents: 2000, sales: 1 });
+      const left = new Date(String(last.payload.refund_on)).getTime() - Date.now();
+      expect(left / 86_400_000).toBeCloseTo(1, 1);
+      const email = renderOrderEmail("seller.payout_waiting", last.payload, "http://site.test");
+      expect(email.text).toContain("it goes back to the buyer");
+      expect(email.html).toContain("http://site.test/order/payout-setup");
+    });
+
     it("cannot be turned off, like other notices about money", () => {
-      expect(emailAllowedByPrefs(parseNotificationPrefs({ transactional_orders: "none" }), "seller.payout_waiting.v1")).toBe(true);
+      for (const template of ["seller.payout_waiting.v1", "seller.payout_returned.v1"]) {
+        expect(emailAllowedByPrefs(parseNotificationPrefs({ transactional_orders: "none" }), template)).toBe(true);
+      }
+    });
+  });
+
+  describe("when the details never arrive", () => {
+    let refunds: { amount: number; key: string }[] = [];
+    let refundFails = false;
+    beforeEach(() => {
+      refunds = [];
+      refundFails = false;
+      setStripeForTests({
+        ...fakeStripe(),
+        refunds: {
+          create: async ({ amount }: { amount: number }, { idempotencyKey }: { idempotencyKey: string }) => {
+            if (refundFails) throw new Error("provider down");
+            refunds.push({ amount, key: idempotencyKey });
+            return { id: "re_1", amount };
+          },
+        },
+      } as unknown as Stripe);
+    });
+
+    /** A finished sale, paid this many days ago. */
+    const finished = async (daysAgo: number) => {
+      const order = await buy(await list());
+      await setStatus(order.id, "payout_pending");
+      await pool.query("UPDATE items SET status = 'sold' WHERE id = $1", [order.item_id]);
+      await pool.query(
+        `INSERT INTO order_events (order_id, event_type, from_status, to_status, actor_type, created_at)
+         VALUES ($1, 'transition', 'pending', 'sold', 'stripe', now() - make_interval(days => $2))`,
+        [order.id, daysAgo],
+      );
+      return order;
+    };
+    const read = async (id: string) =>
+      (
+        await pool.query<{ status: string; refund_id: string | null; transfer_id: string | null; item_status: string }>(
+          `SELECT o.status, o.refund_id, o.transfer_id, i.status AS item_status
+             FROM orders o JOIN items i ON i.id = o.item_id WHERE o.id = $1`,
+          [id],
+        )
+      ).rows[0];
+    const alerts = async (kind: string) =>
+      (await pool.query("SELECT 1 FROM email_outbox WHERE template LIKE $1", [`operator.${kind}%`])).rowCount;
+
+    it("gives the buyer everything back on day 90, once, and not on day 89", async () => {
+      const early = await finished(89);
+      const order = await finished(90);
+      await runSweeps(orderFlowConfig());
+      await runSweeps(orderFlowConfig());
+      expect(await read(early.id)).toMatchObject({ status: "payout_pending", refund_id: null });
+      // The buyer has the item, so it is not for sale again.
+      expect(await read(order.id)).toEqual({ status: "refunding", refund_id: "re_1", transfer_id: null, item_status: "sold" });
+      const total = order.price_cents + order.shipping_price_cents + order.buyer_protection_fee_cents;
+      expect(refunds).toEqual([{ amount: total, key: `refund:${order.id}` }]);
+    });
+
+    it("tells both what happened", async () => {
+      await runNotifyFanout(orderFlowConfig());
+      const order = await finished(90);
+      await runSweeps(orderFlowConfig());
+      await runNotifyFanout(orderFlowConfig());
+      const { rows } = await pool.query<{ event_type: string; recipient_id: string; payload: Record<string, unknown> }>(
+        "SELECT event_type, recipient_id, payload FROM notifications WHERE order_id = $1",
+        [order.id],
+      );
+      const told = (type: string) => rows.find((row) => row.event_type === type)!;
+      expect(told("buyer.refund_initiated").recipient_id).toBe(buyer);
+      expect(renderOrderEmail("buyer.refund_initiated", told("buyer.refund_initiated").payload, "http://site.test").text).toContain(
+        "The seller could not be paid in time",
+      );
+      expect(told("seller.payout_returned").recipient_id).toBe(seller);
+      expect(renderOrderEmail("seller.payout_returned", told("seller.payout_returned").payload, "http://site.test").text).toContain(
+        "went back to the buyer",
+      );
+    });
+
+    it("never pays a sale whose refund started, even if the details arrive in between", async () => {
+      const order = await finished(90);
+      refundFails = true;
+      await runSweeps(orderFlowConfig());
+      expect(await read(order.id)).toMatchObject({ status: "payout_pending", refund_id: null });
+      await onboard();
+      refundFails = false;
+      await expect(attemptPayout(order)).rejects.toThrow("refunded to the buyer");
+      await runSweeps(orderFlowConfig());
+      expect(transfers).toEqual([]);
+      expect(await read(order.id)).toMatchObject({ status: "refunding", refund_id: "re_1" });
+    });
+
+    it("records the refund when a chargeback gets in first, and asks for help", async () => {
+      const order = await finished(90);
+      setStripeForTests({
+        ...fakeStripe(),
+        refunds: {
+          create: async () => {
+            await pool.query("UPDATE orders SET status = 'disputed' WHERE id = $1", [order.id]);
+            return { id: "re_1", amount: 1 };
+          },
+        },
+      } as unknown as Stripe);
+      process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+      try {
+        await runSweeps(orderFlowConfig());
+      } finally {
+        delete process.env.OPERATOR_ALERT_EMAIL;
+      }
+      expect(await read(order.id)).toMatchObject({ status: "disputed", refund_id: "re_1" });
+      expect(await alerts("missing_details_refund_failed")).toBe(1);
+    });
+
+    it("pays the seller instead when the details arrive before the last day ends", async () => {
+      const order = await finished(91);
+      await onboard();
+      await runSweeps(orderFlowConfig());
+      expect(refunds).toEqual([]);
+      expect(transfers).toHaveLength(1);
+      expect((await read(order.id)).transfer_id).toBe("tr_1");
+    });
+
+    it.each(["payouts_checking = true", "payouts_blocked_at = now()"])(
+      "leaves it to a person, and says so in time, with %s",
+      async (state) => {
+        const order = await finished(76);
+        await pool.query(`UPDATE sellers SET ${state} WHERE id = $1`, [seller]);
+        process.env.OPERATOR_ALERT_EMAIL = "ops@t.dev";
+        try {
+          await runSweeps(orderFlowConfig());
+          expect(await alerts("held_money_limit")).toBe(1);
+          await pool.query("UPDATE order_events SET created_at = now() - interval '95 days' WHERE order_id = $1", [order.id]);
+          await runSweeps(orderFlowConfig());
+        } finally {
+          delete process.env.OPERATOR_ALERT_EMAIL;
+        }
+        expect(await alerts("held_money_limit")).toBe(1);
+        expect(refunds).toEqual([]);
+      },
+    );
+
+    it("does nothing with the feature off", async () => {
+      await finished(120);
+      process.env.SELL_BEFORE_PAYOUT = "";
+      await runSweeps(orderFlowConfig());
+      expect(refunds).toEqual([]);
     });
   });
 

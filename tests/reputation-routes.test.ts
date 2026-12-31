@@ -381,7 +381,7 @@ describe.skipIf(!available)("/api external seller reputation routes (THI-859 PR 
     const bads = [
       verdict({ snapshot: { ...verdict().snapshot, member_since: "2019-02-30" } }), // non-calendar day
       verdict({ snapshot: { ...verdict().snapshot, member_since: "2019-13-01" } }), // month 13
-      verdict({ snapshot: { ...verdict().snapshot, member_since: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10) } }), // future date
+      verdict({ snapshot: { ...verdict().snapshot, member_since: new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10) } }), // future date: tomorrow is within the clock skew just before midnight
       verdict({ snapshot: { ...verdict().snapshot, captured_at: "1994-12-31T23:59:59Z" } }), // below the 1995 floor
       verdict({ snapshot: { ...verdict().snapshot, captured_at: new Date(Date.now() + 3_600_000).toISOString() } }), // beyond the clock-skew ceiling
       verdict({ verified_at: "1994-12-31T23:59:59Z" }), // verdict timestamp below the floor

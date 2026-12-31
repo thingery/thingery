@@ -31,7 +31,7 @@ export const MAX_NEW_CHATS_PER_BUYER_PER_DAY = 10;
 export const MESSAGE_EMAIL_DELAY_MINUTES = 5;
 const PREVIEW_CHARS = 120;
 
-export type OfferChatErrorCode = "not_found" | "forbidden" | "rate_limited" | "validation";
+export type OfferChatErrorCode = "not_found" | "forbidden" | "rate_limited" | "validation" | "changed";
 
 export class OfferChatError extends Error {
   constructor(readonly code: OfferChatErrorCode, message: string) {
@@ -41,6 +41,8 @@ export class OfferChatError extends Error {
 }
 
 const NOT_FOUND = () => new OfferChatError("not_found", "Chat not found.");
+const OWN_LISTING = () => new OfferChatError("forbidden", "This is your own listing.");
+const NOT_FOR_SALE = () => new OfferChatError("forbidden", "This listing is no longer available.");
 
 type Party = "buyer" | "seller";
 
@@ -376,8 +378,23 @@ async function lockChat(db: PoolClient, pair: Pair, viewerId: string): Promise<O
   return rows[0] ? toSummary(rows[0], viewerId) : null;
 }
 
+/**
+ * How the chat stood when the sender decided on this text: its `last_activity_at` in milliseconds,
+ * or null for no chat. Given, the message goes only if nothing happened since, so it can't be sent
+ * twice nor answer something the sender has not seen.
+ */
+type SeenChat = { lastActivityAt?: number | null };
+
+function refuseIfChanged(chat: OfferChatSummary | null, { lastActivityAt }: SeenChat): void {
+  if (lastActivityAt === undefined || (chat?.last_activity_at.getTime() ?? null) === lastActivityAt) return;
+  throw new OfferChatError(
+    "changed",
+    "Something new happened in this chat, so this was not sent. Look at the chat before you answer.",
+  );
+}
+
 export async function sendOfferMessage(
-  input: { offerId: string; senderId: string; body: string },
+  input: { offerId: string; senderId: string; body: string } & SeenChat,
   limiter: RateLimiter = orderMessageLimiter,
 ): Promise<OfferChatMessage> {
   admitMessage(input.senderId, input.body, limiter);
@@ -385,6 +402,7 @@ export async function sendOfferMessage(
     const pair = await pairOfChat(db, input.offerId, input.senderId);
     const chat = await lockChat(db, pair, input.senderId);
     if (!chat) throw NOT_FOUND();
+    refuseIfChanged(chat, input);
     return addMessage(db, pair, chat, input);
   });
 }
@@ -409,7 +427,7 @@ export async function offerInChat(p: {
  * joins the chat they already have.
  */
 export async function messageSeller(
-  input: { itemId: string; buyerId: string; body: string },
+  input: { itemId: string; buyerId: string; body: string } & SeenChat,
   limiter: RateLimiter = orderMessageLimiter,
 ): Promise<{ chat_id: string; message: OfferChatMessage }> {
   admitMessage(input.buyerId, input.body, limiter);
@@ -419,20 +437,58 @@ export async function messageSeller(
       [input.itemId],
     );
     if (!rows[0]) throw new OfferChatError("not_found", "Item not found.");
-    if (rows[0].seller_id === input.buyerId) {
-      throw new OfferChatError("forbidden", "This is your own listing.");
-    }
+    if (rows[0].seller_id === input.buyerId) throw OWN_LISTING();
     const pair = { item_id: input.itemId, buyer_id: input.buyerId };
     const chat = await lockChat(db, pair, input.buyerId);
+    refuseIfChanged(chat, input);
     if (!chat) {
-      if (rows[0].status !== "active") {
-        throw new OfferChatError("forbidden", "This listing is no longer available.");
-      }
+      if (rows[0].status !== "active") throw NOT_FOR_SALE();
       await countNewChat(db, input.buyerId);
     }
     const message = await addMessage(db, pair, chat, { senderId: input.buyerId, body: input.body });
     return { chat_id: chat?.id ?? message.id, message };
   });
+}
+
+/** The item a buyer has no chat about yet, and who would answer: only what its public page shows. */
+export async function itemToAskAbout(
+  itemId: string,
+  buyerId: string,
+): Promise<{
+  to: string;
+  item_id: string;
+  item_title: string;
+  item_image: string | null;
+  price_cents: number;
+  currency: string;
+}> {
+  const { rows } = await pool.query<{
+    seller_id: string;
+    status: string;
+    title: string;
+    image: string | null;
+    price_cents: number;
+    currency: string;
+    display_name: string;
+    email: string | null;
+  }>(
+    `SELECT i.seller_id, i.status, i.title, i.images[1] AS image, i.price_cents, i.currency,
+            s.display_name, s.email
+       FROM items i JOIN sellers s ON s.id = i.seller_id WHERE i.id = $1`,
+    [itemId],
+  );
+  const item = rows[0];
+  if (!item) throw new OfferChatError("not_found", "Item not found.");
+  if (item.seller_id === buyerId) throw OWN_LISTING();
+  if (item.status !== "active") throw NOT_FOR_SALE();
+  return {
+    to: partyDisplayName(item.display_name, item.email),
+    item_id: itemId,
+    item_title: item.title,
+    item_image: item.image,
+    price_cents: item.price_cents,
+    currency: item.currency,
+  };
 }
 
 /** The daily cap on new chats, kept beside the daily cap on offers: one atomic conditional upsert. */

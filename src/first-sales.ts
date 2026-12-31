@@ -114,6 +114,9 @@ export const waitingMoneySql = (order: string) =>
 export const markedForRefundSql = (order: string) =>
   `EXISTS (SELECT 1 FROM order_events mark WHERE mark.dedupe_key = 'missing_details_refund:' || ${order}.id)`;
 
+/** With this many days left before the refund, the seller is reminded daily and sees the date. */
+export const LAST_DAYS = 15;
+
 /** Marks the sales whose seller ran out of time. The mark is written before
  *  any money moves, and it is what stops a payout of the same sale. */
 export async function markOverdueForRefund(now: Date, cfg: OrderFlowConfig, db: Queryable = pool): Promise<void> {
@@ -143,6 +146,8 @@ export interface FirstSalesState {
   /** Finished sales whose money waits for the seller's details. */
   waiting_sales: number;
   waiting_cents: number;
+  /** In the last days: the sale that runs out of time first, and when it goes back to the buyer. */
+  next_refund: { on: string; amount_cents: number } | null;
 }
 
 /** What the seller sees about their sales before payout setup. Null once they
@@ -159,14 +164,17 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
     sold_cents: number;
     waiting_sales: number;
     waiting_cents: number;
+    refund_on: Date | null;
+    refund_cents: number | null;
   }>(
     `SELECT ${onboardedSql("s")} AS onboarded,
             ${sellerCountrySql("s", cfg)} AS country,
             s.payouts_blocked_at IS NOT NULL AS blocked,
             s.payouts_checking AS checking,
-            t.sales, t.sold_cents, t.waiting_sales, t.waiting_cents
-       FROM sellers s,
-            LATERAL (
+            t.sales, t.sold_cents, t.waiting_sales, t.waiting_cents,
+            r.refund_on, r.refund_cents
+       FROM sellers s
+       CROSS JOIN LATERAL (
               SELECT count(*) FILTER (WHERE ${countsTowardsLimitSql("o")})::int AS sales,
                      COALESCE(sum(o.price_cents) FILTER (WHERE ${countsTowardsLimitSql("o")}), 0)::int AS sold_cents,
                      count(*) FILTER (WHERE o.status = 'payout_pending' AND o.transfer_id IS NULL)::int AS waiting_sales,
@@ -174,8 +182,16 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
                        FILTER (WHERE o.status = 'payout_pending' AND o.transfer_id IS NULL), 0)::int AS waiting_cents
                 FROM orders o
                WHERE o.seller_id = s.id AND o.payment_mode = 'stripe') t
+       LEFT JOIN LATERAL (
+              SELECT ${paidAtSql("o")} + make_interval(days => $2) AS refund_on,
+                     o.price_cents + o.shipping_price_cents AS refund_cents
+                FROM orders o
+               WHERE o.seller_id = s.id AND ${waitingMoneySql("o")} AND NOT ${markedForRefundSql("o")}
+                 AND ${needsDetailsSql("s")} AND NOT s.payouts_checking
+                 AND ${paidAtSql("o")} <= now() - make_interval(days => $2 - $3)
+               ORDER BY 1 LIMIT 1) r ON true
       WHERE s.id = $1`,
-    [sellerId],
+    [sellerId, cfg.firstSales.refundDays, LAST_DAYS],
   );
   const row = rows[0];
   if (!row || row.onboarded) return null;
@@ -188,5 +204,9 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
     cents_left: Math.max(0, cfg.firstSales.maxCents - row.sold_cents),
     waiting_sales: row.waiting_sales,
     waiting_cents: row.waiting_cents,
+    next_refund:
+      row.refund_on && row.refund_cents !== null
+        ? { on: row.refund_on.toISOString(), amount_cents: row.refund_cents }
+        : null,
   };
 }

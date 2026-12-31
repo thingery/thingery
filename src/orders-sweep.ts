@@ -30,10 +30,11 @@ import { processCarrierEvent } from "./webhooks-carrier.js";
 import { processStripeEvent, processStripeV2Notification } from "./webhooks-stripe.js";
 import { planAccountNotification } from "./notify/items.js";
 import { planOperatorAlert } from "./notify/operator.js";
-import { LAST_DAYS, planPayoutWaitingReminders } from "./notify/payout-waiting.js";
+import { planPayoutWaitingReminders } from "./notify/payout-waiting.js";
 import { notifyConfig } from "./config.js";
 import {
   firstSalesEnabled,
+  LAST_DAYS,
   markedForRefundSql,
   markOverdueForRefund,
   paidAtSql,

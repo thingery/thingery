@@ -473,6 +473,20 @@ describe.skipIf(!available)("first sales (DB)", () => {
       await expect(buy(await list())).resolves.toBeTruthy();
     });
 
+    it("shows the seller the first refund date in the last days, and only while they can prevent it", async () => {
+      const seen = async () => (await firstSalesState(seller))!.next_refund;
+      await finished(74);
+      expect(await seen()).toBeNull();
+      const first = await finished(80);
+      const next = (await seen())!;
+      expect(next.amount_cents).toBe(first.price_cents + first.shipping_price_cents);
+      expect((new Date(next.on).getTime() - Date.now()) / 86_400_000).toBeCloseTo(10, 1);
+      await pool.query("UPDATE sellers SET payouts_checking = true WHERE id = $1", [seller]);
+      expect(await seen()).toBeNull();
+      await pool.query("UPDATE sellers SET payouts_checking = false, payouts_blocked_at = now() WHERE id = $1", [seller]);
+      expect(await seen()).toBeNull();
+    });
+
     it("tells both what happened", async () => {
       await runNotifyFanout(orderFlowConfig());
       const order = await finished(90);

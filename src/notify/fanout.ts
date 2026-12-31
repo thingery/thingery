@@ -158,6 +158,13 @@ export function mapOrderEvent(
           sellerNotif(e, "seller.dispute_resolved", { outcome: "refunded" }),
         ];
       }
+      if (e.from_status === "payout_pending") {
+        // #20r: the seller never gave the details needed to pay them
+        return [
+          buyerNotif(e, "buyer.refund_initiated", true, { reason: "seller_not_payable" }),
+          sellerNotif(e, "seller.payout_returned"),
+        ];
+      }
       if (e.actor_type === "buyer")
         return [buyerNotif(e, "buyer.refund_initiated", true, { reason: "you_requested_refund" }), sellerNotif(e, "seller.order_cancelled_by_buyer", { reason: "buyer_requested_refund" })];
       if (e.actor_type === "seller") return [buyerNotif(e, "buyer.refund_initiated", true, { reason: "seller_initiated_refund" })];

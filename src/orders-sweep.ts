@@ -30,9 +30,16 @@ import { processCarrierEvent } from "./webhooks-carrier.js";
 import { processStripeEvent, processStripeV2Notification } from "./webhooks-stripe.js";
 import { planAccountNotification } from "./notify/items.js";
 import { planOperatorAlert } from "./notify/operator.js";
-import { planPayoutWaitingReminders } from "./notify/payout-waiting.js";
+import { LAST_DAYS, planPayoutWaitingReminders } from "./notify/payout-waiting.js";
 import { notifyConfig } from "./config.js";
-import { firstSalesEnabled, waitsForSellerDetails } from "./first-sales.js";
+import {
+  firstSalesEnabled,
+  markedForRefundSql,
+  markOverdueForRefund,
+  paidAtSql,
+  waitingMoneySql,
+  waitsForSellerDetails,
+} from "./first-sales.js";
 import { refundLabelLineForOrder } from "./fulfillment.js";
 import { reverseTransferForOrder } from "./reversal.js";
 import { getShippingProvider } from "./shipping/registry.js";
@@ -454,10 +461,14 @@ export async function attemptPayout(order: OrderRow): Promise<boolean> {
   // candidates are pre-filtered refund_id IS NULL, this re-read closes the
   // gap. Fail-safe refusal: the row stays put and the rule-4 alert path
   // surfaces it (payout_attempt_failed + rule 7 stuck-money).
-  const fresh = await pool.query<OrderRow>("SELECT * FROM orders WHERE id = $1", [order.id]);
+  const fresh = await pool.query<OrderRow & { marked_for_refund: boolean }>(
+    `SELECT o.*, ${markedForRefundSql("o")} AS marked_for_refund FROM orders o WHERE o.id = $1`,
+    [order.id],
+  );
   const row = fresh.rows[0];
   if (!row) throw new Error("inconsistent_state: order missing at payout");
   if (row.refund_id) throw new Error("inconsistent_state: refund-bearing order refused payout (THI-70 A1b / C1b)");
+  if (row.marked_for_refund) throw new Error("inconsistent_state: order is being refunded to the buyer");
   if (row.status !== "delivered" && row.status !== "payout_pending") {
     throw new Error(`inconsistent_state: order left payout-eligible status (${row.status})`);
   }
@@ -561,7 +572,7 @@ async function rule4(report: SweepReport, _cfg: OrderFlowConfig, now: Date) {
   }
 
   const pending = await pool.query<OrderRow>(
-    "SELECT * FROM orders WHERE status = 'payout_pending' AND payment_mode = 'stripe' AND transfer_id IS NULL AND refund_id IS NULL",
+    `SELECT o.* FROM orders o WHERE ${waitingMoneySql("o")} AND NOT ${markedForRefundSql("o")}`,
   );
   for (const order of pending.rows) {
     try {
@@ -1206,6 +1217,102 @@ async function rule14(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
   report["14-payout-waiting"].acted += await planPayoutWaitingReminders(cfg, now);
 }
 
+// --- Rule 15: the seller never gave their details and the time to hold the
+// money ran out → back to the buyer (docs/specs/sell-before-payout.md). The
+// mark comes first and rule 4 never pays a marked sale, so a sale cannot be
+// both paid and refunded even if this stops halfway. Marked sales are retried
+// until the refund lands, with the feature on or off.
+async function rule15(report: SweepReport, cfg: OrderFlowConfig, now: Date) {
+  open(report, "15-missing-details");
+  if (firstSalesEnabled(cfg)) {
+    await markOverdueForRefund(now, cfg);
+    await alertHeldBySeller(cfg, now);
+  }
+  const { rows } = await pool.query<OrderRow>(
+    `SELECT o.* FROM orders o WHERE ${waitingMoneySql("o")} AND ${markedForRefundSql("o")} ORDER BY o.created_at`,
+  );
+  for (const order of rows) {
+    let refund: OrderRefund | null = null;
+    try {
+      refund = await refundFirst(order);
+      const next = await applyTransition({
+        orderId: order.id,
+        trigger: "seller_details_missing",
+        actor: SYSTEM,
+        reason: "the seller did not give their payout details in time",
+        dedupeKey: `sweep:15:${order.id}`,
+        ...(refund.id ? { sets: { refund_id: refund.id } } : {}),
+      });
+      await settleNothingDueRefund(next, refund);
+      tally(report, "15-missing-details", "acted");
+    } catch (err) {
+      if (err instanceof IllegalTransitionError) tally(report, "15-missing-details", "skipped");
+      else {
+        console.error(`[sweep:15] order ${order.id}:`, err);
+        tally(report, "15-missing-details", "errored");
+      }
+      if (refund?.id) await keepRefundId(order.id, refund.id);
+      await alertRefundNotRecorded(order, refund?.id ?? null);
+    }
+  }
+}
+
+/** A chargeback got in first: the order still has to say that the buyer was
+ *  refunded, so nobody releases the money to the seller later. */
+async function keepRefundId(orderId: string, refundId: string): Promise<void> {
+  await pool.query("UPDATE orders SET refund_id = $2 WHERE id = $1 AND status = 'disputed' AND refund_id IS NULL", [
+    orderId,
+    refundId,
+  ]);
+}
+
+/** A refund that failed, or that a chargeback overtook, needs a person: the
+ *  provider's limit for holding the money is close. */
+async function alertRefundNotRecorded(order: OrderRow, refundId: string | null): Promise<void> {
+  await planOperatorAlert({
+    kind: "missing_details_refund_failed",
+    ref: `missingdetails:${order.id}`,
+    subject: `Refund to the buyer needs attention: order ${order.id} — Thingery`,
+    payload: {
+      title: "A sale whose seller never gave payout details could not be refunded",
+      lines: [
+        `Order: ${order.id}`,
+        refundId ? `Refund: ${refundId} (issued, but the order changed meanwhile)` : "Refund: not issued, it is tried again on every sweep",
+        "Action: check the payment and the order. The seller is not paid for this sale",
+      ],
+    },
+  }).catch((err) => console.error(`[sweep:15] alert for order ${order.id}:`, err));
+}
+
+/** Money that cannot go to the seller yet and that this rule leaves alone: the
+ *  account was rejected, or its details are being checked. A person decides. */
+async function alertHeldBySeller(cfg: OrderFlowConfig, now: Date): Promise<void> {
+  const { rows } = await pool.query<{ id: string; blocked: boolean; limit_at: Date }>(
+    `SELECT o.id, s.payouts_blocked_at IS NOT NULL AS blocked,
+            ${paidAtSql("o")} + make_interval(days => $2) AS limit_at
+       FROM orders o JOIN sellers s ON s.id = o.seller_id
+      WHERE ${waitingMoneySql("o")} AND (s.payouts_blocked_at IS NOT NULL OR s.payouts_checking)
+        AND ${paidAtSql("o")} <= $1::timestamptz - make_interval(days => $2 - $3)`,
+    [now, cfg.firstSales.refundDays, LAST_DAYS],
+  );
+  for (const row of rows) {
+    await planOperatorAlert({
+      kind: "held_money_limit",
+      ref: `heldlimit:${row.id}`,
+      subject: `Held money near its limit: order ${row.id} — Thingery`,
+      payload: {
+        title: "Money of a finished sale is close to the holding limit",
+        lines: [
+          `Order: ${row.id}`,
+          `Seller: ${row.blocked ? "payouts blocked" : "details being checked"}`,
+          `Limit: ${row.limit_at.toISOString()}`,
+          "Action: pay the seller or refund the buyer before the limit. Nothing happens on its own",
+        ],
+      },
+    });
+  }
+}
+
 /** One pass of every rule. A rule failure never blocks the others. */
 export async function runSweeps(cfg: OrderFlowConfig = orderFlowConfig(), now: Date = new Date()): Promise<SweepReport> {
   const report: SweepReport = {};
@@ -1213,7 +1320,7 @@ export async function runSweeps(cfg: OrderFlowConfig = orderFlowConfig(), now: D
     ["1", rule1], ["2", rule2], ["2b", rule2b], ["3", rule3], ["4", rule4],
     ["5", rule5], ["6", rule6], ["7", rule7], ["8", rule8], ["9", rule9], ["10", rule10],
     ["11", rule11], ["12", rule12], ["13", rule13],
-    ["14", rule14],
+    ["15", rule15], ["14", rule14], // refunds first: no reminder about money that just went back
   ];
   for (const [name, fn] of rules) {
     try {

@@ -135,6 +135,7 @@ export const MONEY_EVENT_TYPES: ReadonlySet<string> = new Set([
   "seller.payout_requirements",
   // Money of a finished sale that cannot be sent without the seller's details.
   "seller.payout_waiting",
+  "seller.payout_returned",
 ]);
 
 /** The policy class of an event type (or outbox template key, with or

@@ -108,6 +108,7 @@ export interface OrderFlowConfig {
     maxSales: number;     // SELL_BEFORE_PAYOUT_MAX_SALES (default 3)
     maxCents: number;     // SELL_BEFORE_PAYOUT_MAX_CENTS (default 15000)
     alertDays: number;    // SELL_BEFORE_PAYOUT_ALERT_DAYS (default 45)
+    refundDays: number;   // SELL_BEFORE_PAYOUT_REFUND_DAYS (default 90), from the payment
   };
   // THI-2294 SB-1 (seller-balance spec §S1/§S10): `dashboard: none` account
   // creation + manual payouts behind a deployment flag — same posture as
@@ -572,6 +573,7 @@ export function orderFlowConfig(): OrderFlowConfig {
       maxSales: envInt("SELL_BEFORE_PAYOUT_MAX_SALES", 3),
       maxCents: envInt("SELL_BEFORE_PAYOUT_MAX_CENTS", 15000),
       alertDays: envInt("SELL_BEFORE_PAYOUT_ALERT_DAYS", 45),
+      refundDays: envInt("SELL_BEFORE_PAYOUT_REFUND_DAYS", 90),
     },
     sellerManualPayouts,
     payout,

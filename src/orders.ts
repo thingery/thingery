@@ -68,6 +68,7 @@ export type TransitionTrigger =
   | "admin_release" // #19/#19b
   | "dispute_autoresolve" // #18b — never-shipped automation (rev 3 §11.3)
   | "transfer_paid" // #20
+  | "seller_details_missing" // #20r — the seller could not be paid in time (sell-before-payout spec)
   | "refund_confirmed"; // #21
 
 export const ORDER_STATUSES: readonly OrderStatus[] = [
@@ -209,6 +210,10 @@ export const TRANSITIONS: readonly TransitionSpec[] = [
   { id: "19", from: ["disputed"], to: "payout_pending", trigger: "admin_release", actors: ["admin"], mode: "stripe" },
   { id: "19b", from: ["disputed"], to: "completed", trigger: "admin_release", actors: ["admin"], mode: "off_platform" },
   { id: "20", from: ["payout_pending"], to: "paid_out", trigger: "transfer_paid", actors: ["stripe"], mode: "stripe" },
+  // #20r (docs/specs/sell-before-payout.md): the seller never gave the details
+  // needed to pay them, so the buyer gets the money back. The buyer keeps the
+  // item, so it is not listed again.
+  { id: "20r", from: ["payout_pending"], to: "refunding", trigger: "seller_details_missing", actors: ["system"], mode: "stripe" },
   { id: "21", from: ["refunding"], to: "refunded", trigger: "refund_confirmed", actors: ["stripe"], mode: "stripe" },
   // #22: a chargeback disputes from ANY non-terminal state except refunding
   // (a refund already in flight is the correct chargeback remedy — F3).

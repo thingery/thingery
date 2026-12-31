@@ -6,15 +6,12 @@
 
 import { notifyConfig, orderFlowConfig, type OrderFlowConfig } from "../config.js";
 import { pool } from "../db.js";
-import { firstSalesEnabled, markedForRefundSql, needsDetailsSql, paidAtSql, waitingMoneySql } from "../first-sales.js";
+import { firstSalesEnabled, LAST_DAYS, markedForRefundSql, needsDetailsSql, paidAtSql, waitingMoneySql } from "../first-sales.js";
 import { planAccountNotification } from "./items.js";
 import { renderSellerPayoutWaiting } from "./templates.js";
 
 /** Days after the first finished sale. */
 export const REMINDER_DAYS = [0, 3, 7, 14, 30] as const;
-
-/** With this many days left before the refund, the reminder is daily. */
-export const LAST_DAYS = 15;
 
 const DAY = 86_400_000;
 

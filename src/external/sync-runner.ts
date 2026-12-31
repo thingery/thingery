@@ -340,12 +340,31 @@ export async function runExternalSync(
     details.transitions.to_removed_ttl = removed.rowCount ?? 0;
 
     // Phase E — raw purge past retention, REGARDLESS of status (T4).
-    const purge = await db.query(
-      `UPDATE external_listings SET raw = '{}'::jsonb
-       WHERE source_id = $1 AND raw <> '{}'::jsonb AND observed_at < $2::timestamptz - make_interval(days => $3)`,
-      [sourceKey, now(), src.raw_retention_days],
-    );
-    details.purge.raw_purged = purge.rowCount ?? 0;
+    // Batched: the un-purged frontier can hold days of backlog (a run that
+    // dies upstream skips this phase entirely), and one catch-up UPDATE over
+    // that backlog would exceed the pool's 3 s statement_timeout even with
+    // external_listings_raw_unpurged_idx serving the predicate. Batches of
+    // PURGE_BATCH drain oldest-first; each statement stays O(batch). Loop
+    // terminates because every batch strictly shrinks the candidate set
+    // (purged rows no longer satisfy raw <> '{}').
+    const PURGE_BATCH = 5000;
+    let raw_purged = 0;
+    for (;;) {
+      const purge = await db.query(
+        `UPDATE external_listings SET raw = '{}'::jsonb
+         WHERE id IN (
+           SELECT id FROM external_listings
+           WHERE source_id = $1 AND raw <> '{}'::jsonb
+             AND observed_at < $2::timestamptz - make_interval(days => $3)
+           ORDER BY observed_at ASC
+           LIMIT $4
+         )`,
+        [sourceKey, now(), src.raw_retention_days, PURGE_BATCH],
+      );
+      raw_purged += purge.rowCount ?? 0;
+      if ((purge.rowCount ?? 0) < PURGE_BATCH) break;
+    }
+    details.purge.raw_purged = raw_purged;
 
     // State snapshot (counts only — T4).
     const state = await db.query<{ status: string; n: string }>(

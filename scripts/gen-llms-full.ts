@@ -1,0 +1,296 @@
+// THI-6350: generates the expanded llms-full.txt companions of /llms.txt —
+// public/llms-full.txt.express (flag off, Stripe-managed payouts) and
+// public/llms-full.txt.balance (flag on, seller balances), the same two
+// deployment modes src/llms-txt.ts serves /llms.txt from (THI-2294 SB-10).
+//
+// Each file is the byte-identical base llms.txt variant followed by three
+// generated sections, every one derived from the ONE source of truth (never a
+// hand-maintained copy, same posture as scripts/gen-tool-docs.ts and
+// src/openapi-bridge.ts):
+//
+//   ## Full MCP tool JSON schemas — the registry's zod input shapes, converted
+//      with z.toJSONSchema (io:"input", what a caller sends), in registration
+//      order; mode-selected exactly like the deployment registers them.
+//   ## Complete category taxonomy — the category registry seed parsed out of
+//      db/schema.sql (descriptions, parents, aliases, declared attribute
+//      fields; the same rows describe_category serves live).
+//   ## Order state machine — src/orders.ts TRANSITIONS, the authoritative
+//      table order status changes are validated against.
+//
+// The committed files are drift-pinned in tests/llms-full-txt-serving.test.ts:
+// it fails when a tool, category seed row or transition changes without
+// regenerating (npm run docs:llms-full).
+
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+
+import {
+  collectTools,
+  collectToolsManualPayouts,
+} from "./gen-tool-docs.js";
+import { ORDER_STATUSES, TERMINAL_STATUSES, TRANSITIONS } from "../src/orders.js";
+import { PROTECTED_TOOLS, SESSION_ONLY_TOOLS } from "../src/tools.js";
+
+type ToolConfig = {
+  title?: string;
+  description?: string;
+  inputSchema?: Record<string, z.ZodType>;
+};
+
+type ToolMap = Map<string, ToolConfig>;
+
+type CategorySeed = {
+  name: string;
+  description: string;
+  attributeDefinitions: unknown[];
+  parent: string | null;
+  aliases: string[];
+};
+
+type LlmsMode = "express" | "balance";
+
+const publicDir = new URL("../public/", import.meta.url);
+
+// ---------------------------------------------------------------------------
+// Category seed parsing (db/schema.sql). The seed is one INSERT ... VALUES
+// block: ('name', 'description', '<json array>', 'parent'|NULL, '{a,b}'::text[]).
+// Rows carry SQL comments between them; attribute JSON may span lines. A small
+// scanner honours single-quote escaping (''), so no regex over trust.
+
+function parseCategories(): CategorySeed[] {
+  const sql = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8");
+  const insertAt = sql.indexOf("INSERT INTO categories");
+  if (insertAt < 0) throw new Error("db/schema.sql: no INSERT INTO categories found");
+  const valuesAt = sql.indexOf("VALUES", insertAt);
+  const endAt = sql.indexOf(") AS s(", valuesAt);
+  if (valuesAt < 0 || endAt < 0) throw new Error("db/schema.sql: cannot bracket the category VALUES block");
+  const block = sql
+    .slice(valuesAt + "VALUES".length, endAt)
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("--"))
+    .join("\n");
+
+  const rows: string[][] = [];
+  let depth = 0;
+  let field = "";
+  let row: string[] = [];
+  let inString = false;
+  for (let i = 0; i < block.length; i++) {
+    const ch = block[i];
+    if (inString) {
+      if (ch === "'" && block[i + 1] === "'") {
+        field += "'";
+        i++;
+      } else if (ch === "'") {
+        inString = false;
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inString = true;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      if (depth === 1) {
+        row = [];
+        field = "";
+        continue;
+      }
+    }
+    if (ch === ")") {
+      depth--;
+      if (depth === 0) {
+        row.push(field.trim());
+        rows.push(row);
+        row = [];
+        field = "";
+        continue;
+      }
+    }
+    if (ch === "," && depth === 1) {
+      row.push(field.trim());
+      field = "";
+      continue;
+    }
+    if (depth >= 1) field += ch;
+  }
+
+  const cast = (raw: string) => raw.replace(/::text(\[\])?$/, "").trim();
+  const parseAliases = (raw: string): string[] => {
+    const inner = cast(raw).replace(/^\{/, "").replace(/\}$/, "").trim();
+    if (!inner) return [];
+    return inner.split(",").map((a) => a.trim().replace(/^"(.*)"$/, "$1"));
+  };
+
+  return rows.map((row) => {
+    if (row.length !== 5) throw new Error(`db/schema.sql: category row with ${row.length} fields (want 5)`);
+    const [name, description, attrJson, parent, aliases] = row;
+    const parentRaw = cast(parent);
+    return {
+      name,
+      description,
+      attributeDefinitions: JSON.parse(attrJson) as unknown[],
+      parent: parentRaw === "NULL" || parentRaw === "" ? null : parentRaw,
+      aliases: parseAliases(aliases),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Section renderers.
+
+const GEN_NOTE =
+  "Generated by scripts/gen-llms-full.ts from the tool registry (src/tools.ts), the category " +
+  "seed (db/schema.sql) and the order state machine (src/orders.ts). Do not edit by hand — " +
+  "run `npm run docs:llms-full` after changing any of them.";
+
+function jsonSchemaFor(tool: ToolConfig): Record<string, unknown> {
+  // io:"input" = the arguments a caller sends; "any" keeps zod-only types
+  // representable (same conversion the docs site's tool pages use).
+  return z.toJSONSchema(z.object(tool.inputSchema ?? {}), { io: "input", unrepresentable: "any" }) as Record<
+    string,
+    unknown
+  >;
+}
+
+function accessLabel(name: string): string {
+  if (SESSION_ONLY_TOOLS.has(name)) {
+    return "session auth — callable only with a thgs_ web-login session bearer, never with an API key or OAuth token";
+  }
+  if (PROTECTED_TOOLS.has(name)) {
+    return "seller auth — anonymous calls get the method-aware 401 challenge (RFC 6750 + RFC 9728); send a thg_ API key or thgo_ OAuth bearer";
+  }
+  return "public — no credential needed";
+}
+
+function effectLabel(tool: ToolConfig): string {
+  const annotations = (tool as { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }).annotations;
+  if (annotations?.readOnlyHint) return "read-only";
+  if (annotations?.destructiveHint) return "writes, cannot be undone";
+  return "writes";
+}
+
+function renderToolSchemasSection(tools: ToolMap): string {
+  const lines: string[] = [
+    "## Full MCP tool JSON schemas",
+    "",
+    "Machine-readable companion to the `## MCP tools` prose above: the exact input JSON Schema every tool",
+    "validates its `arguments` object against on POST /mcp (JSON-RPC `tools/list` returns the same schemas).",
+    "Only arguments are typed; every tool returns a CallToolResult whose text blocks carry the payload shown",
+    "in the prose sections. In-band tool errors come back as HTTP 200 with an `{error, code}` body so agents",
+    "can read them; auth-class failures are 401/429/413/400. Prices are integer cents everywhere.",
+    "",
+  ];
+  for (const [name, tool] of tools) {
+    lines.push(`### \`${name}\``, "", `- Access: ${accessLabel(name)}`, `- Effect: ${effectLabel(tool)}`);
+    if (tool.title) lines.push(`- Title: ${tool.title}`);
+    if (tool.description) lines.push("", tool.description.trim());
+    lines.push("", "Input schema:", "", "```json", JSON.stringify(jsonSchemaFor(tool), null, 2), "```", "");
+  }
+  return lines.join("\n");
+}
+
+function renderCategoryTaxonomySection(categories: CategorySeed[]): string {
+  const byName = new Map(categories.map((c) => [c.name, c]));
+  const childrenOf = (name: string) => categories.filter((c) => c.parent === name).map((c) => c.name);
+  const departments = categories.filter((c) => c.parent === null && childrenOf(c.name).length > 0).map((c) => c.name);
+  const lines: string[] = [
+    "## Complete category taxonomy",
+    "",
+    "The full category registry seed (the same rows `describe_category` serves live, with parent, children,",
+    "aliases, declared attribute fields and rolled-up counts). Two-level tree over these departments:",
+    departments.join(", ") +
+      "; `sneakers` is the one sanctioned depth-3 edge (under `shoes`). Assign the most specific leaf you can —",
+    "a department alone is a valid assignment meaning \"leaf unspecified\". Every category filter is",
+    "subtree-wide: it matches the slug plus every descendant. Writes resolve aliases to the canonical slug",
+    "and report the resolution in a `note`; declared attribute fields are validated on create_listing, while",
+    "undeclared keys pass through unvalidated and stay searchable via attribute filters.",
+    "",
+  ];
+  for (const c of categories) {
+    const kind = c.parent === null ? (childrenOf(c.name).length > 0 ? "department" : "department (leaf-dept)") : "leaf";
+    lines.push(`### \`${c.name}\` (${kind}${c.parent ? ` — parent: \`${c.parent}\`` : " — parent: none"})`, "");
+    lines.push(c.description);
+    const children = childrenOf(c.name);
+    if (children.length > 0) lines.push("", `Children: ${children.map((n) => `\`${n}\``).join(", ")}`);
+    if (c.aliases.length > 0) lines.push("", `Aliases: ${c.aliases.map((a) => `\`${a}\``).join(", ")}`);
+    if (c.attributeDefinitions.length > 0) {
+      lines.push("", "Declared attribute fields:", "", "```json", JSON.stringify(c.attributeDefinitions, null, 2), "```");
+    }
+    lines.push("");
+  }
+  const orphans = categories.filter((c) => c.parent !== null && !byName.has(c.parent!));
+  if (orphans.length > 0) throw new Error(`category seed rows with unknown parent: ${orphans.map((c) => c.name).join(", ")}`);
+  return lines.join("\n");
+}
+
+function renderOrderStateMachineSection(): string {
+  const statuses = ORDER_STATUSES.map((s) => (TERMINAL_STATUSES.includes(s) ? `\`${s}\` *(terminal)*` : `\`${s}\``));
+  const lines: string[] = [
+    "## Order state machine",
+    "",
+    "The authoritative transition table (src/orders.ts `TRANSITIONS`): an order's status is only ever changed",
+    "by one of these transitions — anything else is rejected. Payment modes: `stripe` (platform Checkout with",
+    "buyer protection; needs payments enabled and the seller payout-ready) and `off_platform` (the parties",
+    "settle payment themselves; Thingery tracks the order only — refused on card-only deployments for new",
+    "orders). `item becomes` is the items.status side effect applied in the same transaction.",
+    "",
+    "Statuses: " + statuses.join(", ") + ".",
+    "",
+    "| # | from | to | trigger | actors | mode | item becomes |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+  ];
+  for (const t of TRANSITIONS) {
+    const from = t.from.length === 0 ? "*(none — creates the order)*" : t.from.map((s) => `\`${s}\``).join("/");
+    const to = t.to === "pre_dispute" ? "`pre_dispute` *(restores the recorded pre-dispute status)*" : `\`${t.to}\``;
+    lines.push(
+      `| ${t.id} | ${from} | ${to} | \`${t.trigger}\` | ${t.actors.map((a) => `\`${a}\``).join(", ")} | ${t.mode ?? "—"} | ${t.itemStatus ?? "—"} |`,
+    );
+  }
+  lines.push("", GEN_NOTE, "");
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Per-mode assembly. The base llms.txt variant must survive byte-identical as
+// the prefix (pinned in tests) — the expansion appends, it never mutates.
+
+export function renderLlmsFull(mode: LlmsMode): string {
+  const base = readFileSync(new URL(`llms.txt.${mode}`, publicDir), "utf8");
+  const tools = mode === "balance" ? collectToolsManualPayouts() : collectTools();
+  if (tools.size === 0) throw new Error("tool registry captured nothing");
+  const categories = parseCategories();
+  if (categories.length === 0) throw new Error("category seed parsed nothing");
+  const full = [
+    base.trimEnd(),
+    "",
+    "---",
+    "",
+    "<!-- Everything below is the generated expansion (THI-6350). Base copy above is byte-identical to /llms.txt. -->",
+    "",
+    renderToolSchemasSection(tools),
+    renderCategoryTaxonomySection(categories),
+    renderOrderStateMachineSection(),
+  ];
+  return full.join("\n");
+}
+
+export function renderLlmsFullExpress(): string {
+  return renderLlmsFull("express");
+}
+
+export function renderLlmsFullBalance(): string {
+  return renderLlmsFull("balance");
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  for (const mode of ["express", "balance"] as const) {
+    const path = `llms-full.txt.${mode}`;
+    writeFileSync(new URL(path, publicDir), renderLlmsFull(mode));
+    console.log(`wrote public/${path}`);
+  }
+}

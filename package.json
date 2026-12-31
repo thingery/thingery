@@ -55,6 +55,7 @@
     "backfill:external-images": "tsx scripts/backfill-external-images.ts",
     "remap:external-conditions": "tsx scripts/remap-external-conditions.ts",
     "docs:tools": "tsx scripts/gen-tool-docs.ts",
+    "docs:llms-full": "tsx scripts/gen-llms-full.ts",
     "openapi:lint": "tsx scripts/gen-openapi-doc.ts && redocly lint --extends recommended .openapi-bridge.json",
     "gen:mcpb-manifest": "tsx scripts/gen-mcpb-manifest.ts",
     "build:mcpb": "npm run gen:mcpb-manifest && node scripts/pack-mcpb.mjs",

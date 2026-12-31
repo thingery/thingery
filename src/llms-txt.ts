@@ -12,6 +12,13 @@
 // orderFlowConfig), so the selection follows the deployment env without a
 // rebuild. Registered in src/index.ts before the static mount — the route
 // owns /llms.txt; the variant files stay plain statics for byte-parity tests.
+//
+// THI-6350: /llms-full.txt is the expanded companion (base variant byte-
+// identical as the prefix, then generated sections: full MCP tool JSON
+// schemas, the complete category taxonomy and the order state machine — see
+// scripts/gen-llms-full.ts). Same two repo variants, same flag-selected
+// serving so no surface is aspirational in either payout mode; same caching
+// and pre-static-mount registration.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -36,6 +43,20 @@ function variants(): Record<LlmsMode, string> {
   return cache;
 }
 
+type FullLlmsMode = Record<LlmsMode, string>;
+
+let fullCache: FullLlmsMode | null = null;
+
+function fullVariants(): FullLlmsMode {
+  if (!fullCache) {
+    fullCache = {
+      express: readFileSync(path.join(publicDir, "llms-full.txt.express"), "utf8"),
+      balance: readFileSync(path.join(publicDir, "llms-full.txt.balance"), "utf8"),
+    };
+  }
+  return fullCache;
+}
+
 /** Mode for the current deployment env — exported for the serving tests. */
 export function llmsTxtMode(): LlmsMode {
   return sellerManualPayoutsEnabled() ? "balance" : "express";
@@ -44,4 +65,9 @@ export function llmsTxtMode(): LlmsMode {
 /** GET /llms.txt — the flag-selected variant as text/plain. */
 export function llmsTxtHandler(_req: Request, res: Response): void {
   res.type("text/plain; charset=utf-8").send(variants()[llmsTxtMode()]);
+}
+
+/** GET /llms-full.txt — the expanded flag-selected variant as text/plain. */
+export function llmsFullTxtHandler(_req: Request, res: Response): void {
+  res.type("text/plain; charset=utf-8").send(fullVariants()[llmsTxtMode()]);
 }

@@ -17,7 +17,7 @@ sensitive data before there is any money to receive.
 - When the claim window ends and the seller cannot be paid yet, the money waits. It is sent once
   payout setup is complete, with no step from anyone.
 - Until then a seller can make up to 3 sales and €150 in total. Cancelled and refunded sales do not
-  count. A listing that would pass the limit can be seen, but not bought.
+  count, except one returned to the buyer because the details never arrived: that one still counts. A listing that would pass the limit can be seen, but not bought.
 - The money of a finished sale waits for the seller for 90 days from the payment. If the details are
   still missing on day 90, the buyer gets the money back and keeps the item. The item is not listed
   again.

@@ -455,6 +455,24 @@ describe.skipIf(!available)("first sales (DB)", () => {
       expect(refunds).toEqual([{ amount: total, key: `refund:${order.id}` }]);
     });
 
+    it("still counts a returned sale towards the limit, unlike any other refund", async () => {
+      const returned = await finished(90);
+      await runSweeps(orderFlowConfig());
+      expect((await read(returned.id)).status).toBe("refunding");
+      await setStatus(returned.id, "refunded");
+      const other = await buy(await list());
+      await setStatus(other.id, "refunded");
+      expect(await firstSalesState(seller)).toMatchObject({ sales: 1, sales_left: 2 });
+
+      await buy(await list());
+      await buy(await list());
+      await expect(buy(await list())).rejects.toThrow();
+      expect(await firstSalesState(seller)).toMatchObject({ sales: 3, sales_left: 0 });
+      // Giving the details lifts the limit, whatever was returned before.
+      await onboard();
+      await expect(buy(await list())).resolves.toBeTruthy();
+    });
+
     it("tells both what happened", async () => {
       await runNotifyFanout(orderFlowConfig());
       const order = await finished(90);

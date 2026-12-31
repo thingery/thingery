@@ -15,8 +15,10 @@ import { pool } from "./db.js";
 type Queryable = Pick<typeof pool, "query">;
 type FirstSalesConfig = Pick<OrderFlowConfig, "cardOnlyMode" | "firstSales">;
 
-/** Sales that no longer count towards the limit: nothing was sold in the end. */
-const UNSOLD_STATUSES = "('cancelled','refunded')";
+/** Sales that use up the limit. One that was cancelled or refunded does not, unless the money went
+ *  back because the seller never gave their details: else they could sell on without ever doing it. */
+const countsTowardsLimitSql = (order: string) =>
+  `(${order}.status NOT IN ('cancelled','refunded') OR ${markedForRefundSql(order)})`;
 
 /** The feature belongs to card-only deployments: elsewhere a seller without
  *  payout setup already sells off-platform. */
@@ -60,7 +62,7 @@ export function cardReadySql(
     AND (SELECT count(*) < ${maxSales} AND COALESCE(sum(fs.price_cents), 0) + ${sale.priceCents} <= ${maxCents}
            FROM orders fs
           WHERE fs.seller_id = ${seller}.id AND fs.payment_mode = 'stripe'
-            AND fs.status NOT IN ${UNSOLD_STATUSES})))`;
+            AND ${countsTowardsLimitSql("fs")})))`;
 }
 
 /** The sale a listing query asks about: the listed price of alias `i`. */
@@ -165,8 +167,8 @@ export async function firstSalesState(sellerId: string): Promise<FirstSalesState
             t.sales, t.sold_cents, t.waiting_sales, t.waiting_cents
        FROM sellers s,
             LATERAL (
-              SELECT count(*) FILTER (WHERE o.status NOT IN ${UNSOLD_STATUSES})::int AS sales,
-                     COALESCE(sum(o.price_cents) FILTER (WHERE o.status NOT IN ${UNSOLD_STATUSES}), 0)::int AS sold_cents,
+              SELECT count(*) FILTER (WHERE ${countsTowardsLimitSql("o")})::int AS sales,
+                     COALESCE(sum(o.price_cents) FILTER (WHERE ${countsTowardsLimitSql("o")}), 0)::int AS sold_cents,
                      count(*) FILTER (WHERE o.status = 'payout_pending' AND o.transfer_id IS NULL)::int AS waiting_sales,
                      COALESCE(sum(o.price_cents + o.shipping_price_cents)
                        FILTER (WHERE o.status = 'payout_pending' AND o.transfer_id IS NULL), 0)::int AS waiting_cents

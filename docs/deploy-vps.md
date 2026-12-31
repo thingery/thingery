@@ -929,6 +929,46 @@ CONF
        echo "thingery-deploy: digest pull failed; falling back to the tag/on-box arms (THI-3442)" >&2
      fi
    fi
+   # THI-6341 in-flight-sync guard: every arm below recreates the app
+   # container, and a `compose exec` external sync running inside it dies with
+   # the container (2026-12-31: a deploy replaced the app while a scheduled
+   # ebay sync was ~6 min in, leaving a zombie external_sync_runs row —
+   # outcome NULL, no finished_at). Poll a SELECT-only in-flight check and
+   # wait (bounded) for the sync to finish; still running at the deadline,
+   # defer the restart: exit 0 WITHOUT recreating containers — the
+   # git/schema/image work above has landed and the next deploy catches up —
+   # while the EXPECT_COMMIT smoke makes the deferral a visible red (THI-68).
+   # The 1-hour started_at window keeps pre-existing zombie rows from
+   # blocking deploys forever. Fail-open on a query error (pre-guard
+   # behavior, loud warning). DEPLOY_SYNC_GUARD=0 in .env disables the guard
+   # (emergency deploy: knowingly cut a sync); DEPLOY_SYNC_WAIT_SECS (digits
+   # only, default 420 — keep under the deploy session's command timeout)
+   # bounds the wait; 0 defers immediately without waiting.
+   sync_guard_enabled=$(sed -n 's/^DEPLOY_SYNC_GUARD=//p' /opt/thingery/.env | tail -n 1)
+   if [ "$sync_guard_enabled" != "0" ]; then
+     sync_wait_secs=$(sed -n 's/^DEPLOY_SYNC_WAIT_SECS=//p' /opt/thingery/.env | tail -n 1)
+     case "$sync_wait_secs" in ''|*[!0-9]*) sync_wait_secs=420 ;; esac
+     sync_deadline=$(( SECONDS + sync_wait_secs ))
+     while :; do
+       inflight=$($compose exec -T db \
+         psql -U thingery -d thingery -tA -v ON_ERROR_STOP=1 \
+         -c "SELECT count(*) FROM external_sync_runs WHERE finished_at IS NULL AND started_at > now() - interval '1 hour';" 2>/dev/null) || inflight=""
+       if [ -z "$inflight" ]; then
+         echo "thingery-deploy: WARNING sync-guard query failed; proceeding WITHOUT the in-flight external-sync check (fail-open, THI-6341)" >&2
+         break
+       fi
+       if [ "$inflight" -eq 0 ] 2>/dev/null; then
+         echo "thingery-deploy: sync guard passed - no external sync in flight (THI-6341)"
+         break
+       fi
+       if [ "$sync_wait_secs" -eq 0 ] || [ "$SECONDS" -ge "$sync_deadline" ]; then
+         echo "thingery-deploy: DEFERRED (THI-6341): $inflight external sync run(s) still in flight (unfinished within the last hour); app NOT restarted. Schema/image work above is staged; the next push or workflow_dispatch lands the restart. Emergency bypass: set DEPLOY_SYNC_GUARD=0 in /opt/thingery/.env and re-deploy (knowingly cuts the sync)." >&2
+         exit 0
+       fi
+       echo "thingery-deploy: $inflight external sync run(s) in flight; waiting up to ${sync_wait_secs}s for it to finish before recreating app (THI-6341)"
+       sleep 20
+     done
+   fi
    if [ "$digest_pinned" = 1 ]; then
      $compose up -d
    elif docker image inspect "$app_image" >/dev/null 2>&1; then
@@ -973,6 +1013,25 @@ CONF
    signature between deploys, and since THI-2305 its first-occurrence alerts and
    recovery notices also POST to the ops alert webhook (runbook: internal ops
    documentation) instead of landing in the log only.
+
+   **In-flight sync guard semantics (THI-6341).** Every `up` arm recreates the app container, and an
+   external sync running inside it (`docker compose exec`) dies with that container — historically
+   leaving a zombie `external_sync_runs` row (`outcome` NULL, no `finished_at`) that no outcome-based
+   watch class sees. The guard therefore polls the SELECT-only in-flight check (unfinished rows
+   started within the last hour — the window keeps older zombie rows from blocking forever) before
+   any recreation and waits up to `DEPLOY_SYNC_WAIT_SECS` seconds (default 420; digits only;
+   `0` defers immediately; keep the total well under the deploy session's command timeout). If a
+   sync is still running at the deadline the deploy **defers**: the wrapper exits 0 without
+   recreating containers, so the git/schema/image work stays staged for the next push or
+   `workflow_dispatch` (the deploy job's `EXPECT_COMMIT` smoke then fails visibly — a red run whose
+   log carries the `DEFERRED (THI-6341)` marker means "not landed yet", not "broken"). A guard-query
+   failure fails open (loud warning, then the pre-guard behavior) so a broken check never blocks
+   deploys. `DEPLOY_SYNC_GUARD=0` in `.env` bypasses the guard for an emergency deploy that
+   knowingly cuts a sync in flight. Residual race: a sync starting between the guard's final poll
+   and the container recreation (a seconds-wide window) can still be cut — close it fully with
+   graceful SIGTERM handling in the sync runner (app side), which should mark the interrupted run
+   `outcome='error'` so zombies cannot happen at all. Rollback: the guard is additive — remove its
+   lines from the wrapper and deploys behave exactly as before.
 
    **Build serialization semantics (THI-3067).** `flock -w 900` waits up to **15 minutes** for a
    concurrent build (a manual engine run or another deploy's build) to finish, then proceeds with

@@ -51,7 +51,7 @@ import { wantedDemandHandler, wantedDemandRateLimit } from "./wanted-feed.js";
 import { uploadsDir } from "./images.js";
 import { imageVariantHandler } from "./image-variants.js";
 import { agentsJsonHandler } from "./agents-json.js";
-import { llmsTxtHandler } from "./llms-txt.js";
+import { llmsFullTxtHandler, llmsTxtHandler } from "./llms-txt.js";
 import { securityHeaders } from "./security-headers.js";
 import { installProcessSafetyNet, installGracefulShutdown } from "./process-safety.js";
 import { VERSION, COMMIT, BUILD_TIME } from "./version.js";
@@ -270,6 +270,11 @@ function runHttp(): void {
   // Both routes register before the static mount so they own the path; the
   // variant files themselves stay servable statics for byte-parity tests.
   app.get("/llms.txt", llmsTxtHandler);
+  // THI-6350: expanded companion (/llms.txt base + generated sections), same
+  // flag-selected variant serving — see src/llms-txt.ts and
+  // scripts/gen-llms-full.ts. Registered before the static mount so the
+  // route owns the path.
+  app.get("/llms-full.txt", llmsFullTxtHandler);
   app.get("/.well-known/agents.json", agentsJsonHandler);
   app.use(express.static(publicDir, { extensions: ["html"], dotfiles: "allow" }));
 

@@ -40,7 +40,13 @@ let errored = false;
 for (const key of keys) {
   try {
     const result = await runExternalSync(key, { trigger });
-    if (result.outcome === "error") errored = true;
+    if (result.outcome === "error") {
+      errored = true;
+      // THI-6389: echo the fatal cause ("run_failed: …" reason) to stderr so
+      // it lands in the scheduler's log next to the JSON summary.
+      const cause = result.details.reasons.find((r) => r.startsWith("run_failed")) ?? "run_failed";
+      console.error(`[${result.sourceId}] ${cause}`);
+    }
     console.log(JSON.stringify({ source: result.sourceId, run_id: result.runId, outcome: result.outcome, ...result.details }));
   } catch (err) {
     // Provenance refusals and hard failures print the reason only (T4).

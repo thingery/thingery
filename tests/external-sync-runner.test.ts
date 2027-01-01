@@ -260,10 +260,36 @@ describe.skipIf(!available)("external sync runner (DB)", () => {
     } as unknown as Pool;
     const r = await runExternalSync("reverb", { trigger: "manual", pool: failing, now: () => T1, createAdapter: () => stubAdapter({}) });
     expect(r.outcome).toBe("error");
-    expect(r.details.reasons).toContain("run_failed");
-    const run = await db!.query<{ outcome: string; finished_at: Date | null }>("SELECT outcome, finished_at FROM external_sync_runs WHERE id = $1", [r.runId]);
+    // THI-6389: the fatal MESSAGE rides in the reason ("run_failed" prefix
+    // kept) — a bare "run_failed" outcome is untriageable from the row alone.
+    expect(r.details.reasons).toContain("run_failed: phase query gone");
+    const run = await db!.query<{ outcome: string; finished_at: Date | null; details: { reasons: string[] } }>("SELECT outcome, finished_at, details FROM external_sync_runs WHERE id = $1", [r.runId]);
     expect(run.rows[0]!.outcome).toBe("error");
     expect(run.rows[0]!.finished_at).not.toBeNull();
+    expect(run.rows[0]!.details.reasons).toContain("run_failed: phase query gone");
+  });
+
+  it("fatal cause is hygienic: URL/query credentials redacted, message truncated (THI-6389, T4)", async () => {
+    // A message shaped like a connection string + param list: both secret
+    // shapes must be redacted before the reason reaches the run row.
+    const leaking = "connection refused: postgres://app:hunter2@db.internal:5432/x?password=topsecret&sslmode=require";
+    const failing = {
+      query: ((text: string, values?: unknown[]) => {
+        if (text.includes("FROM external_listings") && text.includes("make_interval")) return Promise.reject(new Error(leaking));
+        return db!.query(text as string, values as unknown[]);
+      }) as Pool["query"],
+    } as unknown as Pool;
+    const r = await runExternalSync("reverb", { trigger: "manual", pool: failing, now: () => T1, createAdapter: () => stubAdapter({}) });
+    expect(r.outcome).toBe("error");
+    const reason = r.details.reasons.find((x) => x.startsWith("run_failed"));
+    expect(reason).toBeDefined();
+    expect(reason).toContain("connection refused");
+    expect(reason).not.toContain("hunter2");
+    expect(reason).not.toContain("topsecret");
+    expect(reason!.length).toBeLessThanOrEqual("run_failed: ".length + 200);
+    const run = await db!.query<{ details: { reasons: string[] } }>("SELECT details FROM external_sync_runs WHERE id = $1", [r.runId]);
+    expect(JSON.stringify(run.rows[0]!.details)).not.toContain("hunter2");
+    expect(JSON.stringify(run.rows[0]!.details)).not.toContain("topsecret");
   });
 
   it("run-row INSERT failure propagates to the caller (no orphan silent runs)", async () => {

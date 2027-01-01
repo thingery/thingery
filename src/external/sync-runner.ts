@@ -68,6 +68,27 @@ function isQuotaRejection(err: unknown): boolean {
   return err instanceof AdapterHttpError && err.status === 429;
 }
 
+// THI-6389 — a fatal in the outer catch used to record the bare reason
+// "run_failed" and discard the error object, leaving recurring scheduled-run
+// failures (0 API calls, ~3s) untriageable from production evidence. The
+// cause now rides IN the reason, keeping the "run_failed" prefix the
+// sync_errors_<src> watch class (THI-6327) keys off outcome=error — reasons
+// are matched by regex/substring there, so the longer line is compatible.
+// Hygiene (T4) still binds: first line only, URL-embedded passwords and
+// password/secret/token/api_key query params redacted, capped at 200 chars.
+// Errors reaching this path are pg/adapter failures whose messages carry no
+// credential values (T5), but the redaction is defense in depth.
+const FATAL_CAUSE_MAX_CHARS = 200;
+function fatalCauseReason(fatal: unknown): string {
+  const raw = fatal instanceof Error ? fatal.message : String(fatal);
+  const line = (raw.split("\n", 1)[0] ?? "")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^:/@\s]+:)([^@\s]+)@/i, "$1«redacted»@") // scheme://user:pass@ anywhere in the line
+    .replace(/((?:password|secret|token|api_?key)=)[^&\s]*/gi, "$1«redacted»");
+  if (line.length === 0) return "run_failed";
+  const cause = line.length > FATAL_CAUSE_MAX_CHARS ? `${line.slice(0, FATAL_CAUSE_MAX_CHARS - 3)}...` : line;
+  return `run_failed: ${cause}`;
+}
+
 // Calls already spent today, in the source's quota day. Runs recorded before
 // api_calls existed count probes + pages (one call each, a lower bound).
 const QUOTA_USED_SQL = `SELECT COALESCE(SUM(COALESCE(
@@ -423,7 +444,9 @@ export async function runExternalSync(
   } catch (fatal) {
     details.counts.api_calls = callsThisRun();
     outcome = "error";
-    details.reasons.push("run_failed");
+    // THI-6389: record the sanitized cause (never the bare literal) so the
+    // run row, the JSON summary and stderr all carry something triageable.
+    details.reasons.push(fatalCauseReason(fatal));
     await finishRun(db, runId, outcome, details, now);
     return { runId, sourceId: sourceKey, outcome, details };
   }
